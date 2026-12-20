@@ -1,0 +1,397 @@
+//! Renders a project to a video file.
+
+use crate::audio::{self, RATE};
+use crate::encode::{self, Codec, Spec};
+use crate::flow::{self, Flow};
+use crate::ingest::{self, Analysis};
+use crate::jpeg;
+use crate::project::{Project, Projection};
+use crate::render::{shot, Compare, Gpu, Image, Pool, Renderer, Shot};
+use crate::timeline::Timeline;
+use crate::{mp4tags, overlay};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub const FPS: u32 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    Vertical,
+    Flat,
+    Flat4k,
+    Planet,
+    Full360,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 5] = [Preset::Vertical, Preset::Flat, Preset::Flat4k, Preset::Planet, Preset::Full360];
+
+    /// The full 360 size follows the photos.
+    pub fn spec(self, photo: (u32, u32)) -> Spec {
+        use Codec::*;
+        let (w, h, codec, bitrate) = match self {
+            Preset::Vertical => (1080, 1920, H264, 24_000_000),
+            Preset::Flat => (1920, 1080, H264, 24_000_000),
+            Preset::Flat4k => (3840, 2160, Hevc, 70_000_000),
+            Preset::Planet => (1080, 1080, H264, 20_000_000),
+            Preset::Full360 => (photo.0 & !1, photo.1 & !1, Hevc, 140_000_000),
+        };
+        Spec { w, h, fps: FPS, codec, bitrate, sound: false }
+    }
+    pub fn apply(self, p: &mut Project) {
+        match self {
+            Preset::Planet => p.view.projection = Projection::Planet,
+            Preset::Full360 => p.view.projection = Projection::Full,
+            _ if matches!(p.view.projection, Projection::Full) => p.view.projection = Projection::Flat,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub path: PathBuf,
+    pub frames: u64,
+    pub seconds: f64,
+    pub took: f64,
+    pub bytes: u64,
+}
+
+pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
+    let p = jpeg::decode(b)?;
+    let p = if (p.w as u32, p.h as u32) == size { p } else { p.resize(size.0 as usize, size.1 as usize) };
+    let mut px = vec![255u8; p.w * p.h * 4];
+    px.chunks_exact_mut(4).zip(p.px.chunks_exact(3)).for_each(|(o, i)| o[..3].copy_from_slice(i));
+    Ok(Image { w: size.0, h: size.1, px })
+}
+
+pub fn preview_image(cache: &Path, i: usize, size: (u32, u32)) -> Result<Image> {
+    rgba(&std::fs::read(ingest::preview_path(cache, i))?, size)
+}
+
+/// Motion between two photos, both turned to the steady direction.
+pub fn motion(cache: &Path, tl: &Timeline, a: usize, b: usize) -> Result<Flow> {
+    let g = |i: usize| Ok::<_, anyhow::Error>(ingest::upright(&ingest::load_cached(cache, i)?, &tl.poses[i], flow::FLOW_W, flow::FLOW_H));
+    let (a, b) = rayon::join(|| g(a), || g(b));
+    Ok(flow::estimate(&a?, &b?))
+}
+
+/// Work started before it is needed.
+struct Ahead<K, V>(HashMap<K, Receiver<Result<V>>>);
+impl<K: std::hash::Hash + Eq + Copy, V: Send + 'static> Ahead<K, V> {
+    fn start(&mut self, k: K, f: impl FnOnce() -> Result<V> + Send + 'static) {
+        self.0.entry(k).or_insert_with(|| {
+            let (tx, rx) = channel();
+            rayon::spawn(move || {
+                let _ = tx.send(f());
+            });
+            rx
+        });
+    }
+    fn take(&mut self, k: K) -> Option<Result<V>> {
+        self.0.remove(&k).map(|r| r.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("a background task stopped"))))
+    }
+}
+
+pub struct Job<'a> {
+    pub project: &'a Project,
+    pub analysis: &'a Analysis,
+    /// Folder with the previews of this set.
+    pub cache: &'a Path,
+    pub preset: Preset,
+    pub out: &'a Path,
+}
+
+pub fn run(gpu: &Arc<Gpu>, job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Report> {
+    let part = job.out.with_extension("part.mp4");
+    std::fs::create_dir_all(job.out.parent().context("no folder")?).with_context(|| format!("The folder for {} could not be created.", job.out.display()))?;
+    let r = write(gpu, job, &part, cancel, progress).and_then(|(frames, seconds, took)| {
+        if job.preset == Preset::Full360 {
+            mp4tags::mark_360(&part)?;
+        }
+        std::fs::rename(&part, job.out).context("The finished video could not be renamed.")?;
+        Ok(Report { path: job.out.into(), frames, seconds, took, bytes: std::fs::metadata(job.out)?.len() })
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
+}
+
+fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(u64, f64, f64)> {
+    let begun = Instant::now();
+    let mut p = job.project.clone();
+    job.preset.apply(&mut p);
+    let a = job.analysis;
+    let tl = Arc::new(Timeline::build(&p, a)?);
+    let total = ((tl.duration() * FPS as f64).round() as u64).max(1);
+    let at = |n: u64| n as f64 / FPS as f64;
+    let first = p.set.files.iter().find(|f| f.width > 0).context("The set has no readable photos.")?;
+    let size = (first.width, first.height);
+    let mut spec = job.preset.spec(size);
+    let song = match &p.music.path {
+        Some(f) if !p.music.mute => Some(audio::load(Path::new(f))?),
+        _ => None,
+    };
+    spec.sound = song.is_some();
+
+    let make = |n: u64| -> Shot { shot(&p, &tl, a, at(n), None, Compare::Off) };
+    let most = (0..total).step_by((total as usize / 200).max(1)).map(|n| make(n).frames().len()).max().unwrap_or(2) as u32;
+    let mut r = Renderer::new(gpu.clone(), size, most + 4);
+    r.set_lut(p.look.lut.as_deref())?;
+    let mut small = Pool::new(gpu, (2560, 1280), if p.fx.star_trails > 0 { 24 } else { 1 }, wgpu::TextureFormat::Rgba8UnormSrgb, p.fx.star_trails > 0);
+
+    // The encoder keeps to its own thread, so drawing never waits for the disk.
+    let (tx, rx) = sync_channel::<(Vec<u8>, Vec<i16>)>(3);
+    let path = part.to_path_buf();
+    let writer = std::thread::spawn(move || -> Result<()> {
+        let mut e = encode::open(&spec, &path)?;
+        let mut n = 0;
+        for (v, s) in rx {
+            e.picture(&v, n)?;
+            if !s.is_empty() {
+                e.sound(&s)?;
+            }
+            n += 1;
+        }
+        // Cut short means cancelled or failed, and the file is thrown away anyway.
+        if n == total { e.finish() } else { Ok(()) }
+    });
+
+    let target = r.target(spec.w, spec.h);
+    use wgpu::{TextureFormat as F, TextureUsages as U};
+    let (ty, tuv) = (gpu.texture(spec.w, spec.h, F::R8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC), gpu.texture(spec.w / 2, spec.h / 2, F::Rg8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC));
+    let row = spec.w.next_multiple_of(256);
+    let staging = |rows: u32| {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * rows) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false })
+    };
+    let mut free: Vec<_> = (0..3).map(|_| (staging(spec.h), staging(spec.h / 2))).collect();
+    let mut busy = VecDeque::new();
+
+    let mut photos: Ahead<usize, Image> = Ahead(HashMap::new());
+    let mut flows: Ahead<(usize, usize), Flow> = Ahead(HashMap::new());
+    let mut waiting: VecDeque<Shot> = VecDeque::new();
+    let mut planned = 0;
+    // Each full photo is 70 MB in memory.
+    let limit = rayon::current_num_threads().clamp(2, 20);
+    let get = |ids: &[usize]| -> Vec<(usize, Image)> {
+        use rayon::prelude::*;
+        ids.par_iter().filter_map(|&i| Some((i, preview_image(job.cache, i, (2560, 1280)).ok()?))).collect()
+    };
+    let drain = |b: &mut VecDeque<(Option<wgpu::SubmissionIndex>, (wgpu::Buffer, wgpu::Buffer), u64)>, free: &mut Vec<_>| -> Result<bool> {
+        let (i, (y, uv), n) = b.pop_front().unwrap();
+        let mut v = gpu.map(&y, row, spec.w, spec.h, i)?;
+        v.extend(gpu.map(&uv, row, spec.w, spec.h / 2, None)?);
+        free.push((y, uv));
+        Ok(tx.send((v, sound_for(song.as_ref(), p.music.offset, n, total))).is_ok())
+    };
+
+    let mut stopped = false;
+    for n in 0..total {
+        if cancel.load(Ordering::Relaxed) {
+            drop(tx);
+            let _ = writer.join();
+            bail!("cancelled");
+        }
+        while waiting.is_empty() || (planned < total && photos.0.len() < limit && waiting.len() < 120) {
+            let s = make(planned);
+            for i in s.frames().into_iter().filter(|i| !r.photos.has(*i as u64) && waiting.iter().all(|w| !w.frames().contains(i))) {
+                let f = p.set.files[i].path.clone();
+                photos.start(i, move || {
+                    let b = std::fs::read(&f).with_context(|| format!("The photo {} is gone.", f.display()))?;
+                    rgba(&b, size).with_context(|| format!("The photo {} could not be read.", f.display()))
+                });
+            }
+            for (x, y) in s.flows() {
+                if !r.has_flow((x, y)) {
+                    let (c, t) = (job.cache.to_path_buf(), tl.clone());
+                    flows.start((x, y), move || motion(&c, &t, x, y));
+                }
+            }
+            waiting.push_back(s);
+            planned += 1;
+        }
+        let s = waiting.pop_front().unwrap();
+        let ids = s.frames();
+        r.photos.touch(ids.iter().map(|i| *i as u64));
+        for &i in &ids {
+            if r.photos.has(i as u64) {
+                continue;
+            }
+            let img = match photos.take(i) {
+                Some(v) => v?,
+                // Was in the store when planned, and has been replaced since.
+                None => rgba(&std::fs::read(&p.set.files[i].path)?, size)?,
+            };
+            let keep: Vec<u32> = ids.iter().filter_map(|i| r.photos.layer(*i as u64)).collect();
+            r.photos.put(gpu, i as u64, &img.px, &keep);
+        }
+        for k in s.flows() {
+            if !r.has_flow(k) {
+                let f = flows.take(k).unwrap_or_else(|| motion(job.cache, &tl, k.0, k.1))?;
+                r.put_flow(k, &f);
+            }
+        }
+        if let Some(t) = &s.trail {
+            r.draw_trail(t, &mut small, &get);
+        }
+        if p.view.projection != Projection::Full {
+            let time = p.set.files[(s.at.round() as usize).min(p.set.files.len() - 1)].time_ms;
+            r.set_overlay(overlay::key(&p.fx, time, spec.w, spec.h), || overlay::draw(&p.fx, time, spec.w, spec.h));
+        }
+        r.draw(&s, &target);
+        if free.is_empty() && !drain(&mut busy, &mut free)? {
+            stopped = true;
+            break;
+        }
+        let b = free.pop().unwrap();
+        let mut e = gpu.device.create_command_encoder(&Default::default());
+        r.split(&mut e, &target, &ty, &tuv);
+        gpu.copy_out(&mut e, &ty, &b.0, row);
+        gpu.copy_out(&mut e, &tuv, &b.1, row);
+        busy.push_back((gpu.queue.submit([e.finish()]), b, n));
+        progress(n + 1, total);
+    }
+    while !stopped && !busy.is_empty() {
+        stopped = !drain(&mut busy, &mut free)?;
+    }
+    drop(tx);
+    writer.join().map_err(|_| anyhow::anyhow!("the encoder stopped unexpectedly"))??;
+    if stopped {
+        bail!("the encoder stopped early");
+    }
+    Ok((total, total as f64 / FPS as f64, begun.elapsed().as_secs_f64()))
+}
+
+/// The piece of the song that belongs to picture `n`, fading out over the last second.
+fn sound_for(s: Option<&audio::Sound>, offset: f32, n: u64, total: u64) -> Vec<i16> {
+    let Some(s) = s else { return vec![] };
+    let per = (RATE / FPS) as u64;
+    let from = (offset.max(0.0) as f64 * RATE as f64) as u64;
+    let end = total * per;
+    (n * per..(n + 1) * per)
+        .flat_map(|i| {
+            let k = ((end - i) as f32 / RATE as f32).min(1.0);
+            let j = ((from + i) * 2) as usize;
+            [0, 1].map(|c| (s.pcm.get(j + c).copied().unwrap_or(0.0).clamp(-1.0, 1.0) * k * 32767.0) as i16)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::scan;
+    use crate::project::Pace;
+    use crate::rot::Pose;
+    use crate::synth::{frame, Scene};
+    use std::process::Command;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        project: Project,
+        analysis: Analysis,
+        gpu: Arc<Gpu>,
+    }
+    fn fixture(n: usize) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..n {
+            let s = Scene { pose: Pose::new(0.0, (i as f32 * 0.3).sin(), 0.0), ..Default::default() };
+            let f = frame(&s, 1280, 640);
+            let p = dir.path().join(format!("IMG_20260101_200000_00_{:03}.jpg", i + 1));
+            std::fs::write(&p, jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 5);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        }
+        let set = scan(&[dir.path().to_path_buf()]).remove(0);
+        let analysis = ingest::run(&set, &dir.path().join("cache"), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        Fixture { dir, project: Project::new(set), analysis, gpu: Gpu::new().unwrap() }
+    }
+    impl Fixture {
+        fn go(&self, preset: Preset, cancel: &AtomicBool, f: &mut dyn FnMut(u64, u64)) -> Result<Report> {
+            let cache = self.dir.path().join("cache");
+            let out = self.dir.path().join("out/video.mp4");
+            run(&self.gpu, &Job { project: &self.project, analysis: &self.analysis, cache: &cache, preset, out: &out }, cancel, f)
+        }
+        fn files(&self) -> usize {
+            std::fs::read_dir(self.dir.path().join("out")).map_or(0, |d| d.count())
+        }
+    }
+    fn probe(p: &Path, what: &str) -> String {
+        let o = Command::new("ffprobe").args(["-v", "error", "-count_frames", "-show_entries", what, "-of", "default=nw=1"]).arg(p).output().expect("ffprobe is needed for this test");
+        assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[test]
+    fn vertical_file_is_h264_1080x1920_30fps() {
+        let mut f = fixture(12);
+        f.project.pace = Pace::Length(2.0);
+        let r = f.go(Preset::Vertical, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let s = probe(&r.path, "stream=codec_name,width,height,avg_frame_rate,nb_read_frames,color_space,color_range");
+        for k in ["codec_name=h264", "width=1080", "height=1920", "avg_frame_rate=30/1", "nb_read_frames=60", "color_space=bt709"] {
+            assert!(s.contains(k), "{k} missing in\n{s}");
+        }
+        assert_eq!((r.frames, f.files()), (60, 1));
+    }
+
+    #[test]
+    fn full_360_is_marked_and_stays_upright() {
+        let f = fixture(6);
+        let r = f.go(Preset::Full360, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let s = probe(&r.path, "stream=codec_name,width,height:stream_side_data");
+        assert!(s.contains("codec_name=hevc") && s.contains("width=1280") && s.contains("projection=equirectangular"), "{s}");
+        let b = std::fs::read(&r.path).unwrap();
+        assert!(b.windows(26).any(|w| w == b"<GSpherical:Spherical>true"));
+        // The first video frame looks like the steady scene.
+        let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&r.path).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let want = frame(&Scene::default(), 1280, 640);
+        let mean = raw.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
+        assert!(raw.len() == want.px.len() && mean < 4.0, "mean difference {mean}");
+    }
+
+    #[test]
+    fn song_is_added() {
+        let mut f = fixture(12);
+        f.project.pace = Pace::Length(1.5);
+        let wav = f.dir.path().join("s.wav");
+        assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=5"]).arg(&wav).status().unwrap().success());
+        f.project.music.path = Some(wav.to_string_lossy().into());
+        let r = f.go(Preset::Planet, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let s = probe(&r.path, "stream=codec_name,duration");
+        assert!(s.contains("codec_name=aac") && s.contains("codec_name=h264"), "{s}");
+    }
+
+    #[test]
+    fn cancel_leaves_no_file() {
+        let f = fixture(12);
+        let stop = AtomicBool::new(false);
+        let e = f.go(Preset::Vertical, &stop, &mut |n, _| stop.store(n > 3, Ordering::Relaxed)).unwrap_err();
+        assert_eq!(e.to_string(), "cancelled");
+        assert_eq!(f.files(), 0);
+    }
+
+    #[test]
+    fn problems_are_reported_and_leave_no_file() {
+        let mut f = fixture(12);
+        let gone = f.project.set.files[7].path.clone();
+        std::fs::remove_file(&gone).unwrap();
+        let e = f.go(Preset::Vertical, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
+        assert!(e.to_string().contains("is gone"), "{e:#}");
+        assert_eq!(f.files(), 0);
+        (0..12).for_each(|i| { f.project.decisions.insert(i, false); });
+        assert!(f.go(Preset::Vertical, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err().to_string().contains("No photos left"));
+        // A path that cannot be written.
+        let bad = f.dir.path().join("cache/analysis.json/x.mp4");
+        f.project.decisions.clear();
+        let r = run(&f.gpu, &Job { project: &f.project, analysis: &f.analysis, cache: &f.dir.path().join("cache"), preset: Preset::Vertical, out: &bad }, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(r.is_err());
+    }
+}

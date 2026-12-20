@@ -1,11 +1,16 @@
 //! OpenTimelapser engine.
 pub mod align;
 pub mod analyze;
+pub mod audio;
 pub mod catalog;
+pub mod encode;
+pub mod export;
 pub mod flow;
 pub mod ingest;
 pub mod jpeg;
 pub mod lut;
+pub mod mp4tags;
+pub mod overlay;
 pub mod project;
 pub mod render;
 pub mod rot;

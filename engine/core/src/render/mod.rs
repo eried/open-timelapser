@@ -69,7 +69,7 @@ impl Gpu {
         let mut e = self.device.create_command_encoder(&Default::default());
         self.copy_out(&mut e, t, &buf, row);
         self.queue.submit([e.finish()]);
-        self.map(&buf, row, w * bytes_per_pixel, h)
+        self.map(&buf, row, w * bytes_per_pixel, h, None)
     }
 
     pub fn copy_out(&self, e: &mut wgpu::CommandEncoder, t: &wgpu::Texture, buf: &wgpu::Buffer, row: u32) {
@@ -80,13 +80,14 @@ impl Gpu {
         );
     }
 
-    pub fn map(&self, buf: &wgpu::Buffer, row: u32, used: u32, h: u32) -> Result<Vec<u8>> {
+    /// Waits for `after`, or for everything, and returns the bytes without row padding.
+    pub fn map(&self, buf: &wgpu::Buffer, row: u32, used: u32, h: u32, after: Option<wgpu::SubmissionIndex>) -> Result<Vec<u8>> {
         let s = buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         s.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.poll(wgpu::PollType::Wait { submission_index: after, timeout: None })?;
         rx.recv()??;
         let m = s.get_mapped_range()?;
         let mut out = Vec::with_capacity((used * h) as usize);

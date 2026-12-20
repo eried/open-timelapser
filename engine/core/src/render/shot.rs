@@ -111,7 +111,7 @@ impl Shot {
     }
 }
 
-pub(super) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
+pub(crate) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{v:?}").hash(&mut h);

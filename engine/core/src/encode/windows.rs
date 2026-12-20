@@ -1,0 +1,143 @@
+//! Media Foundation. Uses the graphics card's encoder when there is one.
+
+use super::{Codec, Encoder, Spec};
+use crate::audio::RATE;
+use anyhow::{Context, Result};
+use std::path::Path;
+use windows::core::{GUID, HSTRING};
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+pub struct Writer {
+    w: Option<IMFSinkWriter>,
+    video: u32,
+    audio: u32,
+    fps: u64,
+    sent: u64,
+}
+
+fn pair(a: u32, b: u32) -> u64 {
+    (a as u64) << 32 | b as u64
+}
+
+fn video_type(s: &Spec, sub: &GUID) -> windows::core::Result<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, pair(s.w, s.h))?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, pair(s.fps, 1))?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+        Ok(t)
+    }
+}
+
+impl Writer {
+    pub fn open(s: &Spec, path: &Path) -> Result<Writer> {
+        unsafe {
+            // Balanced in Drop. A thread already set up another way still works.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("Windows has no media support installed. On N editions, add the Media Feature Pack.")?;
+            let mut me = Writer { w: None, video: 0, audio: 0, fps: s.fps as u64, sent: 0 };
+            let mut last = None;
+            for hardware in [true, false] {
+                match me.begin(s, path, hardware) {
+                    Ok(()) => return Ok(me),
+                    Err(e) => {
+                        me.w = None;
+                        last.get_or_insert(e);
+                    }
+                }
+            }
+            let name = if s.codec == Codec::Hevc { "HEVC" } else { "H.264" };
+            Err(last.unwrap()).with_context(|| format!("This computer could not start a {name} encoder for {} x {}.", s.w, s.h))
+        }
+    }
+
+    unsafe fn begin(&mut self, s: &Spec, path: &Path, hardware: bool) -> Result<()> {
+        let mut a = None;
+        MFCreateAttributes(&mut a, 4)?;
+        let a = a.context("no attributes")?;
+        a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware as u32)?;
+        a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+        let w = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &a).with_context(|| format!("The video could not be created at {}.", path.display()))?;
+        let out = video_type(s, if s.codec == Codec::Hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 })?;
+        out.SetUINT32(&MF_MT_AVG_BITRATE, s.bitrate)?;
+        if s.codec == Codec::H264 {
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+        }
+        self.video = w.AddStream(&out)?;
+        let input = video_type(s, &MFVideoFormat_NV12)?;
+        input.SetUINT32(&MF_MT_DEFAULT_STRIDE, s.w)?;
+        w.SetInputMediaType(self.video, &input, None)?;
+        if s.sound {
+            let kind = |sub: &GUID| -> windows::core::Result<IMFMediaType> {
+                let t = MFCreateMediaType()?;
+                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                Ok(t)
+            };
+            let t = kind(&MFAudioFormat_AAC)?;
+            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+            self.audio = w.AddStream(&t)?;
+            let t = kind(&MFAudioFormat_PCM)?;
+            t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * 4)?;
+            w.SetInputMediaType(self.audio, &t, None)?;
+        }
+        w.BeginWriting()?;
+        self.w = Some(w);
+        Ok(())
+    }
+
+    unsafe fn write(&self, stream: u32, bytes: &[u8], at: i64, len: i64) -> Result<()> {
+        let b = MFCreateMemoryBuffer(bytes.len() as u32)?;
+        let mut p = std::ptr::null_mut();
+        b.Lock(&mut p, None, None)?;
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        b.Unlock()?;
+        b.SetCurrentLength(bytes.len() as u32)?;
+        let s = MFCreateSample()?;
+        s.AddBuffer(&b)?;
+        s.SetSampleTime(at)?;
+        s.SetSampleDuration(len)?;
+        self.w.as_ref().unwrap().WriteSample(stream, &s).context("The video could not be written. The disk may be full or disconnected.")
+    }
+}
+
+impl Encoder for Writer {
+    fn picture(&mut self, nv12: &[u8], n: u64) -> Result<()> {
+        let t = |n: u64| (n * 10_000_000 / self.fps) as i64;
+        unsafe { self.write(self.video, nv12, t(n), t(n + 1) - t(n)) }
+    }
+    fn sound(&mut self, pcm: &[i16]) -> Result<()> {
+        let t = |n: u64| (n * 10_000_000 / RATE as u64) as i64;
+        let n = pcm.len() as u64 / 2;
+        unsafe { self.write(self.audio, bytemuck::cast_slice(pcm), t(self.sent), t(self.sent + n) - t(self.sent))? };
+        self.sent += n;
+        Ok(())
+    }
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        let w = self.w.take().unwrap();
+        unsafe { w.Finalize().context("The video could not be finished. The disk may be full or disconnected.") }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.w = None;
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
