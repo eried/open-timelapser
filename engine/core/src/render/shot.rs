@@ -1,0 +1,184 @@
+//! Everything one output picture needs, worked out from the project at second `t`.
+
+use crate::ingest::Analysis;
+use crate::project::{Look, Project, Projection};
+use crate::rot::{self, mul, Pose, M3};
+use crate::timeline::{Timeline, Warp};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Base = 0,
+    /// Neighbours averaged to lower noise.
+    Clean = 1,
+    /// Neighbours compared to find people and cars.
+    Passing = 2,
+    /// The other picture when comparing.
+    Other = 3,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShotLayer {
+    pub frame: usize,
+    pub weight: f32,
+    pub gain: [f32; 3],
+    /// Reference world to photo.
+    pub turn: M3,
+    pub warp: Option<Warp>,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Compare {
+    #[default]
+    Off,
+    /// This picture on the left of `at`, photo `with` on the right.
+    Split { with: usize, at: f32 },
+    /// What differs from photo `with`, made `boost` times stronger.
+    Difference { with: usize, boost: f32 },
+    /// The untouched photo on the right, to judge alignment and light.
+    Before { at: f32 },
+}
+
+impl Compare {
+    pub(super) fn mode(&self) -> u32 {
+        match self {
+            Compare::Off => 0,
+            Compare::Split { .. } | Compare::Before { .. } => 1,
+            Compare::Difference { .. } => 2,
+        }
+    }
+    pub(super) fn values(&self) -> [f32; 4] {
+        match *self {
+            Compare::Split { at, .. } | Compare::Before { at } => [at, 0.0, 0.0, 0.0],
+            Compare::Difference { boost, .. } => [0.0, boost, 0.0, 0.0],
+            Compare::Off => [0.0; 4],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TrailFrame {
+    pub index: usize,
+    pub turn: M3,
+    pub gain: [f32; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct Trail {
+    pub frames: Vec<TrailFrame>,
+    /// Usable photos in each group of 16.
+    lens: Vec<usize>,
+    pub key: u64,
+}
+impl Trail {
+    pub(super) fn block_len(&self, b: usize) -> usize {
+        self.lens[b]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Shot {
+    pub layers: Vec<ShotLayer>,
+    pub view: M3,
+    pub level: M3,
+    pub projection: Projection,
+    pub fov: f32,
+    pub look: Look,
+    /// Degrees covered around straight down.
+    pub cover: f32,
+    /// How different a neighbour may be and still be averaged. 0 is off.
+    pub cleanup: f32,
+    pub passing: bool,
+    pub trail: Option<Trail>,
+    pub compare: Compare,
+    /// Photo position.
+    pub at: f32,
+}
+
+impl Shot {
+    pub fn frames(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.layers.iter().map(|l| l.frame).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+    pub fn flows(&self) -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> = self.layers.iter().filter_map(|l| l.warp.map(|w| (w.a, w.b))).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+pub(super) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{v:?}").hash(&mut h);
+    h.finish().max(1)
+}
+
+/// Directions that replace the camera path, while recording or looking around by hand.
+pub type Aim = Option<crate::timeline::Camera>;
+
+pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
+    let f = tl.photo_at(t);
+    let cam = aim.unwrap_or_else(|| tl.camera(f));
+    let turn = |i: usize| tl.poses[i].mat();
+    // Factors were measured on stored values; light is mixed in linear space.
+    let gain = |i: usize| tl.gains[i].map(|g| g.powf(2.2));
+    let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(frame), turn: turn(frame), warp: None, kind };
+
+    let base = tl.layers(t);
+    let mut layers: Vec<ShotLayer> = base.iter().map(|l| ShotLayer { warp: l.warp, ..layer(l.frame, l.weight, Kind::Base) }).collect();
+    let near = f.round().clamp(0.0, tl.used.len() as f32 - 1.0);
+    if p.fx.denoise > 0 {
+        let k = p.fx.denoise.min(6) as usize;
+        let extra = tl.around(near, k, k).into_iter().filter(|i| base.iter().all(|b| b.frame != *i));
+        layers.extend(extra.map(|i| layer(i, 1.0, Kind::Clean)));
+    }
+    if p.fx.remove_passing {
+        layers.extend(tl.around(near, 3, 3).into_iter().map(|i| layer(i, 1.0, Kind::Passing)));
+    }
+    match compare {
+        Compare::Split { with, .. } | Compare::Difference { with, .. } if with < tl.used.len() => layers.push(layer(with, 1.0, Kind::Other)),
+        Compare::Before { .. } => {
+            let i = base.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)).map_or(0, |l| l.frame);
+            layers.push(ShotLayer { gain: [1.0; 3], turn: rot::IDENT, ..layer(i, 1.0, Kind::Other) });
+        }
+        _ => {}
+    }
+
+    let trail = (p.fx.star_trails > 0).then(|| {
+        let end = (f.floor() as usize).min(tl.used.len() - 1);
+        let start = (end + 1).saturating_sub(p.fx.star_trails as usize).max(p.section[0] as usize);
+        let frames: Vec<TrailFrame> = (start..=end).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: turn(i), gain: gain(i) }).collect();
+        let lens = tl.used.chunks(super::BLOCK).map(|c| c.iter().filter(|u| **u).count()).collect();
+        Trail { key: hash(&frames), frames, lens }
+    });
+
+    let projection = p.view.projection;
+    let (view, fov) = match projection {
+        Projection::Full => (rot::IDENT, 360.0),
+        // A planet looks straight down; looking up or down leans it.
+        Projection::Planet => (rot::view(cam.yaw, (cam.pitch - 90.0).clamp(-180.0, 90.0), cam.roll), (150.0 + cam.fov * 1.4).clamp(120.0, 345.0)),
+        Projection::Wide => (rot::view(cam.yaw, cam.pitch, cam.roll), (cam.fov * 1.4).min(260.0)),
+        Projection::Flat => (rot::view(cam.yaw, cam.pitch, cam.roll), cam.fov.min(150.0)),
+    };
+    let mut look = p.look.clone();
+    look.warmth += cam.warmth;
+    Shot {
+        layers,
+        view,
+        level: mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, p.view.level_roll).mat()),
+        projection,
+        fov,
+        look,
+        cover: p.fx.patch_below,
+        cleanup: if p.fx.denoise > 0 { 0.25 } else { 0.0 },
+        passing: p.fx.remove_passing,
+        trail,
+        compare,
+        at: f,
+    }
+}

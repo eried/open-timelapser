@@ -14,6 +14,10 @@ zune-core = "0.5"
 jpeg-encoder = "0.6"
 kamadak-exif = "0.6"
 crc32fast = "1"
+wgpu = "31"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+pollster = "1.0.3"
+ab_glyph = "0.2.33"
 
 [dev-dependencies]
 tempfile = "3"

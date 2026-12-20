@@ -1,0 +1,217 @@
+// Draws one output picture from a list of photos. Light is added up in linear space.
+
+struct Params {
+  view: array<vec4f, 3>,   // output camera to level world
+  level: array<vec4f, 3>,  // level world to reference world
+  size: vec4f,             // width, height, half extents of the image plane
+  mode: vec4u,             // projection, layer count, compare mode, unused
+  look0: vec4f,            // exposure, contrast, saturation, shadows
+  look1: vec4f,            // warmth, tint, LUT amount, LUT size
+  fx0: vec4f,              // covered angle below, trail on, cleanup width, remove passing
+  fx1: vec4f,              // split position, difference boost, unused, unused
+}
+struct Layer {
+  r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
+  gain: vec4f,
+  info: vec4u,             // photo layer, motion layer or NONE, kind
+}
+const PI = 3.14159265359;
+const NONE = 0xffffffffu;
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read> L: array<Layer>;
+@group(0) @binding(2) var photos: texture_2d_array<f32>;
+@group(0) @binding(3) var flows: texture_2d_array<f32>;
+@group(0) @binding(4) var smp: sampler;
+@group(0) @binding(5) var trail: texture_2d<f32>;
+@group(0) @binding(6) var lut: texture_3d<f32>;
+@group(0) @binding(7) var overlay: texture_2d<f32>;
+@group(0) @binding(8) var clampy: sampler;
+
+struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) inst: u32 }
+
+@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), n);
+}
+
+fn turn(m: array<vec4f, 3>, v: vec3f) -> vec3f {
+  return vec3f(dot(m[0].xyz, v), dot(m[1].xyz, v), dot(m[2].xyz, v));
+}
+fn to_uv(d: vec3f) -> vec2f {
+  let n = normalize(d);
+  return vec2f(atan2(n.x, n.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
+}
+fn from_uv(uv: vec2f) -> vec3f {
+  let lon = (uv.x - 0.5) * 2.0 * PI;
+  let lat = (0.5 - uv.y) * PI;
+  return vec3f(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
+}
+
+// Where an output pixel looks, in the level world.
+fn ray(px: vec2f) -> vec3f {
+  let uv = px / P.size.xy;
+  if (P.mode.x == 3u) { return turn(P.view, from_uv(uv)); }
+  let p = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * P.size.zw;
+  var d: vec3f;
+  if (P.mode.x == 0u) {
+    d = normalize(vec3f(p, 1.0));
+  } else {
+    let r = dot(p, p);
+    d = vec3f(2.0 * p, 1.0 - r) / (1.0 + r);
+  }
+  return turn(P.view, d);
+}
+
+// Covers the tripod by folding the surrounding ground inwards.
+fn cover(d: vec3f) -> vec3f {
+  let a = P.fx0.x;
+  if (a <= 0.0) { return d; }
+  let t = acos(clamp(-d.y, -1.0, 1.0));
+  if (t >= a) { return d; }
+  let s = 2.0 * a - t;
+  let h = d.xz / max(length(d.xz), 1e-5);
+  return vec3f(h.x * sin(s), -cos(s), h.y * sin(s));
+}
+
+struct Spot { d: vec3f, dx: vec3f, dy: vec3f, bias: f32 }
+
+fn wrap(v: vec2f) -> vec2f { return vec2f(v.x - round(v.x), v.y); }
+
+fn tap(i: u32, s: Spot, bias: f32) -> vec3f {
+  let l = L[i];
+  var d = s.d;
+  var dx = s.dx;
+  var dy = s.dy;
+  if (l.info.y != NONE) {
+    let uv = to_uv(d);
+    let size = vec2f(textureDimensions(flows).xy);
+    let f = textureSampleLevel(flows, smp, uv, l.info.y, 0.0).xy;
+    let m = from_uv(uv + f * l.r[1].w / size) - d;
+    d += m; dx += m; dy += m;
+  }
+  let uv = to_uv(turn(l.r, d));
+  let k = exp2(s.bias + bias);
+  let gx = wrap(to_uv(turn(l.r, dx)) - uv) * k;
+  let gy = wrap(to_uv(turn(l.r, dy)) - uv) * k;
+  return textureSampleGrad(photos, smp, uv, l.info.x, gx, gy).rgb * l.gain.rgb;
+}
+
+fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn encode(c: vec3f) -> vec3f {
+  let x = clamp(c, vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(x, vec3f(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3f(0.0031308));
+}
+
+fn mixed(s: Spot, kind: u32) -> vec3f {
+  var c = vec3f(0.0);
+  for (var i = 0u; i < P.mode.y; i++) {
+    if (L[i].info.z == kind) { c += tap(i, s, 0.0) * L[i].r[0].w; }
+  }
+  return c;
+}
+
+// Averages neighbours that show the same thing. Moving things keep their own pixels.
+fn cleaned(s: Spot, base: vec3f) -> vec3f {
+  if (P.fx0.z <= 0.0) { return base; }
+  var soft = vec3f(0.0);
+  for (var i = 0u; i < P.mode.y; i++) {
+    if (L[i].info.z == 0u) { soft += tap(i, s, 2.5) * L[i].r[0].w; }
+  }
+  var sum = base;
+  var n = 1.0;
+  let width = P.fx0.z * (luma(soft) + 0.004);
+  for (var i = 0u; i < P.mode.y; i++) {
+    if (L[i].info.z != 1u) { continue; }
+    let e = (tap(i, s, 2.5) - soft) / width;
+    let own = (tap(i, s, 0.0) - base) / (width * 4.0);
+    let w = exp(-dot(e, e) - dot(own, own));
+    sum += tap(i, s, 0.0) * w;
+    n += w;
+  }
+  return sum / n;
+}
+
+// People and cars are gone from most neighbouring photos, so the middle value is the ground.
+fn without_passing(s: Spot, base: vec3f) -> vec3f {
+  let ground = 1.0 - smoothstep(-0.02, 0.05, s.d.y);
+  if (P.fx0.w <= 0.0 || ground <= 0.0) { return base; }
+  var v: array<vec3f, 9>;
+  var n = 0u;
+  for (var i = 0u; i < P.mode.y && n < 9u; i++) {
+    if (L[i].info.z != 2u) { continue; }
+    v[n] = tap(i, s, 0.0);
+    n++;
+  }
+  if (n < 3u) { return base; }
+  // Sorted by brightness, each colour on its own.
+  for (var a = 1u; a < n; a++) {
+    for (var b = a; b > 0u; b--) {
+      let lo = min(v[b - 1u], v[b]);
+      let hi = max(v[b - 1u], v[b]);
+      v[b - 1u] = lo;
+      v[b] = hi;
+    }
+  }
+  let m = v[n / 2u];
+  let d = abs(encode(base) - encode(m));
+  let k = smoothstep(0.008, 0.025, max(d.r, max(d.g, d.b)));
+  return mix(base, m, k * ground);
+}
+
+fn look(linear: vec3f) -> vec3f {
+  let w = P.look1.x * 0.25;
+  var c = linear * exp2(P.look0.x) * exp(vec3f(w, -P.look1.y * 0.2, -w));
+  c = encode(c);
+  let k = P.look0.y;
+  c = select(mix(c, vec3f(0.4), -k * 0.6), mix(c, c * c * (3.0 - 2.0 * c), k), k >= 0.0);
+  let i = 1.0 - c;
+  c += P.look0.w * c * i * i * i * 1.5;
+  c = mix(vec3f(dot(c, vec3f(0.299, 0.587, 0.114))), c, 1.0 + P.look0.z);
+  c = clamp(c, vec3f(0.0), vec3f(1.0));
+  if (P.look1.z > 0.0) {
+    let n = P.look1.w;
+    c = mix(c, textureSampleLevel(lut, clampy, (c * (n - 1.0) + 0.5) / n, 0.0).rgb, P.look1.z);
+  }
+  return c;
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let px = in.pos.xy;
+  let l = P.level;
+  // Steps towards the middle, so a full 360 picture never steps over a pole.
+  let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
+  let c0 = ray(px);
+  let d = cover(c0);
+  var s = Spot(turn(l, d), turn(l, cover(ray(px + vec2f(1.0, 0.0)))), turn(l, cover(ray(px + vec2f(0.0, down)))), 0.0);
+  if (P.fx0.x > 0.0) {
+    s.bias = 5.0 * (1.0 - smoothstep(0.0, 1.0, acos(clamp(-c0.y, -1.0, 1.0)) / P.fx0.x));
+  }
+  var c = without_passing(s, mixed(s, 0u));
+  c = cleaned(s, c);
+  if (P.fx0.y > 0.0) {
+    let t = textureSampleLevel(trail, smp, to_uv(s.d), 0.0).rgb;
+    c = mix(c, max(c, t), smoothstep(0.0, 0.05, s.d.y));
+  }
+  var o = look(c);
+  if (P.mode.z == 1u) {
+    let x = px.x - P.fx1.x * P.size.x;
+    if (x > 0.0) { o = look(mixed(s, 3u)); }
+    if (abs(x) < max(1.0, P.size.x / 900.0)) { o = vec3f(1.0); }
+  } else if (P.mode.z == 2u) {
+    o = clamp(abs(o - look(mixed(s, 3u))) * P.fx1.y, vec3f(0.0), vec3f(1.0));
+  }
+  let t = textureSampleLevel(overlay, clampy, px / P.size.xy, 0.0);
+  o = o * (1.0 - t.a) + t.rgb;
+  // A fixed fine pattern hides bands in dark skies.
+  let n = fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715)))) - 0.5;
+  return vec4f(o + n / 255.0, 1.0);
+}
+
+// Lays one photo onto the star trail picture. The blend state keeps the brighter value.
+@fragment fn fs_trail(in: V) -> @location(0) vec4f {
+  let px = in.pos.xy;
+  let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
+  let s = Spot(from_uv(px / P.size.xy), from_uv((px + vec2f(1.0, 0.0)) / P.size.xy), from_uv((px + vec2f(0.0, down)) / P.size.xy), 0.0);
+  return vec4f(tap(in.inst, s, 0.0), 1.0);
+}

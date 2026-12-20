@@ -1,0 +1,542 @@
+//! Turns a `Shot` into a picture on the GPU. Preview and export both come through here.
+
+mod pool;
+pub mod shot;
+
+pub use pool::{Image, Pool};
+pub use shot::{shot, Compare, Kind, Shot, Trail};
+
+use crate::jpeg::Rgb;
+use crate::project::Projection;
+use crate::rot::{apply, M3, V3};
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+use std::sync::Arc;
+
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub name: String,
+    pub backend: wgpu::Backend,
+}
+
+impl Gpu {
+    pub fn new() -> Result<Arc<Gpu>> {
+        let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY };
+        let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+        d.backends = backends;
+        let instance = wgpu::Instance::new(d);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .context("No usable graphics processor was found.")?;
+        let info = adapter.get_info();
+        let have = adapter.limits();
+        let mut limits = wgpu::Limits::default();
+        limits.max_texture_dimension_2d = have.max_texture_dimension_2d.min(16384);
+        limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
+        limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
+        Ok(Arc::new(Gpu { device, queue, name: info.name, backend: info.backend }))
+    }
+
+    /// A plain 2D texture without mip levels.
+    pub fn texture(&self, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Reads a texture back as tightly packed bytes.
+    pub fn read(&self, t: &wgpu::Texture, bytes_per_pixel: u32) -> Result<Vec<u8>> {
+        let (w, h) = (t.width(), t.height());
+        let row = (w * bytes_per_pixel).next_multiple_of(256);
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut e = self.device.create_command_encoder(&Default::default());
+        self.copy_out(&mut e, t, &buf, row);
+        self.queue.submit([e.finish()]);
+        self.map(&buf, row, w * bytes_per_pixel, h)
+    }
+
+    pub fn copy_out(&self, e: &mut wgpu::CommandEncoder, t: &wgpu::Texture, buf: &wgpu::Buffer, row: u32) {
+        e.copy_texture_to_buffer(
+            t.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            t.size(),
+        );
+    }
+
+    pub fn map(&self, buf: &wgpu::Buffer, row: u32, used: u32, h: u32) -> Result<Vec<u8>> {
+        let s = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let m = s.get_mapped_range()?;
+        let mut out = Vec::with_capacity((used * h) as usize);
+        for y in 0..h as usize {
+            out.extend_from_slice(&m[y * row as usize..][..used as usize]);
+        }
+        drop(m);
+        buf.unmap();
+        Ok(out)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    view: [[f32; 4]; 3],
+    level: [[f32; 4]; 3],
+    size: [f32; 4],
+    mode: [u32; 4],
+    look0: [f32; 4],
+    look1: [f32; 4],
+    fx0: [f32; 4],
+    fx1: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuLayer {
+    r: [[f32; 4]; 3],
+    gain: [f32; 4],
+    info: [u32; 4],
+}
+
+const NONE: u32 = u32::MAX;
+/// Photos joined into one star trail block.
+const BLOCK: usize = 16;
+const TRAIL_SIZE: (u32, u32) = (2560, 1280);
+
+fn rows(m: &M3, w: V3) -> [[f32; 4]; 3] {
+    [0, 1, 2].map(|i| [m[i][0], m[i][1], m[i][2], w[i]])
+}
+
+/// Half extents of the image plane for a field of view along the longer side.
+pub fn extents(p: Projection, fov: f32, aspect: f32) -> [f32; 2] {
+    let half = fov.to_radians() * 0.5;
+    let long = match p {
+        Projection::Flat => half.min(1.5).tan(),
+        _ => (half * 0.5).min(1.5).tan(),
+    };
+    if aspect >= 1.0 { [long, long / aspect] } else { [long * aspect, long] }
+}
+
+pub struct Renderer {
+    pub gpu: Arc<Gpu>,
+    pub photos: Pool,
+    flows: Pool,
+    /// Small photos for building trails when the main pool holds big ones.
+    blocks: Pool,
+    trail: wgpu::Texture,
+    trail_key: u64,
+    main: wgpu::RenderPipeline,
+    lay: wgpu::RenderPipeline,
+    luma: wgpu::RenderPipeline,
+    chroma: wgpu::RenderPipeline,
+    small_layout: wgpu::BindGroupLayout,
+    layout: wgpu::BindGroupLayout,
+    wrap: wgpu::Sampler,
+    clamp: wgpu::Sampler,
+    lut: (Option<String>, wgpu::Texture),
+    overlay: (u64, wgpu::Texture),
+    empty: wgpu::Texture,
+}
+
+impl Renderer {
+    /// `size` and `room` describe the photo store: preview uses many small photos,
+    /// export a few big ones.
+    pub fn new(gpu: Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
+        let d = &gpu.device;
+        let shader = d.create_shader_module(wgpu::include_wgsl!("frame.wgsl"));
+        let small = d.create_shader_module(wgpu::include_wgsl!("small.wgsl"));
+        let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension, multisampled: false },
+            count: None,
+        };
+        let buf = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let smp = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        use wgpu::TextureViewDimension as Dim;
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                buf(0, wgpu::BufferBindingType::Uniform),
+                buf(1, wgpu::BufferBindingType::Storage { read_only: true }),
+                tex(2, Dim::D2Array),
+                tex(3, Dim::D2Array),
+                smp(4),
+                tex(5, Dim::D2),
+                tex(6, Dim::D3),
+                tex(7, Dim::D2),
+                smp(8),
+            ],
+        });
+        let small_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex(0, Dim::D2), smp(1)] });
+        let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+        let pipe = |l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format, blend| pipeline(d, l, m, f, format, blend);
+        let sampler = |u, aniso| {
+            d.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: u,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: aniso,
+                ..Default::default()
+            })
+        };
+        use wgpu::TextureUsages as U;
+        let target = |w, h, format| gpu.texture(w, h, format, U::TEXTURE_BINDING | U::RENDER_ATTACHMENT | U::COPY_DST);
+        use wgpu::TextureFormat as F;
+        Renderer {
+            photos: Pool::new(&gpu, size, room, F::Rgba8UnormSrgb, true),
+            flows: Pool::new(&gpu, (crate::flow::FLOW_W as u32, crate::flow::FLOW_H as u32), 24, F::Rg16Float, false),
+            blocks: Pool::new(&gpu, (1, 1), 1, F::Rgba8UnormSrgb, false),
+            trail: target(1, 1, F::Rgba8UnormSrgb),
+            trail_key: 0,
+            main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
+            lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
+            luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
+            chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
+            lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
+            overlay: (0, target(1, 1, F::Rgba8Unorm)),
+            empty: target(1, 1, F::Rgba8UnormSrgb),
+            small_layout,
+            layout,
+            wrap: sampler(wgpu::AddressMode::Repeat, 8),
+            clamp: sampler(wgpu::AddressMode::ClampToEdge, 1),
+            gpu,
+        }
+    }
+
+    pub fn target(&self, w: u32, h: u32) -> wgpu::Texture {
+        use wgpu::TextureUsages as U;
+        self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING)
+    }
+
+    /// Adds motion between two photos, in pixels of the flow grid.
+    pub fn put_flow(&mut self, key: (usize, usize), f: &crate::flow::Flow) {
+        let b: Vec<u8> = f.v.iter().flat_map(|v| [half(v[0]), half(v[1])]).flat_map(u16::to_le_bytes).collect();
+        self.flows.put(&self.gpu, flow_key(key), &b, &[]);
+    }
+    pub fn has_flow(&self, key: (usize, usize)) -> bool {
+        self.flows.has(flow_key(key))
+    }
+    pub fn clear_flows(&mut self) {
+        self.flows.clear();
+    }
+
+    pub fn set_lut(&mut self, path: Option<&str>) -> Result<()> {
+        if self.lut.0.as_deref() != path {
+            let t = match path {
+                None => lut_texture(&self.gpu, 2, &[0.0; 32]),
+                Some(p) => {
+                    let (n, v) = crate::lut::parse(&std::fs::read_to_string(p).with_context(|| format!("The colour file {p} could not be read."))?)?;
+                    lut_texture(&self.gpu, n, &v)
+                }
+            };
+            self.lut = (path.map(str::to_string), t);
+        }
+        Ok(())
+    }
+
+    /// Text and other drawings on top, with colour already multiplied by alpha.
+    pub fn set_overlay(&mut self, key: u64, make: impl FnOnce() -> (u32, u32, Vec<u8>)) {
+        if self.overlay.0 == key {
+            return;
+        }
+        let (w, h, px) = if key == 0 { (1, 1, vec![0; 4]) } else { make() };
+        if self.overlay.1.width() != w || self.overlay.1.height() != h {
+            self.overlay.1 = self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        }
+        self.gpu.queue.write_texture(self.overlay.1.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, self.overlay.1.size());
+        self.overlay.0 = key;
+    }
+
+    /// Builds the star trail picture. `get` loads photos that are not in `small` yet.
+    pub fn draw_trail(&mut self, t: &Trail, small: &mut Pool, get: &(dyn Fn(&[usize]) -> Vec<(usize, Image)> + Sync)) {
+        if t.frames.is_empty() || self.trail_key == t.key {
+            return;
+        }
+        if self.trail.width() == 1 {
+            self.trail = self.gpu.texture(TRAIL_SIZE.0, TRAIL_SIZE.1, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
+            self.blocks = Pool::new(&self.gpu, TRAIL_SIZE, 40, wgpu::TextureFormat::Rgba8UnormSrgb, false);
+        }
+        // Whole blocks are kept between pictures, so moving on by one photo is cheap.
+        let mut loose: Vec<usize> = vec![];
+        let mut whole: Vec<u32> = vec![];
+        for c in t.frames.chunk_by(|a, b| a.index / BLOCK == b.index / BLOCK) {
+            if c.len() < t.block_len(c[0].index / BLOCK) {
+                loose.extend(c.iter().map(|f| f.index));
+                continue;
+            }
+            let key = shot::hash(&c);
+            if !self.blocks.has(key) {
+                let ids: Vec<usize> = c.iter().map(|f| f.index).collect();
+                small.load(&self.gpu, &ids, get);
+                let l = self.blocks.claim(key, &whole);
+                let v = self.blocks.layer_view(l);
+                self.lay(&v, t, &ids, small, true);
+            }
+            whole.push(self.blocks.layer(key).unwrap());
+        }
+        let v = self.trail.create_view(&Default::default());
+        let mut clear = true;
+        for ids in loose.chunks((small.room() as usize / 2).max(1)) {
+            small.load(&self.gpu, ids, get);
+            self.lay(&v, t, ids, small, clear);
+            clear = false;
+        }
+        if !whole.is_empty() {
+            let l: Vec<GpuLayer> = whole.iter().map(|&i| GpuLayer { r: rows(&crate::rot::IDENT, [1.0, 0.0, 0.0]), gain: [1.0; 4], info: [i, NONE, 0, 0] }).collect();
+            self.lay_on(&v, &l, &self.blocks, clear);
+        }
+        self.trail_key = t.key;
+    }
+
+    fn lay(&self, to: &wgpu::TextureView, t: &Trail, ids: &[usize], from: &Pool, clear: bool) {
+        let l: Vec<GpuLayer> = t
+            .frames
+            .iter()
+            .filter(|f| ids.contains(&f.index))
+            .filter_map(|f| Some(GpuLayer { r: rows(&f.turn, [1.0, 0.0, 0.0]), gain: [f.gain[0], f.gain[1], f.gain[2], 1.0], info: [from.layer(f.index as u64)?, NONE, 0, 0] }))
+            .collect();
+        self.lay_on(to, &l, from, clear);
+    }
+
+    fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, clear: bool) {
+        let mut p = Params::zeroed();
+        p.size = [TRAIL_SIZE.0 as f32, TRAIL_SIZE.1 as f32, 1.0, 1.0];
+        p.mode[1] = l.len() as u32;
+        // The trail picture is the target here, so a blank stands in for it.
+        let b = self.bind(&p, l, from, &self.empty);
+        let mut e = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+            let mut r = pass(&mut e, to, load);
+            r.set_pipeline(&self.lay);
+            r.set_bind_group(0, &b, &[]);
+            r.draw(0..3, 0..l.len() as u32);
+        }
+        self.gpu.queue.submit([e.finish()]);
+    }
+
+    fn bind(&self, p: &Params, l: &[GpuLayer], photos: &Pool, trail: &wgpu::Texture) -> wgpu::BindGroup {
+        use wgpu::util::DeviceExt;
+        let d = &self.gpu.device;
+        let pb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(p), usage: wgpu::BufferUsages::UNIFORM });
+        let blank = [GpuLayer::zeroed()];
+        let lb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(if l.is_empty() { &blank } else { l }),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let v = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let (tv, lv, ov) = (v(trail), v(&self.lut.1), v(&self.overlay.1));
+        let e = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        use wgpu::BindingResource::{Sampler, TextureView};
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &[
+                e(0, pb.as_entire_binding()),
+                e(1, lb.as_entire_binding()),
+                e(2, TextureView(photos.view())),
+                e(3, TextureView(self.flows.view())),
+                e(4, Sampler(&self.wrap)),
+                e(5, TextureView(&tv)),
+                e(6, TextureView(&lv)),
+                e(7, TextureView(&ov)),
+                e(8, Sampler(&self.clamp)),
+            ],
+        })
+    }
+
+    /// Draws the shot. Photos that are not in the store are skipped, and the rest fill in
+    /// for them, so the preview never waits. Returns false when something was missing.
+    pub fn draw(&mut self, s: &Shot, to: &wgpu::Texture) -> bool {
+        let mut missing = false;
+        let mut l = Vec::with_capacity(s.layers.len());
+        let mut sum = [0.0f32; 4];
+        for x in &s.layers {
+            let Some(photo) = self.photos.layer(x.frame as u64) else {
+                missing = true;
+                continue;
+            };
+            let flow = x.warp.and_then(|w| {
+                let f = self.flows.layer(flow_key((w.a, w.b)));
+                missing |= f.is_none();
+                f.map(|f| (f, w.k))
+            });
+            let kind = x.kind as usize;
+            sum[kind] += x.weight;
+            l.push(GpuLayer {
+                r: rows(&x.turn, [x.weight, flow.map_or(0.0, |f| f.1), 0.0]),
+                gain: [x.gain[0], x.gain[1], x.gain[2], 1.0],
+                info: [photo, flow.map_or(NONE, |f| f.0), kind as u32, 0],
+            });
+        }
+        for x in &mut l {
+            x.r[0][3] /= sum[x.info[2] as usize].max(1e-6);
+        }
+        if sum[0] <= 0.0 {
+            return false;
+        }
+        let (w, h) = (to.width(), to.height());
+        let ext = extents(s.projection, s.fov, w as f32 / h as f32);
+        let lut_size = self.lut.1.width() as f32;
+        let p = Params {
+            view: rows(&s.view, [0.0; 3]),
+            level: rows(&s.level, [0.0; 3]),
+            size: [w as f32, h as f32, ext[0], ext[1]],
+            mode: [s.projection as u32, l.len() as u32, s.compare.mode(), 0],
+            look0: [s.look.exposure, s.look.contrast, s.look.saturation, s.look.shadows],
+            look1: [s.look.warmth, s.look.tint, if self.lut.0.is_some() { s.look.lut_amount } else { 0.0 }, lut_size],
+            fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing as u32 as f32],
+            fx1: s.compare.values(),
+        };
+        let b = self.bind(&p, &l, &self.photos, &self.trail);
+        let v = to.create_view(&Default::default());
+        let mut e = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            r.set_pipeline(&self.main);
+            r.set_bind_group(0, &b, &[]);
+            r.draw(0..3, 0..1);
+        }
+        self.gpu.queue.submit([e.finish()]);
+        !missing
+    }
+
+    /// Splits a finished picture into the two planes of NV12.
+    pub fn split(&self, e: &mut wgpu::CommandEncoder, from: &wgpu::Texture, y: &wgpu::Texture, uv: &wgpu::Texture) {
+        let b = small_bind(&self.gpu, &self.small_layout, &from.create_view(&Default::default()), &self.clamp);
+        for (t, p) in [(y, &self.luma), (uv, &self.chroma)] {
+            let v = t.create_view(&Default::default());
+            let mut r = pass(e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            r.set_pipeline(p);
+            r.set_bind_group(0, &b, &[]);
+            r.draw(0..3, 0..1);
+        }
+    }
+
+    pub fn read_rgb(&self, t: &wgpu::Texture) -> Result<Rgb> {
+        let b = self.gpu.read(t, 4)?;
+        Ok(Rgb { w: t.width() as usize, h: t.height() as usize, px: b.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect() })
+    }
+}
+
+fn flow_key(k: (usize, usize)) -> u64 {
+    (k.0 as u64) << 32 | k.1 as u64
+}
+
+fn pass<'a>(e: &'a mut wgpu::CommandEncoder, v: &'a wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'a> {
+    e.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+        ..Default::default()
+    })
+}
+
+fn small_bind(g: &Gpu, l: &wgpu::BindGroupLayout, v: &wgpu::TextureView, s: &wgpu::Sampler) -> wgpu::BindGroup {
+    g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: l,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(v) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) },
+        ],
+    })
+}
+
+fn pipeline(d: &wgpu::Device, l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(l)], immediate_size: 0 });
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(f),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module: m, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: m,
+            entry_point: Some(f),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn lut_texture(g: &Gpu, n: u32, rgba: &[f32]) -> wgpu::Texture {
+    use wgpu::util::DeviceExt;
+    let b: Vec<u8> = rgba.iter().flat_map(|v| half(*v).to_le_bytes()).collect();
+    g.device.create_texture_with_data(
+        &g.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("lut"),
+            size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &b,
+    )
+}
+
+/// Half-precision bits. Good for the values used here; tiny ones become zero.
+pub(crate) fn half(v: f32) -> u16 {
+    let b = v.to_bits();
+    let s = (b >> 16 & 0x8000) as u16;
+    let e = (b >> 23 & 0xFF) as i32 - 112;
+    if e <= 0 {
+        return s;
+    }
+    if e >= 31 {
+        return s | 0x7BFF;
+    }
+    let r = ((e as u32) << 10 | (b >> 13 & 0x3FF)) + (b >> 12 & 1);
+    s | r.min(0x7BFF) as u16
+}
+
+/// What a direction in the level world looks like in a photo, on the CPU, for tests.
+pub fn photo_pixel(turn: &M3, d: V3, w: usize, h: usize) -> (f32, f32) {
+    crate::rot::pixel_of(apply(turn, d), w, h)
+}
+
+#[cfg(test)]
+mod tests;
