@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'engine.dart';
 import 'export_sheet.dart';
 import 'panels.dart';
+import 'phone_sheet.dart';
 import 'preview.dart';
 import 'session.dart';
 import 'style.dart';
@@ -276,6 +277,15 @@ class _TopBar extends StatelessWidget {
           IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: m.raw['undo'] == true ? () => s.run('undo') : null, icon: const Icon(Icons.undo, size: 19)),
           IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: m.raw['redo'] == true ? () => s.run('redo') : null, icon: const Icon(Icons.redo, size: 19)),
           const SizedBox(width: 8),
+          if (!narrow)
+            ValueListenableBuilder(
+              valueListenable: s.phone,
+              builder: (context, linked, _) => IconButton(
+                tooltip: linked ? 'Phone connected' : 'Steer with your phone',
+                onPressed: () => showDialog<void>(context: context, builder: (_) => PhoneSheet(s)),
+                icon: Icon(Icons.phone_android, size: 19, color: linked ? Tone.lamp : null),
+              ),
+            ),
           PopupMenuButton<String>(
             tooltip: 'Shape of the video',
             initialValue: shape,

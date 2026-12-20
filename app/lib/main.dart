@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'bench.dart';
+import 'controller.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
@@ -35,27 +36,54 @@ void main(List<String> args) {
   runApp(App(engine, trouble: trouble, args: args));
 }
 
-class App extends StatelessWidget {
+class App extends StatefulWidget {
   const App(this.engine, {super.key, this.trouble, this.args = const []});
   final Engine? engine;
   final String? trouble;
   final List<String> args;
+  @override
+  State<App> createState() => _AppState();
+}
+
+class _AppState extends State<App> {
+  final _nav = GlobalKey<NavigatorState>();
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) return;
+    Phone.onLink(_link);
+    Phone.firstLink().then((l) {
+      if (l != null) _link(l);
+    });
+  }
+
+  void _link(String text) {
+    final a = Address.parse(text);
+    if (a == null) return;
+    _nav.currentState
+      ?..popUntil((r) => r.isFirst)
+      ..push(MaterialPageRoute<void>(builder: (_) => Controller(a)));
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _nav,
     title: 'OpenTimelapser',
     debugShowCheckedModeBanner: false,
     theme: appTheme(),
-    home: Scaffold(
-      body: engine == null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(40),
-                child: Text('OpenTimelapser could not start. ${trouble ?? ''}', textAlign: TextAlign.center),
-              ),
-            )
-          : Shell(engine!, args),
-    ),
+    home: widget.engine == null && Platform.isAndroid
+        ? const ControllerHome()
+        : Scaffold(
+            body: widget.engine == null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(40),
+                      child: Text('OpenTimelapser could not start. ${widget.trouble ?? ''}', textAlign: TextAlign.center),
+                    ),
+                  )
+                : Shell(widget.engine!, widget.args),
+          ),
   );
 }
 

@@ -232,6 +232,7 @@ struct Painter {
     out: Box<dyn Output>,
     link: Arc<(Mutex<State>, Condvar)>,
     tap: Arc<Mutex<Tap>>,
+    flowing: rayon::ThreadPool,
     tapped: (Option<wgpu::Texture>, Instant),
     r: Renderer,
     /// Full-size photos, for a sharp picture while standing still.
@@ -257,6 +258,7 @@ impl Painter {
             out,
             link,
             tap,
+            flowing: rayon::ThreadPoolBuilder::new().num_threads(3).thread_name(|i| format!("motion {i}")).build().expect("threads"),
             tapped: (None, Instant::now()),
             big: None,
             small: None,
@@ -480,7 +482,7 @@ impl Painter {
         self.r.photos.touch(ids.iter().map(|i| *i as u64));
         let limit = rayon::current_num_threads() * 2;
         for i in ids {
-            if self.loading.len() >= limit {
+            if self.loading.iter().filter(|k| k.0 != 2).count() >= limit {
                 break;
             }
             let key = (0, i, 0);
@@ -489,11 +491,20 @@ impl Painter {
                 self.start(move |turn, g, u| Done::Photo(turn, i, preview_image(&cache, i, size).and_then(|p| u.fill(g, &p))));
             }
         }
-        for k in flows.into_iter().take(6) {
+        // Motion is slow to measure. It runs on its own threads, a few at a time and nearest
+        // first, so photos keep loading and playing never stalls: without it, photos fade.
+        for k in flows {
+            if self.loading.iter().filter(|k| k.0 == 2).count() >= 3 {
+                break;
+            }
             let key = (2, k.0, k.1);
             if !self.r.has_flow(k) && !self.broken.contains(&key) && self.loading.insert(key) {
                 let (cache, tl) = (c.cache.clone(), c.timeline.clone());
-                self.start(move |turn, _, _| Done::Flow(turn, k, motion(&cache, &tl, k.0, k.1)));
+                let (tx, turn, link) = (self.done.0.clone(), self.turn, self.link.clone());
+                self.flowing.spawn(move || {
+                    let _ = tx.send(Done::Flow(turn, k, motion(&cache, &tl, k.0, k.1)));
+                    link.1.notify_one();
+                });
             }
         }
         let ids = s.frames();

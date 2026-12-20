@@ -106,6 +106,13 @@ class FakeEngine implements Engine {
       case 'edit':
         _patch(edit, (args['patch'] as Map).cast<String, dynamic>());
         emit({'event': 'edited', 'frames': true});
+      case 'remote' when args['on'] == true:
+        return {
+          'url': 'http://192.168.1.20:5000/0123456789abcdef0123456789abcdef',
+          'qr': [
+            for (var y = 0; y < 33; y++) [for (var x = 0; x < 33; x++) (x + y).isEven],
+          ],
+        };
       case 'exclude_review':
         review = [];
         emit({'event': 'edited', 'frames': true});

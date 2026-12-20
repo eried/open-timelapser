@@ -138,30 +138,32 @@ class _PreviewState extends State<Preview> {
     );
   }
 
-  Widget _divider(Size box) => Positioned(
-    left: box.width * _split - 16,
-    top: 0,
-    bottom: 0,
-    width: 32,
-    child: MouseRegion(
-      cursor: SystemMouseCursors.resizeLeftRight,
+  /// The handle follows the divider the engine draws, wherever it was set.
+  Widget _divider(Size box) {
+    final down = s.compare['down'] == true;
+    final at = num_(s.compare['at'], 0.5);
+    final handle = MouseRegion(
+      cursor: down ? SystemMouseCursors.resizeUpDown : SystemMouseCursors.resizeLeftRight,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onHorizontalDragUpdate: (d) {
-          _split = (_split + d.delta.dx / box.width).clamp(0.02, 0.98);
+        onPanUpdate: (d) {
+          _split = (at + (down ? d.delta.dy / box.height : d.delta.dx / box.width)).clamp(0.02, 0.98);
           s.setCompare({...s.compare, 'at': _split});
         },
         child: Center(
           child: Container(
-            width: 24,
-            height: 36,
+            width: down ? 36 : 24,
+            height: down ? 24 : 36,
             decoration: BoxDecoration(color: Tone.snow, borderRadius: BorderRadius.circular(5)),
-            child: const Icon(Icons.drag_indicator, size: 18, color: Tone.dusk),
+            child: Icon(down ? Icons.drag_handle : Icons.drag_indicator, size: 18, color: Tone.dusk),
           ),
         ),
       ),
-    ),
-  );
+    );
+    return down
+        ? Positioned(top: box.height * at - 16, left: 0, right: 0, height: 32, child: handle)
+        : Positioned(left: box.width * at - 16, top: 0, bottom: 0, width: 32, child: handle);
+  }
 
   Widget _badges(Status st, Model m) {
     final moved = m.takes.any((t) => t.enabled) || m.keys.isNotEmpty;

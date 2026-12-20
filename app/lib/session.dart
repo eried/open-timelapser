@@ -130,6 +130,9 @@ class Session extends ChangeNotifier {
   final status = ValueNotifier(const Status());
   final export = ValueNotifier(const ExportState());
 
+  /// Whether a phone is connected and steering.
+  final phone = ValueNotifier(false);
+
   /// Short text about background work, or null.
   String? working;
   bool cardGone = false;
@@ -179,6 +182,8 @@ class Session extends ChangeNotifier {
         if (e['message'] != null) notice.value = e['message'] as String;
       case 'trouble':
         notice.value = e['message'] as String;
+      case 'remote':
+        phone.value = e['linked'] == true;
       case 'export':
         _exportEvent(e);
     }
