@@ -11,13 +11,15 @@ use crate::project::Projection;
 use crate::rot::{apply, M3, V3};
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
     pub backend: wgpu::Backend,
+    /// Compiled once, because compiling takes long enough to notice.
+    pipes: OnceLock<Pipes>,
 }
 
 impl Gpu {
@@ -38,7 +40,11 @@ impl Gpu {
         limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
         limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
-        Ok(Arc::new(Gpu { device, queue, name: info.name, backend: info.backend }))
+        Ok(Arc::new(Gpu { device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new() }))
+    }
+
+    fn pipes(&self) -> &Pipes {
+        self.pipes.get_or_init(|| Pipes::new(&self.device))
     }
 
     /// A plain 2D texture without mip levels.
@@ -140,14 +146,8 @@ pub fn extents(p: Projection, fov: f32, aspect: f32) -> [f32; 2] {
     if aspect >= 1.0 { [long, long / aspect] } else { [long * aspect, long] }
 }
 
-pub struct Renderer {
-    pub gpu: Arc<Gpu>,
-    pub photos: Pool,
-    flows: Pool,
-    /// Small photos for building trails when the main pool holds big ones.
-    blocks: Pool,
-    trail: wgpu::Texture,
-    trail_key: u64,
+/// The drawing programs and what they share.
+struct Pipes {
     main: wgpu::RenderPipeline,
     lay: wgpu::RenderPipeline,
     luma: wgpu::RenderPipeline,
@@ -156,16 +156,12 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     wrap: wgpu::Sampler,
     clamp: wgpu::Sampler,
-    lut: (Option<String>, wgpu::Texture),
-    overlay: (u64, wgpu::Texture),
-    empty: wgpu::Texture,
+    /// Halves a picture.
+    shrink: wgpu::RenderPipeline,
 }
 
-impl Renderer {
-    /// `size` and `room` describe the photo store: preview uses many small photos,
-    /// export a few big ones.
-    pub fn new(gpu: Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
-        let d = &gpu.device;
+impl Pipes {
+    fn new(d: &wgpu::Device) -> Pipes {
         let shader = d.create_shader_module(wgpu::include_wgsl!("frame.wgsl"));
         let small = d.create_shader_module(wgpu::include_wgsl!("small.wgsl"));
         let tex = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -214,6 +210,38 @@ impl Renderer {
                 ..Default::default()
             })
         };
+        use wgpu::TextureFormat as F;
+        Pipes {
+            main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
+            lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
+            luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
+            chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
+            shrink: pipe(&small_layout, &small, "copy", F::Rgba8UnormSrgb, None),
+            small_layout,
+            layout,
+            wrap: sampler(wgpu::AddressMode::Repeat, 8),
+            clamp: sampler(wgpu::AddressMode::ClampToEdge, 1),
+        }
+    }
+}
+
+pub struct Renderer {
+    pub gpu: Arc<Gpu>,
+    pub photos: Pool,
+    flows: Pool,
+    /// Small photos for building trails when the main pool holds big ones.
+    blocks: Pool,
+    trail: wgpu::Texture,
+    trail_key: u64,
+    lut: (Option<String>, wgpu::Texture),
+    overlay: (u64, wgpu::Texture),
+    empty: wgpu::Texture,
+}
+
+impl Renderer {
+    /// `size` and `room` describe the photo store: preview uses many small photos,
+    /// export a few big ones.
+    pub fn new(gpu: Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
         use wgpu::TextureUsages as U;
         let target = |w, h, format| gpu.texture(w, h, format, U::TEXTURE_BINDING | U::RENDER_ATTACHMENT | U::COPY_DST);
         use wgpu::TextureFormat as F;
@@ -223,17 +251,9 @@ impl Renderer {
             blocks: Pool::new(&gpu, (1, 1), 1, F::Rgba8UnormSrgb, false),
             trail: target(1, 1, F::Rgba8UnormSrgb),
             trail_key: 0,
-            main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
-            lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
-            luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
-            chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
             lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
             overlay: (0, target(1, 1, F::Rgba8Unorm)),
             empty: target(1, 1, F::Rgba8UnormSrgb),
-            small_layout,
-            layout,
-            wrap: sampler(wgpu::AddressMode::Repeat, 8),
-            clamp: sampler(wgpu::AddressMode::ClampToEdge, 1),
             gpu,
         }
     }
@@ -343,7 +363,7 @@ impl Renderer {
         {
             let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
             let mut r = pass(&mut e, to, load);
-            r.set_pipeline(&self.lay);
+            r.set_pipeline(&self.gpu.pipes().lay);
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..l.len() as u32);
         }
@@ -366,17 +386,17 @@ impl Renderer {
         use wgpu::BindingResource::{Sampler, TextureView};
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.layout,
+            layout: &self.gpu.pipes().layout,
             entries: &[
                 e(0, pb.as_entire_binding()),
                 e(1, lb.as_entire_binding()),
                 e(2, TextureView(photos.view())),
                 e(3, TextureView(self.flows.view())),
-                e(4, Sampler(&self.wrap)),
+                e(4, Sampler(&self.gpu.pipes().wrap)),
                 e(5, TextureView(&tv)),
                 e(6, TextureView(&lv)),
                 e(7, TextureView(&ov)),
-                e(8, Sampler(&self.clamp)),
+                e(8, Sampler(&self.gpu.pipes().clamp)),
             ],
         })
     }
@@ -429,7 +449,7 @@ impl Renderer {
         let mut e = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-            r.set_pipeline(&self.main);
+            r.set_pipeline(&self.gpu.pipes().main);
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..1);
         }
@@ -439,8 +459,8 @@ impl Renderer {
 
     /// Splits a finished picture into the two planes of NV12.
     pub fn split(&self, e: &mut wgpu::CommandEncoder, from: &wgpu::Texture, y: &wgpu::Texture, uv: &wgpu::Texture) {
-        let b = small_bind(&self.gpu, &self.small_layout, &from.create_view(&Default::default()), &self.clamp);
-        for (t, p) in [(y, &self.luma), (uv, &self.chroma)] {
+        let b = small_bind(&self.gpu, &self.gpu.pipes().small_layout, &from.create_view(&Default::default()), &self.gpu.pipes().clamp);
+        for (t, p) in [(y, &self.gpu.pipes().luma), (uv, &self.gpu.pipes().chroma)] {
             let v = t.create_view(&Default::default());
             let mut r = pass(e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
             r.set_pipeline(p);

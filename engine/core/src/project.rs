@@ -299,6 +299,19 @@ impl Project {
             Pace::Rate(v) => Pace::Rate(fix(v, 0.5, 240.0, 30.0)),
             Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
         };
+        let soft = |v: &mut f32, lo: f32, hi: f32| *v = fix(*v, lo, hi, 0.0);
+        let l = &mut self.look;
+        soft(&mut l.exposure, -4.0, 4.0);
+        [&mut l.contrast, &mut l.saturation, &mut l.warmth, &mut l.tint, &mut l.shadows].into_iter().for_each(|v| soft(v, -1.0, 1.0));
+        soft(&mut l.lut_amount, 0.0, 1.0);
+        soft(&mut self.fx.patch_below, 0.0, 80.0);
+        self.fx.star_trails = self.fx.star_trails.min(512);
+        self.fx.denoise = self.fx.denoise.min(6);
+        soft(&mut self.view.level_pitch, -45.0, 45.0);
+        soft(&mut self.view.level_roll, -45.0, 45.0);
+        self.ease = fix(self.ease, 0.0, 500.0, 12.0);
+        self.align.strength = fix(self.align.strength, 0.0, 1.0, 1.0);
+        self.light.strength = fix(self.light.strength, 0.0, 1.0, 1.0);
         self.view.aspect = fix(self.view.aspect, 0.2, 5.0, 1.0);
         self.view.fov = fix(self.view.fov, 10.0, 150.0, 80.0);
         self.speed.points.retain(|p| p.f.is_finite() && p.speed.is_finite());
@@ -350,6 +363,14 @@ impl History {
         let Some(p) = self.future.pop() else { return false };
         self.past.push(std::mem::replace(&mut self.now, p));
         true
+    }
+    /// The version one undo step back.
+    pub fn before(&self) -> Option<&Project> {
+        self.past.last()
+    }
+    /// The photos moved to another folder. Applies to every step.
+    pub fn relink(&mut self, set: &Arc<SetInfo>) {
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| p.set = set.clone());
     }
     pub fn can(&self) -> (bool, bool) {
         (!self.past.is_empty(), !self.future.is_empty())

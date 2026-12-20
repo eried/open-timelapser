@@ -2,6 +2,7 @@
 
 use crate::align::{Match, WEAK};
 use crate::jpeg::Rgb;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const CELLS_X: usize = 32;
@@ -163,6 +164,7 @@ pub fn gains(s: &[FrameStats], used: &[bool], preset: LightPreset, strength: f32
     // Step 1: compare each cell with its own recent past and future, then take the middle
     // opinion of all cells. A headlight on part of the ground is outvoted.
     let mut g: Vec<[f32; 3]> = (0..n)
+        .into_par_iter()
         .map(|i| {
             if !s[i].ok {
                 return [1.0; 3];

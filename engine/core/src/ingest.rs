@@ -43,7 +43,7 @@ pub fn thumb_path(cache: &Path, i: usize) -> PathBuf {
 
 /// Reads what a preview needs. With `head_only` just the start of the file is fetched,
 /// which is enough for photos that carry their own preview.
-fn load_preview(f: &FileInfo) -> Result<Rgb> {
+pub fn load_preview(f: &FileInfo) -> Result<Rgb> {
     let mut file = fs::File::open(&f.path).with_context(|| format!("opening {}", f.path.display()))?;
     let mut b = Vec::with_capacity(jpeg::EMBEDDED_HEAD as usize);
     (&mut file).take(jpeg::EMBEDDED_HEAD).read_to_end(&mut b)?;
@@ -69,7 +69,15 @@ pub fn gray1280(p: &Rgb) -> Gray {
     g
 }
 
+/// Reads a whole photo while copying it somewhere.
+pub type Copier<'a> = &'a (dyn Fn(&FileInfo) -> Result<Vec<u8>> + Sync);
+
 pub fn run(set: &SetInfo, cache: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(Step)) -> Result<Analysis> {
+    run_copying(set, cache, None, cancel, on)
+}
+
+/// With a copier, every photo is read once: for the copy, the preview and the analysis.
+pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &AtomicBool, on: &mut dyn FnMut(Step)) -> Result<Analysis> {
     fs::create_dir_all(cache)?;
     let store = cache.join("analysis.json");
     let n = set.files.len();
@@ -89,7 +97,7 @@ pub fn run(set: &SetInfo, cache: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(
         let got: Vec<(FrameStats, Option<Gray>)> = files
             .par_iter()
             .enumerate()
-            .map(|(k, f)| match prepare(f, cache, b * batch + k) {
+            .map(|(k, f)| match prepare(f, cache, b * batch + k, copy) {
                 Ok((s, g)) => (s, Some(g)),
                 Err(e) => (FrameStats { error: Some(format!("{e:#}")), ..Default::default() }, None),
             })
@@ -106,12 +114,16 @@ pub fn run(set: &SetInfo, cache: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(
     Ok(a)
 }
 
-fn prepare(f: &FileInfo, cache: &Path, i: usize) -> Result<(FrameStats, Gray)> {
+fn prepare(f: &FileInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result<(FrameStats, Gray)> {
     let at = preview_path(cache, i);
+    let bytes = copy.map(|c| c(f)).transpose()?;
     let p = match fs::read(&at).ok().and_then(|b| jpeg::decode(&b).ok()) {
         Some(p) => p,
         None => {
-            let p = load_preview(f)?;
+            let p = match &bytes {
+                Some(b) => jpeg::preview(b)?,
+                None => load_preview(f)?,
+            };
             let part = at.with_extension("part");
             fs::write(&part, jpeg::encode(&p.px, p.w, p.h, 92)?)?;
             fs::rename(part, &at)?;

@@ -1,0 +1,272 @@
+//! Looking at a whole night at once, and helpers that fill in part of an edit.
+
+use crate::analyze::{CELLS_X, CELLS_Y};
+use crate::catalog::SetInfo;
+use crate::ingest::{self, Analysis};
+use crate::jpeg::{self, Rgb};
+use crate::project::{Project, Sample, SpeedPoint};
+use crate::rot::{apply, dir_of, pixel_of};
+use crate::timeline::Timeline;
+use anyhow::{bail, Result};
+use rayon::prelude::*;
+use std::path::{Path, PathBuf};
+
+const STRIP_W: usize = 1600;
+
+/// A few small pictures of a set that is not open yet.
+pub fn strip_thumbs(set: &SetInfo, dir: &Path, n: usize) -> Vec<PathBuf> {
+    let _ = std::fs::create_dir_all(dir);
+    let last = set.files.len() - 1;
+    let mut at: Vec<usize> = (0..n).map(|i| last * (2 * i + 1) / (2 * n)).collect();
+    at.dedup();
+    at.into_iter()
+        .filter_map(|i| {
+            let to = dir.join(format!("{i:05}.jpg"));
+            if !to.exists() {
+                let p = ingest::load_preview(&set.files[i]).ok()?.resize(256, 128);
+                std::fs::write(&to, jpeg::encode(&p.px, p.w, p.h, 85).ok()?).ok()?;
+            }
+            Some(to)
+        })
+        .collect()
+}
+
+/// Photos of the section, spread over the width of a picture.
+fn columns(tl: &Timeline, section: [u32; 2]) -> Result<Vec<usize>> {
+    let used: Vec<usize> = (section[0] as usize..(section[1] as usize).min(tl.used.len())).filter(|i| tl.used[*i]).collect();
+    if used.is_empty() {
+        bail!("No photos left in this section.");
+    }
+    Ok((0..STRIP_W).map(|x| used[x * used.len() / STRIP_W]).collect())
+}
+
+/// Runs `column` for every photo in the strip and lays the results side by side.
+fn lay(cache: &Path, cols: &[usize], h: usize, name: fn(&Path, usize) -> PathBuf, column: impl Fn(usize, &Rgb, usize) -> Vec<[u8; 3]> + Sync) -> Rgb {
+    let groups: Vec<&[usize]> = cols.chunk_by(|a, b| a == b).collect();
+    let mut starts = vec![0];
+    groups.iter().for_each(|g| starts.push(starts.last().unwrap() + g.len()));
+    let parts: Vec<Vec<Vec<[u8; 3]>>> = groups
+        .par_iter()
+        .zip(&starts)
+        .map(|(g, x)| match std::fs::read(name(cache, g[0])).ok().and_then(|b| jpeg::decode(&b).ok()) {
+            Some(p) => (0..g.len()).map(|k| column(g[0], &p, x + k)).collect(),
+            None => vec![vec![[0; 3]; h]; g.len()],
+        })
+        .collect();
+    let all: Vec<&Vec<[u8; 3]>> = parts.iter().flatten().collect();
+    let px = (0..h).flat_map(|y| all.iter().flat_map(move |c| c[y])).collect();
+    Rgb { w: cols.len(), h, px }
+}
+
+/// The night from left to right, the sky from straight up to the horizon. With a
+/// direction (0 to 360, or -1 for all around) it follows one part of the sky.
+pub fn sky_strip(cache: &Path, tl: &Timeline, section: [u32; 2], at: f32) -> Result<Rgb> {
+    const H: usize = 220;
+    let cols = columns(tl, section)?;
+    Ok(lay(cache, &cols, H, ingest::thumb_path, |i, p, _| {
+        let m = tl.poses[i].mat();
+        (0..H)
+            .map(|y| {
+                let lat = (90.0 - 95.0 * y as f32 / (H - 1) as f32).to_radians();
+                let step = if at < 0.0 { 360 / 24 } else { 2 };
+                let n = if at < 0.0 { 24 } else { 9 };
+                let mut s = [0f32; 3];
+                for k in 0..n {
+                    let lon = if at < 0.0 { (k * step) as f32 } else { at + (k as f32 - 4.0) * step as f32 }.to_radians();
+                    let c = pick(p, apply(&m, [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]));
+                    (0..3).for_each(|j| s[j] += c[j] as f32 / n as f32);
+                }
+                s.map(|v| v as u8)
+            })
+            .collect()
+    }))
+}
+
+/// One picture in which every column comes from a later photo.
+pub fn time_slice(cache: &Path, tl: &Timeline, section: [u32; 2], yaw: f32) -> Result<Rgb> {
+    const H: usize = 800;
+    let cols = columns(tl, section)?;
+    let v = crate::rot::view(yaw, 0.0, 0.0);
+    Ok(lay(cache, &cols, H, ingest::preview_path, |i, p, x| {
+        let m = tl.poses[i].mat();
+        (0..H).map(|y| pick(p, apply(&m, apply(&v, dir_of(x as f32, y as f32, STRIP_W, H))))).collect()
+    }))
+}
+
+fn pick(p: &Rgb, d: [f32; 3]) -> [u8; 3] {
+    let (x, y) = pixel_of(d, p.w, p.h);
+    let i = ((y.round().max(0.0) as usize).min(p.h - 1) * p.w + (x.round() as isize).rem_euclid(p.w as isize) as usize) * 3;
+    [p.px[i], p.px[i + 1], p.px[i + 2]]
+}
+
+/// A camera move that keeps the brightest green part of the sky in view.
+pub fn aurora_path(a: &Analysis, tl: &Timeline, section: [u32; 2], fov: f32) -> Result<Vec<Sample>> {
+    let mut path: Vec<(usize, [f32; 3])> = vec![];
+    for i in (section[0] as usize..(section[1] as usize).min(tl.used.len())).filter(|i| tl.used[*i]) {
+        let (m, c) = (crate::rot::transpose(&tl.poses[i].mat()), &a.stats[i].cells);
+        let green = |k: usize| (c[k][1] - 0.5 * (c[k][0] + c[k][2])).max(0.0);
+        let sky = 0..CELLS_X * CELLS_Y * 7 / 16;
+        let top = sky.clone().map(green).fold(0.0, f32::max);
+        let mut s = [0f32; 3];
+        for k in sky.filter(|_| top > 4.0) {
+            // Only the strongest parts count, so a faint glow all around does not pull.
+            let w = (green(k) / top - 0.5).max(0.0);
+            let d = apply(&m, dir_of((k % CELLS_X) as f32, (k / CELLS_X) as f32, CELLS_X, CELLS_Y));
+            let area = (1.0 - d[1] * d[1]).max(0.0).sqrt();
+            (0..3).for_each(|j| s[j] += d[j] * w * w * area);
+        }
+        path.push((i, s));
+    }
+    if path.iter().filter(|p| p.1 != [0.0; 3]).count() * 4 < path.len().max(4) {
+        bail!("No aurora was found in this section.");
+    }
+    // The move is slow on purpose: about a fortieth of the section, at least 4 photos.
+    let width = (path.len() as f32 / 40.0).max(4.0);
+    let r = (width * 2.5) as isize;
+    let out: Vec<Sample> = (0..path.len() as isize)
+        .map(|i| {
+            let mut s = [0f32; 3];
+            for d in -r..=r {
+                let k = (-0.5 * (d as f32 / width).powi(2)).exp();
+                let v = path[(i + d).clamp(0, path.len() as isize - 1) as usize].1;
+                (0..3).for_each(|j| s[j] += v[j] * k);
+            }
+            let up = s[1].atan2((s[0] * s[0] + s[2] * s[2]).sqrt()).to_degrees();
+            // Keeps some ground in the picture.
+            Sample { f: path[i as usize].0 as f32, yaw: s[0].atan2(s[2]).to_degrees(), pitch: up.clamp(0.0, fov * 0.35), roll: 0.0, fov, rate: 1.0 }
+        })
+        .collect();
+    Ok(crate::timeline::unwrap(&out))
+}
+
+/// How far the camera leaned, as pitch and roll in degrees, from the line between sky
+/// and ground in a few photos.
+pub fn level(cache: &Path, tl: &Timeline) -> Result<(f32, f32)> {
+    let used: Vec<usize> = (0..tl.used.len()).filter(|i| tl.used[*i]).collect();
+    let mut found: Vec<(f32, f32)> = used
+        .iter()
+        .step_by((used.len() / 9).max(1))
+        .collect::<Vec<_>>()
+        .par_iter()
+        .filter_map(|&&i| Some(lean(&ingest::upright(&ingest::load_cached(cache, i).ok()?, &tl.poses[i], 720, 360))).flatten())
+        .collect();
+    if found.is_empty() {
+        bail!("No clear horizon was found.");
+    }
+    let mut mid = |f: fn(&(f32, f32)) -> f32| {
+        found.sort_by(|a, b| f(a).total_cmp(&f(b)));
+        f(&found[found.len() / 2])
+    };
+    Ok((mid(|v| v.0), mid(|v| v.1)))
+}
+
+fn lean(g: &jpeg::Gray) -> Option<(f32, f32)> {
+    let g = g.blur(2);
+    // In every direction: the height with the largest step in brightness.
+    let pts: Vec<(f32, f32, f32)> = (0..g.w)
+        .step_by(2)
+        .map(|x| {
+            let edge = |y: usize| {
+                let mean = |a: usize, b: usize| (a..b).map(|y| g.px[y * g.w + x]).sum::<f32>() / (b - a) as f32;
+                (mean(y - 12, y) - mean(y, y + 12)).abs()
+            };
+            let y = (g.h * 5 / 12..g.h * 7 / 12).max_by(|a, b| edge(*a).total_cmp(&edge(*b))).unwrap();
+            let lon = ((x as f32 + 0.5) / g.w as f32 - 0.5) * std::f32::consts::TAU;
+            (lon, (0.5 - (y as f32 + 0.5) / g.h as f32) * 180.0, edge(y))
+        })
+        .filter(|p| p.2 > 4.0)
+        .collect();
+    if pts.len() < g.w / 8 {
+        return None;
+    }
+    // lat = c + a cos(lon) + b sin(lon), trusting mountains and lamps less each round.
+    let mut k = [0f32; 3];
+    for round in 0..12 {
+        let (mut m, mut r) = ([[0f32; 3]; 3], [0f32; 3]);
+        for &(lon, lat, _) in &pts {
+            let v = [1.0, lon.cos(), lon.sin()];
+            let e = lat - (0..3).map(|i| k[i] * v[i]).sum::<f32>();
+            let w = if round == 0 { 1.0 } else { 1.0 / (1.0 + (e / 1.5).powi(2)) };
+            for i in 0..3 {
+                r[i] += w * v[i] * lat;
+                (0..3).for_each(|j| m[i][j] += w * v[i] * v[j]);
+            }
+        }
+        k = solve(m, r)?;
+    }
+    // Seen from a camera leaning forward the horizon rises in front.
+    (k[1].hypot(k[2]) < 20.0).then_some((-k[1], k[2]))
+}
+
+fn solve(mut m: [[f32; 3]; 3], mut r: [f32; 3]) -> Option<[f32; 3]> {
+    for i in 0..3 {
+        let p = (i..3).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
+        m.swap(i, p);
+        r.swap(i, p);
+        if m[i][i].abs() < 1e-6 {
+            return None;
+        }
+        for j in 0..3 {
+            if j != i {
+                let f = m[j][i] / m[i][i];
+                (0..3).for_each(|k| m[j][k] -= f * m[i][k]);
+                r[j] -= f * r[i];
+            }
+        }
+    }
+    Some([r[0] / m[0][0], r[1] / m[1][1], r[2] / m[2][2]])
+}
+
+/// A speed curve that rushes on every `every`th beat and calms down in between.
+pub fn speed_to_beats(p: &Project, tl: &Timeline, every: usize, depth: f32) -> Result<Vec<SpeedPoint>> {
+    let beats: Vec<f32> = p.music.beats.iter().map(|b| b - p.music.offset).filter(|b| *b >= 0.0).step_by(every.max(1)).collect();
+    if beats.len() < 2 {
+        bail!("No clear beat was found in this song.");
+    }
+    let depth = depth.clamp(0.1, 1.0);
+    let (fast, slow) = (1.0 + 2.0 * depth, 1.0 - 0.7 * depth);
+    let end = (p.section[1].min(tl.used.len() as u32) - 1) as f32;
+    let mut out: Vec<SpeedPoint> = vec![];
+    let mut f = p.section[0] as f32;
+    let mut t = 0.0;
+    let mut now = slow;
+    // Between two points the speed glides evenly in its logarithm, as the timeline does.
+    let glide = |a: f32, b: f32| (0..64).map(|i| { let x = (i as f32 + 0.5) / 64.0; let s = x * x * (3.0 - 2.0 * x); 64.0 / (a.ln() + (b.ln() - a.ln()) * s).exp() }).sum::<f32>() / 4096.0;
+    out.push(SpeedPoint { f, speed: now });
+    for w in beats.windows(2) {
+        let rest = w[0] + (w[1] - w[0]) * 0.7;
+        for (at, to) in [(w[0], fast), (rest, slow)] {
+            if at - t < 0.02 {
+                continue;
+            }
+            // Photos that pass in this time at the mean speed of the glide.
+            f += (at - t) * tl.rate / glide(now, to);
+            if f > end {
+                return Ok(out);
+            }
+            out.push(SpeedPoint { f, speed: to });
+            (t, now) = (at, to);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rot::Pose;
+    use crate::synth::{frame, Scene};
+
+    #[test]
+    fn finds_the_lean_of_the_camera() {
+        for (x, z) in [(0.0, 0.0), (4.0, 0.0), (0.0, -6.0), (-3.0, 5.0)] {
+            // The stored photo is level again when sampled through `level`, as the renderer does.
+            let lean_by = Pose::new(x, 0.0, z);
+            let p = frame(&Scene { pose: lean_by, ..Default::default() }, 1440, 720);
+            let (a, b) = lean(&ingest::upright(&p, &Pose::default(), 720, 360)).expect("a horizon");
+            let fix = crate::rot::mul(&Pose::new(a, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, b).mat());
+            let left = lean_by.distance(&Pose::of(&fix));
+            assert!(left < 1.2, "lean {x} {z}: got {a} {b}, {left} degrees left");
+        }
+    }
+}

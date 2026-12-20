@@ -1,0 +1,570 @@
+//! The live preview: its own thread that plays, scrubs, records moves and draws.
+
+use crate::export::{motion, preview_image, rgba};
+use crate::flow::Flow;
+use crate::ingest::Analysis;
+use crate::overlay;
+use crate::project::{Project, Projection, Sample};
+use crate::render::{shot, Compare, Gpu, Pool, Renderer, Shot, Upload, Uploads};
+use crate::timeline::{Camera, Timeline};
+use anyhow::Result;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where finished pictures go: a shared texture, a phone surface, or plain memory.
+pub trait Output: Send {
+    fn resize(&mut self, w: u32, h: u32) -> Result<()>;
+    /// Calls `draw` with the texture to fill, then makes it visible.
+    fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()>;
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    pub project: Arc<Project>,
+    pub timeline: Arc<Timeline>,
+    pub analysis: Arc<Analysis>,
+    pub cache: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Status {
+    pub t: f64,
+    pub photo: f32,
+    pub duration: f64,
+    pub playing: bool,
+    pub recording: bool,
+    /// The user is looking around, away from the planned framing.
+    pub looking: bool,
+    pub rate: f32,
+    pub cam: Camera,
+    /// Counts drawn pictures.
+    pub drawn: u64,
+    /// The last picture used the full-size photos.
+    pub sharp: bool,
+}
+
+struct State {
+    scene: Option<Scene>,
+    /// Photos or their positions changed, so nothing in the store can be trusted.
+    fresh: bool,
+    now: Status,
+    aim: Option<Camera>,
+    rec: Option<Vec<Sample>>,
+    size: (u32, u32),
+    compare: Compare,
+    tick: bool,
+    dirty: bool,
+    quit: bool,
+    bench: Option<Vec<[f32; 2]>>,
+}
+
+pub enum Note {
+    /// A move was recorded.
+    Recorded(Vec<Sample>),
+    Trouble(String),
+}
+
+pub struct Viewer {
+    link: Arc<(Mutex<State>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Viewer {
+    /// `size` is the size of the photos kept on the graphics card, `room` how many.
+    pub fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, size: (u32, u32), room: u32, note: impl Fn(Note) + Send + 'static) -> Viewer {
+        let st = State {
+            scene: None,
+            fresh: true,
+            now: Status { rate: 1.0, ..Default::default() },
+            aim: None,
+            rec: None,
+            size: (640, 360),
+            compare: Compare::Off,
+            tick: false,
+            dirty: false,
+            quit: false,
+            bench: None,
+        };
+        let link = Arc::new((Mutex::new(st), Condvar::new()));
+        let l = link.clone();
+        let thread = std::thread::Builder::new().name("preview".into()).spawn(move || Painter::new(gpu, out, l, size, room).run(&note)).unwrap();
+        Viewer { link, thread: Some(thread) }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        let mut s = self.link.0.lock().unwrap();
+        let r = f(&mut s);
+        self.link.1.notify_one();
+        r
+    }
+
+    /// Called at every screen refresh.
+    pub fn tick(&self) {
+        self.with(|s| s.tick = true);
+    }
+    pub fn status(&self) -> Status {
+        self.link.0.lock().unwrap().now
+    }
+
+    pub fn set_scene(&self, new: Option<Scene>, reload: bool) {
+        self.with(|s| {
+            // Stay on the same photo when the length of the video changes.
+            if let (Some(old), Some(n)) = (&s.scene, &new) {
+                s.now.t = if reload { 0.0 } else { n.timeline.time_of(old.timeline.photo_at(s.now.t)) };
+            } else {
+                s.now.t = 0.0;
+            }
+            if reload || new.is_none() {
+                s.aim = None;
+                s.rec = None;
+                s.now.playing = false;
+                s.compare = Compare::Off;
+            }
+            s.fresh |= reload;
+            s.scene = new;
+            s.dirty = true;
+        })
+    }
+    pub fn play(&self, on: bool) {
+        self.with(|s| {
+            s.now.playing = on && s.scene.is_some();
+            if on && s.scene.as_ref().is_some_and(|c| s.now.t >= c.timeline.duration() - 0.02) {
+                s.now.t = 0.0;
+            }
+            s.dirty = true;
+        })
+    }
+    pub fn seek(&self, t: f64) {
+        self.with(|s| {
+            if s.rec.is_none() && t.is_finite() {
+                s.now.t = t.max(0.0);
+                s.dirty = true;
+            }
+        })
+    }
+    pub fn seek_photo(&self, f: f32) {
+        let t = self.with(|s| s.scene.as_ref().map(|c| c.timeline.time_of(f)));
+        if let Some(t) = t {
+            self.seek(t);
+        }
+    }
+    pub fn rate(&self, r: f32) {
+        self.with(|s| s.now.rate = if r.is_finite() { r.clamp(0.1, 8.0) } else { 1.0 })
+    }
+    pub fn look(&self, aim: Option<Camera>) {
+        self.with(|s| {
+            s.aim = aim.map(|c| Camera { pitch: c.pitch.clamp(-90.0, 90.0), fov: c.fov.clamp(10.0, 170.0), ..c });
+            s.dirty = true;
+        })
+    }
+    pub fn size(&self, w: u32, h: u32) {
+        self.with(|s| {
+            s.size = (w.clamp(16, 4096), h.clamp(16, 4096));
+            s.dirty = true;
+        })
+    }
+    pub fn compare(&self, c: Compare) {
+        self.with(|s| {
+            s.compare = c;
+            s.dirty = true;
+        })
+    }
+    /// Starts recording from where the view is, or stops. Stopping sends a note.
+    pub fn record(&self, on: bool) {
+        self.with(|s| {
+            if on && s.rec.is_none() {
+                if let Some(c) = &s.scene {
+                    if s.now.t >= c.timeline.duration() - 0.1 {
+                        s.now.t = 0.0;
+                    }
+                    if s.aim.is_none() {
+                        s.aim = Some(c.timeline.camera(c.timeline.photo_at(s.now.t)));
+                    }
+                    s.rec = Some(vec![]);
+                    s.now.playing = true;
+                }
+            } else if !on && s.rec.is_some() {
+                s.now.playing = false;
+            }
+            s.dirty = true;
+        })
+    }
+    /// Starts measuring, or stops and returns drawing time and time between pictures in ms.
+    pub fn bench(&self, on: bool) -> Vec<[f32; 2]> {
+        self.with(|s| if on { s.bench.replace(vec![]) } else { s.bench.take() }).unwrap_or_default()
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.with(|s| s.quit = true);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+enum Done {
+    Photo(u64, usize, Result<Upload>),
+    Full(u64, usize, Result<Upload>),
+    Flow(u64, (usize, usize), Result<Flow>),
+}
+
+struct Painter {
+    gpu: Arc<Gpu>,
+    out: Box<dyn Output>,
+    link: Arc<(Mutex<State>, Condvar)>,
+    r: Renderer,
+    /// Full-size photos, for a sharp picture while standing still.
+    big: Option<Renderer>,
+    small: Option<Pool>,
+    uploads: Arc<Uploads>,
+    done: (Sender<Done>, Receiver<Done>),
+    loading: HashSet<(u8, usize, usize)>,
+    /// Photos that could not be loaded. Not asked for again.
+    broken: HashSet<(u8, usize, usize)>,
+    /// Answers for an older scene are thrown away.
+    turn: u64,
+    size: (u32, u32),
+}
+
+const IDLE: Duration = Duration::from_millis(180);
+
+impl Painter {
+    fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, link: Arc<(Mutex<State>, Condvar)>, size: (u32, u32), room: u32) -> Painter {
+        Painter {
+            r: Renderer::new(gpu.clone(), size, room),
+            gpu,
+            out,
+            link,
+            big: None,
+            small: None,
+            uploads: Default::default(),
+            done: channel(),
+            loading: HashSet::new(),
+            broken: HashSet::new(),
+            turn: 0,
+            size: (0, 0),
+        }
+    }
+
+    fn run(mut self, note: &dyn Fn(Note)) {
+        let mut last = Instant::now();
+        let mut moving = false;
+        let mut shown = Instant::now();
+        let mut still = Instant::now();
+        let mut sharp = false;
+        let mut lut = None;
+        loop {
+            let begun;
+            let (scene, aim, t, size, compare, playing, rate);
+            {
+                let (m, c) = (&self.link.0, &self.link.1);
+                let mut s = m.lock().unwrap();
+                let mut waited = false;
+                while !s.quit && !s.dirty && !(s.tick && s.now.playing) && !waited {
+                    s.tick = false;
+                    if s.scene.is_some() && !sharp && !s.now.playing {
+                        let r = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(4))).unwrap();
+                        s = r.0;
+                        waited = still.elapsed() >= IDLE;
+                    } else {
+                        s = c.wait(s).unwrap();
+                    }
+                }
+                if s.quit {
+                    return;
+                }
+                begun = Instant::now();
+                if s.dirty {
+                    still = begun;
+                    sharp = false;
+                }
+                s.dirty = false;
+                s.tick = false;
+                if std::mem::take(&mut s.fresh) {
+                    self.turn += 1;
+                    self.loading.clear();
+                    self.broken.clear();
+                    self.r.photos.clear();
+                    self.r.clear_flows();
+                    self.big = None;
+                    self.small = None;
+                }
+                let Some(sc) = s.scene.clone() else {
+                    s.now = Status { rate: s.now.rate, drawn: s.now.drawn, ..Default::default() };
+                    continue;
+                };
+                let end = sc.timeline.duration();
+                // The first picture after pressing play belongs to the old position.
+                if s.now.playing && std::mem::replace(&mut moving, true) {
+                    s.now.t += begun.duration_since(last).as_secs_f64().min(0.1) * s.now.rate as f64;
+                    if s.now.t >= end {
+                        if s.rec.is_some() {
+                            s.now.t = end;
+                            s.now.playing = false;
+                        } else {
+                            s.now.t %= end;
+                        }
+                    }
+                }
+                moving = s.now.playing;
+                last = begun;
+                s.now.t = s.now.t.clamp(0.0, end);
+                let f = sc.timeline.photo_at(s.now.t);
+                let cam = s.aim.unwrap_or_else(|| sc.timeline.camera(f));
+                let rate_now = s.now.rate;
+                if let Some(r) = &mut s.rec {
+                    r.push(Sample { f, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov, rate: rate_now });
+                }
+                if !s.now.playing {
+                    if let Some(r) = s.rec.take() {
+                        s.aim = None;
+                        s.dirty = true;
+                        note(Note::Recorded(r));
+                    }
+                }
+                s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
+                (scene, aim, t, size, compare, playing, rate) = (sc, s.aim, s.now.t, s.size, s.compare, s.now.playing, s.now.rate);
+            }
+
+            if self.size != size {
+                if let Err(e) = self.out.resize(size.0, size.1) {
+                    note(Note::Trouble(format!("{e:#}")));
+                    continue;
+                }
+                self.size = size;
+            }
+            self.collect();
+            let p = &scene.project;
+            if lut != p.look.lut {
+                lut = p.look.lut.clone();
+                if let Err(e) = self.r.set_lut(lut.as_deref()) {
+                    note(Note::Trouble(format!("{e:#}")));
+                }
+                self.big = None;
+            }
+            let s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
+            let want_sharp = !playing && still.elapsed() >= IDLE;
+            self.request(&scene, &s, t, playing, rate, want_sharp);
+            // Standing still waits for the right photos. Playing never waits.
+            if !playing {
+                self.wait_for(&s);
+            }
+            if let Some(tr) = &s.trail {
+                let cache = scene.cache.clone();
+                let get = move |ids: &[usize]| {
+                    use rayon::prelude::*;
+                    ids.par_iter().filter_map(|&i| Some((i, preview_image(&cache, i, (2560, 1280)).ok()?))).collect()
+                };
+                let small = self.small.get_or_insert_with(|| Pool::new(&self.gpu, (2560, 1280), 24, wgpu::TextureFormat::Rgba8UnormSrgb, true));
+                self.r.draw_trail(tr, small, &get);
+            }
+            let full = want_sharp && self.big_ready(&s);
+            let r = if full { self.big.as_mut().unwrap() } else { &mut self.r };
+            if p.view.projection != Projection::Full {
+                let time = p.set.files[(s.at.round() as usize).min(p.set.files.len() - 1)].time_ms;
+                r.set_overlay(overlay::key(&p.fx, time, size.0, size.1), || overlay::draw(&p.fx, time, size.0, size.1));
+            } else {
+                r.set_overlay(0, || (1, 1, vec![0; 4]));
+            }
+            // With none of its photos here yet, the last picture stays up.
+            let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
+            if ready {
+                if let Err(e) = self.out.show(&mut |to| {
+                    r.draw(&s, to);
+                }) {
+                    note(Note::Trouble(format!("{e:#}")));
+                }
+            }
+            let mut st = self.link.0.lock().unwrap();
+            st.now.drawn += ready as u64;
+            st.now.sharp = full;
+            if let Some(b) = &mut st.bench {
+                b.push([begun.elapsed().as_secs_f32() * 1000.0, shown.elapsed().as_secs_f32() * 1000.0]);
+            }
+            shown = Instant::now();
+            sharp = full || (want_sharp && !self.loading.iter().any(|l| l.0 == 1));
+        }
+    }
+
+    fn collect(&mut self) {
+        while let Ok(d) = self.done.1.try_recv() {
+            self.accept(d);
+        }
+    }
+
+    fn accept(&mut self, d: Done) {
+        let (turn, key) = match &d {
+            Done::Photo(t, i, _) => (*t, (0, *i, 0)),
+            Done::Full(t, i, _) => (*t, (1, *i, 0)),
+            Done::Flow(t, k, _) => (*t, (2, k.0, k.1)),
+        };
+        if turn != self.turn {
+            return;
+        }
+        self.loading.remove(&key);
+        match d {
+            Done::Photo(_, i, Ok(u)) => {
+                self.r.photos.put_upload(&self.gpu, i as u64, &u, &[]);
+            }
+            Done::Full(_, i, Ok(u)) => {
+                if let Some(b) = &mut self.big {
+                    b.photos.put_upload(&self.gpu, i as u64, &u, &[]);
+                }
+            }
+            Done::Flow(_, k, Ok(f)) => self.r.put_flow(k, &f),
+            _ => {
+                self.broken.insert(key);
+            }
+        }
+    }
+
+    /// Starts loading what this picture and the next ones need.
+    fn request(&mut self, c: &Scene, s: &Shot, t: f64, playing: bool, rate: f32, full: bool) {
+        let room = self.r.photos.room() as usize;
+        let mut ids = s.frames();
+        let mut flows = s.flows();
+        let ahead = if playing { 30 } else { 4 };
+        for k in 1..ahead {
+            let t = t + k as f64 * rate as f64 / 30.0;
+            if ids.len() + 8 > room || t > c.timeline.duration() {
+                break;
+            }
+            let n = shot(&c.project, &c.timeline, &c.analysis, t, None, Compare::Off);
+            ids.extend(n.frames().into_iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>());
+            flows.extend(n.flows().into_iter().filter(|i| !flows.contains(i)).collect::<Vec<_>>());
+        }
+        // The nearest photos are used last, so they are the last to be replaced.
+        self.r.photos.touch(ids.iter().map(|i| *i as u64));
+        let limit = rayon::current_num_threads() * 2;
+        for i in ids {
+            if self.loading.len() >= limit {
+                break;
+            }
+            let key = (0, i, 0);
+            if !self.r.photos.has(i as u64) && !self.broken.contains(&key) && self.loading.insert(key) {
+                let (cache, size) = (c.cache.clone(), self.r.photos.size());
+                self.start(move |turn, g, u| Done::Photo(turn, i, preview_image(&cache, i, size).and_then(|p| u.fill(g, &p))));
+            }
+        }
+        for k in flows.into_iter().take(6) {
+            let key = (2, k.0, k.1);
+            if !self.r.has_flow(k) && !self.broken.contains(&key) && self.loading.insert(key) {
+                let (cache, tl) = (c.cache.clone(), c.timeline.clone());
+                self.start(move |turn, _, _| Done::Flow(turn, k, motion(&cache, &tl, k.0, k.1)));
+            }
+        }
+        let ids = s.frames();
+        if full && ids.len() <= 8 && s.flows().is_empty() && s.trail.is_none() {
+            let f = &c.project.set.files[ids[0]];
+            let size = (f.width, f.height);
+            if size.0 as usize > self.r.photos.size().0 as usize && self.big.as_ref().is_none_or(|b| b.photos.size() != size) {
+                let mut b = Renderer::new(self.gpu.clone(), size, 9);
+                let _ = b.set_lut(c.project.look.lut.as_deref());
+                self.big = Some(b);
+            }
+            let Some(b) = &mut self.big else { return };
+            b.photos.touch(ids.iter().map(|i| *i as u64));
+            let miss: Vec<usize> = ids.into_iter().filter(|i| !b.photos.has(*i as u64)).collect();
+            for i in miss {
+                let key = (1, i, 0);
+                if !self.broken.contains(&key) && self.loading.insert(key) {
+                    let path = c.project.set.files[i].path.clone();
+                    self.start(move |turn, g, u| Done::Full(turn, i, std::fs::read(&path).map_err(Into::into).and_then(|b| rgba(&b, size)).and_then(|p| u.fill(g, &p))));
+                }
+            }
+        }
+    }
+
+    fn start(&self, f: impl FnOnce(u64, &Gpu, &Arc<Uploads>) -> Done + Send + 'static) {
+        let (tx, turn, gpu, up, link) = (self.done.0.clone(), self.turn, self.gpu.clone(), self.uploads.clone(), self.link.clone());
+        rayon::spawn(move || {
+            let _ = tx.send(f(turn, &gpu, &up));
+            link.1.notify_one();
+        });
+    }
+
+    fn wait_for(&mut self, s: &Shot) {
+        let until = Instant::now() + Duration::from_millis(700);
+        loop {
+            let photo = s.frames().iter().any(|i| self.loading.contains(&(0, *i, 0)));
+            let flow = s.flows().iter().any(|k| self.loading.contains(&(2, k.0, k.1)));
+            if !photo && !flow {
+                return;
+            }
+            let Ok(d) = self.done.1.recv_timeout(until.saturating_duration_since(Instant::now())) else { return };
+            self.accept(d);
+        }
+    }
+
+    fn big_ready(&self, s: &Shot) -> bool {
+        self.big.as_ref().is_some_and(|b| s.trail.is_none() && s.flows().is_empty() && s.frames().iter().all(|i| b.photos.has(*i as u64)))
+    }
+}
+
+fn shot_base() -> crate::render::Kind {
+    crate::render::Kind::Base
+}
+
+/// Keeps the last picture in main memory. Used when textures cannot be shared, and in tests.
+pub struct Memory {
+    gpu: Arc<Gpu>,
+    to: Option<wgpu::Texture>,
+    send: Box<dyn FnMut(u32, u32, Vec<u8>) + Send>,
+}
+impl Memory {
+    pub fn new(gpu: Arc<Gpu>, send: impl FnMut(u32, u32, Vec<u8>) + Send + 'static) -> Memory {
+        Memory { gpu, to: None, send: Box::new(send) }
+    }
+}
+impl Output for Memory {
+    fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        use wgpu::TextureUsages as U;
+        self.to = Some(self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC));
+        Ok(())
+    }
+    fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()> {
+        if let Some(t) = &self.to {
+            draw(t);
+            let b = self.gpu.read(t, 4)?;
+            (self.send)(t.width(), t.height(), b);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub struct Shared {
+    gpu: Arc<Gpu>,
+    screen: Option<crate::present::Screen>,
+    /// The window may still be reading the old pictures just after a resize.
+    old: Option<crate::present::Screen>,
+    size: (u32, u32),
+    /// Told the handle and size of every new picture.
+    send: Box<dyn FnMut(usize, u32, u32) + Send>,
+}
+#[cfg(windows)]
+impl Shared {
+    pub fn new(gpu: Arc<Gpu>, send: impl FnMut(usize, u32, u32) + Send + 'static) -> Shared {
+        Shared { gpu, screen: None, old: None, size: (0, 0), send: Box::new(send) }
+    }
+}
+#[cfg(windows)]
+impl Output for Shared {
+    fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        self.old = self.screen.replace(crate::present::Screen::new(self.gpu.clone(), w, h)?);
+        self.size = (w, h);
+        Ok(())
+    }
+    fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()> {
+        if let Some(s) = &mut self.screen {
+            let h = s.show(|t| draw(t))?;
+            (self.send)(h, self.size.0, self.size.1);
+        }
+        Ok(())
+    }
+}

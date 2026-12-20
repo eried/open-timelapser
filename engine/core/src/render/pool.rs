@@ -1,6 +1,6 @@
 //! A fixed number of equally sized pictures on the GPU, reused oldest first.
 
-use super::{pass, pipeline, small_bind, Gpu};
+use super::{pass, small_bind, Gpu};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -67,7 +67,6 @@ pub struct Pool {
     /// Key to layer and last use.
     map: HashMap<u64, (u32, u64)>,
     clock: u64,
-    mips: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Sampler)>,
 }
 
 impl Pool {
@@ -86,33 +85,7 @@ impl Pool {
             texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let mips = (levels > 1).then(|| {
-            let m = d.create_shader_module(wgpu::include_wgsl!("small.wgsl"));
-            let l = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-            let s = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-            (pipeline(d, &l, &m, "copy", format, None), l, s)
-        });
-        Pool { tex, view, map: HashMap::new(), clock: 0, mips }
+        Pool { tex, view, map: HashMap::new(), clock: 0 }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -214,12 +187,12 @@ impl Pool {
 
     /// Fills the smaller copies used when a picture is shown small.
     fn shrink(&self, g: &Gpu, e: &mut wgpu::CommandEncoder, l: u32) {
-        let Some((p, bl, s)) = &self.mips else { return };
+        let p = g.pipes();
         for m in 1..self.tex.mip_level_count() {
-            let b = small_bind(g, bl, &self.level(l, m - 1), s);
+            let b = small_bind(g, &p.small_layout, &self.level(l, m - 1), &p.clamp);
             let to = self.level(l, m);
             let mut r = pass(e, &to, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-            r.set_pipeline(p);
+            r.set_pipeline(&p.shrink);
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..1);
         }

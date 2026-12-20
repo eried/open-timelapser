@@ -1,0 +1,830 @@
+//! One running app: the open project, background work, and the commands the screens send.
+//! Commands and answers are JSON, so every platform uses the same small interface.
+
+use crate::align::Anchor;
+use crate::catalog::{self, SetInfo};
+use crate::export::{self, Preset};
+use crate::ingest::{self, Analysis, Step};
+use crate::project::{History, Key, Pace, Project, Sample, SpeedTrack, Take};
+use crate::render::{Compare, Gpu};
+use crate::timeline::{speed_at, Camera, Timeline};
+use crate::viewer::{Note, Output, Scene, Viewer};
+use crate::{analyze, tools};
+use anyhow::{bail, Context, Result};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
+
+struct Open {
+    /// Folder of this project: `project.json`, `cache/`.
+    dir: PathBuf,
+    history: History,
+    analysis: Arc<Analysis>,
+    timeline: Result<Arc<Timeline>, String>,
+    cancel: Arc<AtomicBool>,
+    /// Still reading or copying.
+    busy: bool,
+    unsaved: bool,
+    /// The anchor the matches belong to, or are being worked out for.
+    anchor: Anchor,
+}
+
+impl Open {
+    fn timeline(&self) -> Result<&Arc<Timeline>> {
+        self.timeline.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
+    }
+    /// Photos in the section that still need the user's decision.
+    fn review(&self) -> Vec<u32> {
+        let Ok(t) = &self.timeline else { return vec![] };
+        let p = &self.history.now;
+        (p.section[0]..p.section[1].min(t.verdicts.len() as u32))
+            .filter(|i| matches!(t.verdicts[*i as usize], analyze::Verdict::Review { .. }) && !p.decisions.contains_key(i))
+            .collect()
+    }
+}
+
+pub struct Studio(Arc<Inner>);
+
+struct Inner {
+    root: PathBuf,
+    gpu: Arc<Gpu>,
+    viewer: Viewer,
+    emit: Emit,
+    sets: Mutex<Vec<SetInfo>>,
+    open: Mutex<Option<Open>>,
+    export: Mutex<Option<Arc<AtomicBool>>>,
+    quit: AtomicBool,
+}
+
+fn arg<T: DeserializeOwned>(v: &Value, k: &str) -> Result<T> {
+    serde_json::from_value(v.get(k).cloned().unwrap_or(Value::Null)).with_context(|| format!("bad value for {k}"))
+}
+
+/// Values that are one choice with its own settings. They are replaced, not mixed.
+const WHOLE: [&str; 2] = ["pace", "anchor"];
+
+/// Applies a change. In lists by number, such as decisions, `null` removes an entry.
+pub fn patch(a: &mut Value, b: Value) {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                if v.is_null() && k.chars().all(|c| c.is_ascii_digit()) {
+                    a.remove(&k);
+                } else if WHOLE.contains(&k.as_str()) {
+                    a.insert(k, v);
+                } else {
+                    patch(a.entry(k).or_insert(Value::Null), v);
+                }
+            }
+        }
+        (a, b) => *a = b,
+    }
+}
+
+impl Studio {
+    /// `root` holds projects and copies. `photo` and `room` size the preview store.
+    pub fn new(root: PathBuf, gpu: Arc<Gpu>, out: Box<dyn Output>, photo: (u32, u32), room: u32, emit: Emit) -> Studio {
+        let late: Arc<Mutex<std::sync::Weak<Inner>>> = Default::default();
+        let (l, e) = (late.clone(), emit.clone());
+        let viewer = Viewer::new(gpu.clone(), out, photo, room, move |n| match n {
+            Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
+            Note::Recorded(s) => {
+                // Not on the preview thread, because adding the take talks to the viewer.
+                let l = l.clone();
+                std::thread::spawn(move || {
+                    let i = l.lock().unwrap().upgrade();
+                    if let Some(i) = i {
+                        i.add_take(s, None);
+                    }
+                });
+            }
+        });
+        let i = Arc::new(Inner {
+            root,
+            gpu,
+            viewer,
+            emit,
+            sets: Default::default(),
+            open: Default::default(),
+            export: Default::default(),
+            quit: AtomicBool::new(false),
+        });
+        *late.lock().unwrap() = Arc::downgrade(&i);
+        let w = Arc::downgrade(&i);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(700));
+            match w.upgrade() {
+                Some(i) if !i.quit.load(Ordering::Relaxed) => i.save(),
+                _ => return,
+            }
+        });
+        Studio(i)
+    }
+
+    pub fn viewer(&self) -> &Viewer {
+        &self.0.viewer
+    }
+
+    /// Runs one command, for example `{"op":"play","on":true}`.
+    pub fn call(&self, text: &str) -> String {
+        match serde_json::from_str::<Value>(text).map_err(Into::into).and_then(|v| self.0.run(&v)) {
+            Ok(v) => json!({"ok": v}),
+            Err(e) => json!({"error": format!("{e:#}")}),
+        }
+        .to_string()
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.export.lock().unwrap().as_ref() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.0.close();
+        self.0.quit.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Inner {
+    fn run(self: &Arc<Self>, v: &Value) -> Result<Value> {
+        let op: String = arg(v, "op")?;
+        match op.as_str() {
+            "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
+            "scan" => {
+                let dirs: Vec<PathBuf> = arg(v, "folders")?;
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    let s = catalog::scan(&dirs);
+                    let list: Vec<Value> = s.iter().map(set_model).collect();
+                    *me.sets.lock().unwrap() = s;
+                    me.emit(json!({"event": "sets", "sets": list}));
+                });
+            }
+            "strip" => {
+                let set = self.set(&arg::<String>(v, "set")?)?;
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    let files = tools::strip_thumbs(&set, &me.root.join("strips").join(&set.id), 8);
+                    me.emit(json!({"event": "strip", "set": set.id, "files": files}));
+                });
+            }
+            "projects" => return Ok(Value::Array(self.projects())),
+            "delete_project" => self.delete(&arg::<String>(v, "id")?)?,
+            "open" => {
+                let home = self.root.join("projects");
+                let p = if v.get("set").is_some() {
+                    let set = self.set(&arg::<String>(v, "set")?)?;
+                    let at = home.join(&set.id).join("project.json");
+                    if at.exists() { Project::load(&at)? } else { Project::new(set) }
+                } else {
+                    Project::load(&home.join(folder_name(&arg::<String>(v, "project")?)?).join("project.json"))?
+                };
+                self.open(p, v.get("copy").and_then(Value::as_bool))?;
+            }
+            "close" => self.close(),
+            "project" => return self.model(),
+            "frames" => return self.frames(),
+            "curves" => return self.curves(arg(v, "n")?),
+            "edit" => {
+                let label = v.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+                let change = v.get("patch").cloned().context("no patch")?;
+                self.edit(&label, |p| {
+                    let mut whole = serde_json::to_value(&*p)?;
+                    patch(&mut whole, change);
+                    let mut new: Project = serde_json::from_value(whole).context("bad edit")?;
+                    // Recordings and photos are not changed this way.
+                    (new.takes, new.set) = (p.takes.clone(), p.set.clone());
+                    *p = new;
+                    Ok(())
+                })?;
+            }
+            "settle" => self.with(|o| {
+                o.history.settle();
+                Ok(())
+            })?,
+            "undo" | "redo" => {
+                if self.with(|o| Ok(if op == "undo" { o.history.undo() } else { o.history.redo() }))? {
+                    self.changed(true)?;
+                }
+            }
+            "take" => self.edit_take(v)?,
+            "take_front" | "take_delete" => {
+                let id: u32 = arg(v, "id")?;
+                self.edit("", |p| {
+                    let k = p.takes.iter().position(|t| t.id == id).context("no such take")?;
+                    let t = p.takes.remove(k);
+                    if op == "take_front" {
+                        p.takes.push(t);
+                    }
+                    Ok(())
+                })?;
+            }
+            "key_here" => self.key_here()?,
+            "key_delete" => {
+                let f: f32 = arg(v, "f")?;
+                self.edit("", |p| {
+                    p.keys.retain(|k| (k.f - f).abs() > 0.01);
+                    Ok(())
+                })?;
+            }
+            "exclude_review" => {
+                let list = self.with(|o| Ok(o.review()))?;
+                self.edit("", |p| {
+                    p.decisions.extend(list.iter().map(|k| (*k, false)));
+                    Ok(())
+                })?;
+            }
+            "play" => self.viewer.play(arg(v, "on")?),
+            "seek" => self.viewer.seek(arg(v, "t")?),
+            "seek_photo" => self.viewer.seek_photo(arg(v, "f")?),
+            "rate" => self.viewer.rate(arg(v, "v")?),
+            "look" => self.viewer.look(arg::<Option<Camera>>(v, "cam")?),
+            "record" => self.viewer.record(arg(v, "on")?),
+            "size" => self.viewer.size(arg(v, "w")?, arg(v, "h")?),
+            "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
+            "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
+            "export" => self.export(arg(v, "presets")?, arg(v, "folder")?)?,
+            "export_cancel" => {
+                if let Some(c) = self.export.lock().unwrap().as_ref() {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+            "picture" => return self.picture(v),
+            "tool" => self.tool(v)?,
+            _ => bail!("unknown command {op}"),
+        }
+        Ok(Value::Null)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Open>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn with<R>(&self, f: impl FnOnce(&mut Open) -> Result<R>) -> Result<R> {
+        f(self.lock().as_mut().context("No timelapse is open.")?)
+    }
+    /// Like `with`, but only for background work that belongs to the project still open.
+    fn mine<R>(&self, cancel: &Arc<AtomicBool>, f: impl FnOnce(&mut Open) -> R) -> Option<R> {
+        self.lock().as_mut().filter(|o| Arc::ptr_eq(&o.cancel, cancel) && !cancel.load(Ordering::Relaxed)).map(f)
+    }
+    fn emit(&self, v: Value) {
+        (self.emit)(v)
+    }
+    fn set(&self, id: &str) -> Result<SetInfo> {
+        self.sets.lock().unwrap().iter().find(|s| s.id == id).cloned().context("unknown set")
+    }
+
+    fn projects(&self) -> Vec<Value> {
+        let Ok(d) = std::fs::read_dir(self.root.join("projects")) else { return vec![] };
+        let mut v: Vec<(std::time::SystemTime, Value)> = d
+            .flatten()
+            .filter_map(|e| {
+                let f = e.path().join("project.json");
+                let p = Project::load(&f).ok()?;
+                let mut m = set_model(&p.set);
+                m["name"] = p.name.clone().into();
+                m["id"] = e.file_name().to_string_lossy().into();
+                m["thumb"] = ingest::thumb_path(&e.path().join("cache"), p.set.files.len() / 2).to_string_lossy().into();
+                Some((std::fs::metadata(f).ok()?.modified().ok()?, m))
+            })
+            .collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Removes the edit and its previews. Photos are never touched.
+    fn delete(&self, id: &str) -> Result<()> {
+        let dir = self.root.join("projects").join(folder_name(id)?);
+        if self.lock().as_ref().is_some_and(|o| o.dir == dir) {
+            self.close();
+        }
+        std::fs::remove_file(dir.join("project.json"))?;
+        let _ = std::fs::remove_dir_all(dir.join("cache"));
+        // Only goes when nothing else is in it.
+        let _ = std::fs::remove_dir(dir);
+        Ok(())
+    }
+
+    fn save(&self) {
+        let (p, at) = {
+            let mut g = self.lock();
+            let Some(o) = g.as_mut().filter(|o| o.unsaved) else { return };
+            o.unsaved = false;
+            (o.history.now.clone(), o.dir.join("project.json"))
+        };
+        if let Err(e) = p.save(&at) {
+            self.emit(json!({"event": "trouble", "message": format!("The project could not be saved: {e:#}")}));
+            if let Some(o) = self.lock().as_mut() {
+                o.unsaved = true;
+            }
+        }
+    }
+
+    fn close(&self) {
+        self.save();
+        if let Some(o) = self.lock().take() {
+            o.cancel.store(true, Ordering::Relaxed);
+        }
+        self.viewer.set_scene(None, true);
+    }
+
+    fn open(self: &Arc<Self>, p: Project, copy: Option<bool>) -> Result<()> {
+        self.close();
+        let dir = self.root.join("projects").join(&p.set.id);
+        std::fs::create_dir_all(&dir)?;
+        let set = p.set.clone();
+        let card = copy.unwrap_or_else(|| on_card(&set.files[0].path));
+        if card {
+            let store = self.root.join("photos");
+            let need: u64 = set.files.iter().filter(|f| !catalog::library_path(&store, &set, f).exists()).map(|f| f.size).sum();
+            if let Some(free) = free_space(&self.root).filter(|free| *free < need + (2 << 30)) {
+                bail!("There is not enough room to copy these photos. They need {:.1} GB and {:.1} GB is free.", need as f64 / 1e9, free as f64 / 1e9);
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.lock() = Some(Open {
+            dir: dir.clone(),
+            analysis: Default::default(),
+            timeline: Err("Reading photos".into()),
+            cancel: cancel.clone(),
+            busy: true,
+            unsaved: true,
+            anchor: Anchor::Ground,
+            history: History::new(p),
+        });
+        self.emit(json!({"event": "opened"}));
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let r = me.import(&set, &dir, card, &cancel);
+            if me.mine(&cancel, |o| o.busy = false).is_none() {
+                return;
+            }
+            let r = r.and_then(|()| me.changed(true));
+            if let Err(e) = r {
+                me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+            }
+            me.emit(json!({"event": "ready"}));
+        });
+        Ok(())
+    }
+
+    fn import(self: &Arc<Self>, set: &Arc<SetInfo>, dir: &Path, card: bool, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let store = self.root.join("photos");
+        let waiting = AtomicBool::new(false);
+        let copy = |f: &catalog::FileInfo| -> Result<Vec<u8>> {
+            let to = catalog::library_path(&store, set, f);
+            loop {
+                let r = catalog::copy_file(f, &to);
+                let gone = r.is_err() && !f.path.parent().is_some_and(Path::exists);
+                if !gone || cancel.load(Ordering::Relaxed) {
+                    if waiting.swap(false, Ordering::Relaxed) {
+                        self.emit(json!({"event": "card_back"}));
+                    }
+                    return r;
+                }
+                if !waiting.swap(true, Ordering::Relaxed) {
+                    self.emit(json!({"event": "card_gone"}));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        };
+        let mut told: Option<Instant> = None;
+        let a = ingest::run_copying(set, &dir.join("cache"), card.then_some(&copy as ingest::Copier), cancel, &mut |s| {
+            let Step::Ready { done, total, analysis } = s;
+            if done < total && told.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                return;
+            }
+            if self.mine(cancel, |o| o.analysis = Arc::new(analysis.clone())).is_some() {
+                let _ = self.refresh(told.is_none());
+                told = Some(Instant::now());
+                self.emit(json!({"event": "progress", "done": done, "total": total}));
+            }
+        })?;
+        self.mine(cancel, |o| {
+            o.analysis = Arc::new(a);
+            if card {
+                let mut s = (**set).clone();
+                s.files.iter_mut().for_each(|f| f.path = catalog::library_path(&store, set, f));
+                o.history.relink(&Arc::new(s));
+            }
+            o.unsaved = true;
+        });
+        Ok(())
+    }
+
+    /// Recomputes the timeline and hands it to the preview.
+    fn refresh(&self, reload: bool) -> Result<()> {
+        let scene = self.with(|o| {
+            let p = &o.history.now;
+            o.timeline = Timeline::build(p, &o.analysis).map(Arc::new).map_err(|e| e.to_string());
+            let Ok(t) = &o.timeline else { return Ok(None) };
+            Ok(Some(Scene { project: Arc::new(p.clone()), timeline: t.clone(), analysis: o.analysis.clone(), cache: o.dir.join("cache") }))
+        })?;
+        if scene.is_some() {
+            self.viewer.set_scene(scene, reload);
+        }
+        Ok(())
+    }
+
+    /// After an edit: recompute, tell the screens, and align again if the anchor changed.
+    fn changed(self: &Arc<Self>, frames: bool) -> Result<()> {
+        self.refresh(false)?;
+        self.emit(json!({"event": "edited", "frames": frames}));
+        let job = self.with(|o| {
+            o.unsaved = true;
+            let want = o.history.now.align.anchor.clone();
+            if o.busy || want == o.anchor {
+                return Ok(None);
+            }
+            o.anchor = want.clone();
+            Ok(Some((want, o.analysis.clone(), o.dir.join("cache"), o.cancel.clone())))
+        })?;
+        if let Some((want, a, cache, cancel)) = job {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = me.realign(&want, &a, &cache, &cancel) {
+                    me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn realign(self: &Arc<Self>, want: &Anchor, a: &Analysis, cache: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let file = cache.join(format!("match-{:x}.json", crc32fast::hash(&serde_json::to_vec(want)?)));
+        let current = || self.mine(cancel, |o| o.anchor == *want).unwrap_or(false);
+        let n = a.stats.len();
+        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n);
+        let m = match known {
+            Some(m) => m,
+            None => {
+                let stop = AtomicBool::new(false);
+                let r = ingest::realign(cache, &a.stats, want, &stop, &mut |done| {
+                    stop.store(!current(), Ordering::Relaxed);
+                    self.emit(json!({"event": "aligning", "done": done, "total": n}));
+                });
+                if !current() {
+                    return Ok(());
+                }
+                let m = r?;
+                std::fs::write(&file, serde_json::to_vec(&m)?)?;
+                m
+            }
+        };
+        let ours = self.mine(cancel, |o| {
+            let ours = o.anchor == *want;
+            if ours {
+                Arc::make_mut(&mut o.analysis).matches = m;
+            }
+            ours
+        });
+        if ours == Some(true) {
+            self.refresh(false)?;
+            self.emit(json!({"event": "edited", "frames": true}));
+        }
+        Ok(())
+    }
+
+    fn edit(self: &Arc<Self>, label: &str, f: impl FnOnce(&mut Project) -> Result<()>) -> Result<()> {
+        let frames = self.with(|o| {
+            let mut p = o.history.now.clone();
+            f(&mut p)?;
+            o.history.edit(label, p);
+            let (new, old) = (&o.history.now, o.history.before());
+            Ok(old.is_none_or(|old| new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align))
+        })?;
+        self.changed(frames)
+    }
+
+    fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
+        let id: u32 = arg(v, "id")?;
+        // Dragging the smoothing slider is one step for undo.
+        let label = if v.get("smoothing").is_some() { format!("take {id}") } else { String::new() };
+        self.edit(&label, |p| {
+            let t = p.takes.iter_mut().find(|t| t.id == id).context("no such take")?;
+            if v.get("name").is_some() {
+                t.name = arg(v, "name")?;
+            }
+            if v.get("enabled").is_some() {
+                t.enabled = arg(v, "enabled")?;
+            }
+            if v.get("use_speed").is_some() {
+                t.use_speed = arg(v, "use_speed")?;
+            }
+            if v.get("smoothing").is_some() {
+                t.smoothing = arg::<f32>(v, "smoothing")?.clamp(0.0, 240.0);
+            }
+            Ok(())
+        })
+    }
+
+    fn add_take(self: &Arc<Self>, samples: Vec<Sample>, name: Option<String>) {
+        let samples = crate::timeline::unwrap(&samples);
+        if samples.len() < 3 {
+            self.emit(json!({"event": "take", "message": "The recording was too short to keep."}));
+            return;
+        }
+        let r = self.edit("", |p| {
+            let id = p.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+            let name = name.unwrap_or_else(|| format!("Take {id}"));
+            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples) });
+            Ok(())
+        });
+        match r {
+            Ok(()) => self.emit(json!({"event": "take"})),
+            Err(e) => self.emit(json!({"event": "take", "message": format!("{e:#}")})),
+        }
+    }
+
+    /// Keeps the current look as a correction at this moment.
+    fn key_here(self: &Arc<Self>) -> Result<()> {
+        let s = self.viewer.status();
+        let (f, c) = (s.photo, s.cam);
+        let base = self.with(|o| Ok(o.timeline()?.without_keys(f)))?;
+        self.edit("", |p| {
+            p.keys.retain(|k| (k.f - f).abs() > 0.5);
+            let yaw = (c.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
+            p.keys.push(Key { f, yaw, pitch: c.pitch - base.pitch, roll: c.roll - base.roll, zoom: (base.fov / c.fov).log2(), warmth: c.warmth });
+            Ok(())
+        })?;
+        self.viewer.look(None);
+        Ok(())
+    }
+
+    fn model(&self) -> Result<Value> {
+        self.with(|o| {
+            let p = &o.history.now;
+            let mut e = serde_json::to_value(p)?;
+            let m = e.as_object_mut().unwrap();
+            m.remove("set");
+            let takes = p.takes.iter().map(|t| {
+                let at = |s: Option<&Sample>| s.map_or(0.0, |s| s.f);
+                json!({
+                    "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed,
+                    "from": at(t.samples.first()), "to": at(t.samples.last()),
+                    "speed": t.samples.iter().map(|s| s.rate).sum::<f32>() / t.samples.len().max(1) as f32,
+                })
+            });
+            m.insert("takes".into(), takes.collect());
+            let (undo, redo) = o.history.can();
+            let mut v = json!({
+                "edit": e, "set": set_model(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
+                "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(),
+            });
+            match &o.timeline {
+                Ok(t) => {
+                    v["duration"] = t.duration().into();
+                    v["rate"] = t.rate.into();
+                    v["pictures"] = t.slots.len().into();
+                    v["closed_gaps"] = t.closed_gaps.into();
+                }
+                Err(e) => v["problem"] = e.as_str().into(),
+            }
+            Ok(v)
+        })
+    }
+
+    /// Per-photo numbers for the lanes and graphs.
+    fn frames(&self) -> Result<Value> {
+        self.with(|o| {
+            let (t, a) = (o.timeline()?, &o.analysis);
+            let n = t.used.len();
+            let col = |f: &dyn Fn(usize) -> f32| (0..n).map(|i| (f(i) as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+            let pose = |k: usize| col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.pose.arr()[k]));
+            let errors: Map<String, Value> = a.stats.iter().enumerate().filter_map(|(i, s)| Some((i.to_string(), s.error.clone()?.into()))).collect();
+            Ok(json!({
+                "luma": col(&|i| a.stats[i].luma), "sky": col(&|i| a.stats[i].sky), "ground": col(&|i| a.stats[i].ground), "sharp": col(&|i| a.stats[i].sharp),
+                "gain": col(&|i| t.gains[i][1]), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
+                "match": col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.conf)),
+                "used": t.used, "verdicts": t.verdicts, "errors": errors,
+                "time": o.history.now.set.files[..n].iter().map(|f| f.time_ms).collect::<Vec<_>>(),
+            }))
+        })
+    }
+
+    /// Camera path and speed at `n` even steps through the photos.
+    fn curves(&self, n: usize) -> Result<Value> {
+        let n = n.clamp(2, 4096);
+        self.with(|o| {
+            let t = o.timeline()?;
+            let last = (o.history.now.set.files.len() - 1) as f32;
+            let at: Vec<f32> = (0..n).map(|i| last * i as f32 / (n - 1) as f32).collect();
+            let c: Vec<Camera> = at.iter().map(|f| t.camera(*f)).collect();
+            let col = |f: &dyn Fn(&Camera) -> f32| c.iter().map(f).collect::<Vec<_>>();
+            Ok(json!({
+                "yaw": col(&|c| c.yaw), "pitch": col(&|c| c.pitch), "fov": col(&|c| c.fov),
+                "speed": at.iter().map(|f| speed_at(&o.history.now, *f)).collect::<Vec<_>>(),
+            }))
+        })
+    }
+
+    fn export(self: &Arc<Self>, presets: Vec<Preset>, folder: PathBuf) -> Result<()> {
+        let (p, a, cache) = self.with(|o| {
+            if o.busy {
+                bail!("Photos are still being read. Export works when that is done.");
+            }
+            o.timeline()?;
+            Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache")))
+        })?;
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut g = self.export.lock().unwrap();
+            if g.is_some() {
+                bail!("An export is already running.");
+            }
+            *g = Some(stop.clone());
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let items = presets.len();
+            for (k, preset) in presets.into_iter().enumerate() {
+                let tell = |state: &str, more: Value| {
+                    let mut v = json!({"event": "export", "state": state, "preset": preset, "item": k + 1, "items": items});
+                    patch(&mut v, more);
+                    me.emit(v);
+                };
+                let out = free_name(&folder, &format!("{} {}", clean(&p.name), tag(preset)));
+                let begun = Instant::now();
+                let mut told = begun;
+                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, out: &out };
+                let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
+                    if told.elapsed() > Duration::from_millis(100) || n == total {
+                        told = Instant::now();
+                        tell("running", json!({"done": n, "total": total, "left": begun.elapsed().as_secs_f64() / n as f64 * (total - n) as f64}));
+                    }
+                });
+                match r {
+                    Ok(r) => tell("done", json!({"report": r})),
+                    Err(_) if stop.load(Ordering::Relaxed) => {
+                        tell("cancelled", json!({}));
+                        break;
+                    }
+                    Err(e) => tell("failed", json!({"message": format!("{e:#}")})),
+                }
+            }
+            *me.export.lock().unwrap() = None;
+            me.emit(json!({"event": "export", "state": "idle"}));
+        });
+        Ok(())
+    }
+
+    /// Writes an analysis picture and returns its path.
+    fn picture(&self, v: &Value) -> Result<Value> {
+        let kind: String = arg(v, "kind")?;
+        let at = v.get("at").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let (tl, cache, section) = self.with(|o| Ok((o.timeline()?.clone(), o.dir.join("cache"), o.history.now.section)))?;
+        let p = match kind.as_str() {
+            "sky" => tools::sky_strip(&cache, &tl, section, at)?,
+            "slice" => tools::time_slice(&cache, &tl, section, at)?,
+            _ => bail!("unknown picture {kind}"),
+        };
+        let f = cache.join(format!("{kind}-{:x}.jpg", crate::render::shot::hash(&(at.to_bits(), section, &tl.used, &tl.poses))));
+        std::fs::write(&f, crate::jpeg::encode(&p.px, p.w, p.h, 90)?)?;
+        Ok(json!({"file": f, "w": p.w, "h": p.h}))
+    }
+
+    /// Helpers that fill in part of the edit. They answer with a `tool` event.
+    fn tool(self: &Arc<Self>, v: &Value) -> Result<()> {
+        let name: String = arg(v, "name")?;
+        let (p, a, cache, tl) = self.with(|o| Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache"), o.timeline()?.clone())))?;
+        let (me, v) = (self.clone(), v.clone());
+        std::thread::spawn(move || {
+            let r = (|| -> Result<()> {
+                match name.as_str() {
+                    "aurora" => {
+                        me.add_take(tools::aurora_path(&a, &tl, p.section, p.view.fov)?, Some("Aurora".into()));
+                        Ok(())
+                    }
+                    "level" => {
+                        let (pitch, roll) = tools::level(&cache, &tl)?;
+                        me.edit("", |p| {
+                            (p.view.level_pitch, p.view.level_roll) = (pitch, roll);
+                            Ok(())
+                        })
+                    }
+                    "song" => {
+                        let f: String = arg(&v, "path")?;
+                        let beats = crate::audio::beats(&crate::audio::load(Path::new(&f))?);
+                        me.edit("", |p| {
+                            (p.music.path, p.music.beats) = (Some(f), beats);
+                            Ok(())
+                        })
+                    }
+                    "beats" => {
+                        let points = tools::speed_to_beats(&p, &tl, arg(&v, "every")?, arg(&v, "depth")?)?;
+                        me.edit("", |p| {
+                            p.pace = Pace::Rate(tl.rate);
+                            p.speed = SpeedTrack { enabled: true, steps: false, points };
+                            Ok(())
+                        })
+                    }
+                    _ => bail!("unknown tool {name}"),
+                }
+            })();
+            let mut e = json!({"event": "tool", "name": name});
+            if let Err(x) = r {
+                e["message"] = format!("{x:#}").into();
+            }
+            me.emit(e);
+        });
+        Ok(())
+    }
+}
+
+fn set_model(s: &SetInfo) -> Value {
+    let f = &s.files[0];
+    json!({
+        "id": s.id, "camera": s.camera, "stamp": s.stamp, "count": s.files.len(), "interval": s.interval_s, "is_360": s.is_360,
+        "first_ms": f.time_ms, "last_ms": s.files[s.files.len() - 1].time_ms, "width": f.width, "height": f.height,
+        "bytes": s.files.iter().map(|f| f.size).sum::<u64>(), "card": on_card(&f.path),
+    })
+}
+
+fn bench_report(mut b: Vec<[f32; 2]>) -> Value {
+    if b.len() < 5 {
+        return Value::Null;
+    }
+    // The first pictures still load photos.
+    b.drain(..2);
+    let mut q = |k: usize| {
+        b.sort_by(|x, y| x[k].total_cmp(&y[k]));
+        let at = |p: f32| b[((b.len() - 1) as f32 * p) as usize][k];
+        json!({"half": at(0.5), "p95": at(0.95), "p99": at(0.99), "worst": at(1.0)})
+    };
+    let (draw, gap) = (q(0), q(1));
+    json!({"pictures": b.len(), "draw_ms": draw, "gap_ms": gap})
+}
+
+fn tag(p: Preset) -> &'static str {
+    match p {
+        Preset::Vertical => "vertical",
+        Preset::Flat => "flat",
+        Preset::Flat4k => "flat 4K",
+        Preset::Planet => "planet",
+        Preset::Full360 => "360",
+    }
+}
+
+/// Project folders are named by us. Anything that could lead elsewhere is refused.
+fn folder_name(s: &str) -> Result<&str> {
+    if s.is_empty() || s.starts_with('.') || s.contains(['/', '\\', ':']) {
+        bail!("bad project name");
+    }
+    Ok(s)
+}
+
+/// A name that works as a file name everywhere.
+fn clean(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let t = t.trim().trim_end_matches('.');
+    if t.is_empty() { "Timelapse".into() } else { t.into() }
+}
+
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let mut p = dir.join(format!("{name}.mp4"));
+    let mut i = 2;
+    while p.exists() {
+        p = dir.join(format!("{name} {i}.mp4"));
+        i += 1;
+    }
+    p
+}
+
+/// Photos on a removable drive are copied. Others are used where they are.
+fn on_card(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        let Some(root) = p.ancestors().last() else { return false };
+        let kind = unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root.as_os_str())) };
+        // 2 is removable. Some cameras show up as a fixed disk with only a DCIM folder.
+        kind == 2 || (root.join("DCIM").is_dir() && !root.join("Windows").is_dir())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        false
+    }
+}
+
+fn free_space(p: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        let mut n = 0u64;
+        unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&HSTRING::from(p.as_os_str()), Some(&mut n), None, None).ok()? };
+        Some(n)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,268 @@
+use super::*;
+use crate::rot::Pose;
+use crate::synth::{frame, Scene as Pretend};
+use crate::viewer::Memory;
+
+struct Rig {
+    dir: tempfile::TempDir,
+    studio: Studio,
+    events: Arc<Mutex<Vec<Value>>>,
+    last: Arc<Mutex<(u32, u32, Vec<u8>)>>,
+}
+
+impl Rig {
+    fn new(n: usize) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("shots")).unwrap();
+        for i in 0..n {
+            let s = Pretend { pose: Pose::new(0.0, (i as f32 * 0.3).sin(), 0.0), light: if i == 9 { 1.4 } else { 1.0 }, ..Default::default() };
+            let f = frame(&s, 1024, 512);
+            let p = dir.path().join("shots").join(format!("IMG_20260101_200000_00_{:03}.jpg", i + 1));
+            std::fs::write(&p, crate::jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
+            let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 5);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        }
+        Self::over(dir)
+    }
+    fn over(dir: tempfile::TempDir) -> Rig {
+        let gpu = Gpu::new().unwrap();
+        let events: Arc<Mutex<Vec<Value>>> = Default::default();
+        let last: Arc<Mutex<(u32, u32, Vec<u8>)>> = Default::default();
+        let (e, l) = (events.clone(), last.clone());
+        let out = Memory::new(gpu.clone(), move |w, h, b| *l.lock().unwrap() = (w, h, b));
+        let studio = Studio::new(dir.path().join("library"), gpu, Box::new(out), (1024, 512), 24, Arc::new(move |v| e.lock().unwrap().push(v)));
+        Rig { dir, studio, events, last }
+    }
+    fn ask(&self, v: Value) -> Result<Value, String> {
+        let r: Value = serde_json::from_str(&self.studio.call(&v.to_string())).unwrap();
+        match r.get("error") {
+            Some(e) => Err(e.as_str().unwrap().into()),
+            None => Ok(r["ok"].clone()),
+        }
+    }
+    fn go(&self, v: Value) -> Value {
+        self.ask(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"))
+    }
+    fn wait(&self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(v) = self.events.lock().unwrap().iter().find(|v| f(v)) {
+                return v.clone();
+            }
+            assert!(Instant::now() < until, "waited for {what}, got {:?}", self.events.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn event(&self, name: &str) -> Value {
+        self.wait(name, |v| v["event"] == name)
+    }
+    fn forget(&self) {
+        self.events.lock().unwrap().clear();
+    }
+    fn open(&self, copy: bool) {
+        self.go(json!({"op": "scan", "folders": [self.dir.path().join("shots")]}));
+        let s = self.event("sets");
+        assert_eq!(s["sets"].as_array().unwrap().len(), 1);
+        self.go(json!({"op": "open", "set": s["sets"][0]["id"], "copy": copy}));
+        self.event("ready");
+    }
+    /// Plays for a while as if a 60 Hz screen were asking.
+    fn run(&self, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            self.studio.viewer().tick();
+            std::thread::sleep(Duration::from_micros(16_600));
+        }
+    }
+    /// Waits until pictures have come and stopped changing.
+    fn still(&self) {
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut seen = u64::MAX;
+        loop {
+            std::thread::sleep(Duration::from_millis(400));
+            let n = self.studio.viewer().status().drawn;
+            if n > 0 && n == seen {
+                return;
+            }
+            seen = n;
+            assert!(Instant::now() < until, "the preview does not settle");
+        }
+    }
+}
+
+#[test]
+fn open_review_undo_and_reopen() {
+    let r = Rig::new(20);
+    r.open(false);
+    let m = r.go(json!({"op": "project"}));
+    assert_eq!(m["review"], json!([9]));
+    assert_eq!(m["edit"]["section"], json!([0, 20]));
+    r.go(json!({"op": "exclude_review"}));
+    let f = r.go(json!({"op": "frames"}));
+    assert_eq!(f["used"][9], false);
+    r.go(json!({"op": "edit", "patch": {"decisions": {"9": true, "3": false}}}));
+    assert_eq!(r.go(json!({"op": "frames"}))["used"][9], true);
+    r.go(json!({"op": "edit", "patch": {"decisions": {"3": null}}}));
+    assert_eq!(r.go(json!({"op": "frames"}))["used"][3], true);
+    (0..3).for_each(|_| { r.go(json!({"op": "undo"})); });
+    let m = r.go(json!({"op": "project"}));
+    assert_eq!((m["review"].clone(), m["undo"].clone(), m["redo"].clone()), (json!([9]), json!(false), json!(true)));
+
+    r.go(json!({"op": "edit", "patch": {"name": "First night", "pace": {"length": 4.0}}}));
+    r.go(json!({"op": "close"}));
+    assert!(r.ask(json!({"op": "project"})).unwrap_err().contains("No timelapse is open"));
+    let list = r.go(json!({"op": "projects"}));
+    assert_eq!(list[0]["name"], "First night");
+    r.forget();
+    r.go(json!({"op": "open", "project": list[0]["id"]}));
+    r.event("ready");
+    assert!((r.go(json!({"op": "project"}))["duration"].as_f64().unwrap() - 4.0).abs() < 1e-3);
+    for bad in ["..", "a/b", "C:\\x", ""] {
+        assert!(r.ask(json!({"op": "delete_project", "id": bad})).is_err(), "{bad}");
+    }
+    r.go(json!({"op": "delete_project", "id": list[0]["id"]}));
+    assert_eq!(r.go(json!({"op": "projects"})), json!([]));
+    assert_eq!(std::fs::read_dir(r.dir.path().join("shots")).unwrap().count(), 20, "photos stay");
+}
+
+#[test]
+fn copying_reads_once_and_uses_the_copies() {
+    let r = Rig::new(12);
+    r.open(true);
+    r.go(json!({"op": "close"}));
+    std::fs::remove_dir_all(r.dir.path().join("shots")).unwrap();
+    let id = r.go(json!({"op": "projects"}))[0]["id"].clone();
+    r.forget();
+    r.go(json!({"op": "open", "project": id, "copy": false}));
+    r.event("ready");
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["planet"], "folder": out}));
+    r.wait("idle export", |v| v["state"] == "idle");
+    let done = r.wait("finished export", |v| v["state"] == "done");
+    assert!(Path::new(done["report"]["path"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn preview_plays_records_and_replays_the_move() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 3.0}}}));
+    r.go(json!({"op": "size", "w": 270, "h": 480}));
+    r.still();
+    let (w, h, px) = r.last.lock().unwrap().clone();
+    assert_eq!((w, h), (270, 480));
+    assert!(px.iter().any(|v| *v > 60 && *v < 255), "there is a picture");
+
+    r.go(json!({"op": "rate", "v": 2.0}));
+    r.go(json!({"op": "look", "cam": {"yaw": 170.0, "pitch": 0.0, "roll": 0.0, "fov": 80.0, "warmth": 0.0}}));
+    r.forget();
+    r.go(json!({"op": "record", "on": true}));
+    for k in 0..60 {
+        r.studio.viewer().look(Some(Camera { yaw: 170.0 + k as f32 * 0.5, pitch: 5.0, roll: 0.0, fov: 80.0, warmth: 0.0 }));
+        r.run(0.0167);
+    }
+    let s = r.studio.viewer().status();
+    assert!(s.recording && s.t > 1.5 && s.t < 2.6, "a second at double speed: {}", s.t);
+    r.go(json!({"op": "record", "on": false}));
+    r.event("take");
+    let m = r.go(json!({"op": "project"}));
+    let t = &m["edit"]["takes"][0];
+    assert!(t["use_speed"] == false && (t["speed"].as_f64().unwrap() - 2.0).abs() < 1e-3, "{t}");
+    assert!((m["duration"].as_f64().unwrap() - 3.0).abs() < 1e-3, "the recorded speed stays off");
+    r.go(json!({"op": "take", "id": 1, "use_speed": true, "smoothing": 0.0}));
+    r.go(json!({"op": "seek", "t": 0.0}));
+    r.still();
+    let s = r.studio.viewer().status();
+    assert!(!s.recording && !s.looking && (s.cam.yaw - 170.0).abs() < 3.0, "{s:?}");
+    r.go(json!({"op": "undo"}));
+    r.go(json!({"op": "undo"}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["takes"], json!([]));
+}
+
+#[test]
+fn looking_around_becomes_a_key() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "seek_photo", "f": 6.0}));
+    r.go(json!({"op": "look", "cam": {"yaw": 40.0, "pitch": 20.0, "roll": 0.0, "fov": 40.0, "warmth": 0.0}}));
+    r.still();
+    assert!(r.studio.viewer().status().looking);
+    r.go(json!({"op": "key_here"}));
+    r.still();
+    let s = r.studio.viewer().status();
+    assert!(!s.looking && (s.cam.yaw - 40.0).abs() < 0.1 && (s.cam.fov - 40.0).abs() < 0.1, "{s:?}");
+    let k = r.go(json!({"op": "project"}))["edit"]["keys"][0].clone();
+    assert!((k["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-3);
+    r.go(json!({"op": "key_delete", "f": k["f"]}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["keys"], json!([]));
+}
+
+#[test]
+fn preview_equals_export() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"rate": 6.0}}}));
+    r.go(json!({"op": "size", "w": 1080, "h": 1920}));
+    r.go(json!({"op": "seek", "t": 1.0}));
+    r.still();
+    r.still();
+    let (w, h, px) = r.last.lock().unwrap().clone();
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
+    let done = r.wait("finished export", |v| v["state"] == "done");
+    let raw = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", "1", "-i", done["report"]["path"].as_str().unwrap(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(((w * h * 4) as usize, (w, h)), (raw.len(), (1080, 1920)));
+    let mean = raw.iter().zip(&px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
+    assert!(mean < 3.0, "mean difference {mean}");
+}
+
+#[test]
+fn every_edit_works_while_playing() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.go(json!({"op": "size", "w": 320, "h": 180}));
+    r.go(json!({"op": "play", "on": true}));
+    let edits = [
+        json!({"blend": "flow"}), json!({"blend": "trail"}), json!({"fx": {"star_trails": 8}}), json!({"fx": {"denoise": 2, "remove_passing": true, "patch_below": 20.0}}),
+        json!({"fx": {"clock": true, "moon": true, "place": "Here"}}), json!({"view": {"projection": "planet"}}), json!({"view": {"projection": "wide"}}), json!({"view": {"projection": "full"}}),
+        json!({"look": {"exposure": 0.5, "contrast": 0.3, "shadows": 0.4, "warmth": -0.2}}), json!({"look": {"lut": "Z:/none.cube"}}), json!({"look": {"lut": null}}), json!({"light": {"preset": "sunset"}}),
+        json!({"align": {"mode": "jumps"}}), json!({"align": {"anchor": {"kind": "mount"}}}), json!({"align": {"anchor": {"kind": "area", "x0": 0.2, "y0": 0.55, "x1": 0.6, "y1": 0.8}}}),
+        json!({"speed": {"enabled": true, "points": [{"f": 0.0, "speed": 2.0}, {"f": 10.0, "speed": 0.5}]}}), json!({"section": [3, 15]}), json!({"gap": "motion"}),
+    ];
+    for e in edits {
+        r.go(json!({"op": "edit", "patch": e}));
+        let before = r.studio.viewer().status().drawn;
+        // Other tests load the machine, so this checks for life, not for speed.
+        let came = (0..100).any(|_| {
+            r.run(0.1);
+            r.studio.viewer().status().drawn > before + 3
+        });
+        assert!(came, "pictures keep coming after {e}");
+    }
+    for how in [json!({"mode": "split", "with": 2, "at": 0.5}), json!({"mode": "difference", "with": 2, "boost": 4.0}), json!({"mode": "before", "at": 0.5}), json!({"mode": "off"})] {
+        r.go(json!({"op": "compare", "how": how}));
+        r.run(0.1);
+    }
+    assert!(r.ask(json!({"op": "edit", "patch": {"blend": "nonsense"}})).is_err());
+    let trouble: Vec<Value> = r.events.lock().unwrap().iter().filter(|e| e["event"] == "trouble").cloned().collect();
+    assert!(trouble.iter().all(|t| t["message"].as_str().unwrap().contains("none.cube")), "{trouble:?}");
+    for kind in ["sky", "slice"] {
+        let p = r.go(json!({"op": "picture", "kind": kind, "at": 0.0}));
+        assert!(Path::new(p["file"].as_str().unwrap()).exists());
+    }
+    assert_eq!(r.go(json!({"op": "curves", "n": 50}))["yaw"].as_array().unwrap().len(), 50);
+}
+
+#[test]
+fn nonsense_is_an_error_not_a_crash() {
+    let r = Rig::new(3);
+    for t in ["", "{", "[]", "{}", r#"{"op":"fly"}"#, r#"{"op":"seek"}"#, r#"{"op":"open","project":"../x"}"#, r#"{"op":"edit","patch":{}}"#] {
+        assert!(r.studio.call(t).contains("error"), "{t}");
+    }
+    r.go(json!({"op": "play", "on": true}));
+    r.go(json!({"op": "record", "on": true}));
+    assert!(!r.studio.viewer().status().playing);
+}
