@@ -37,7 +37,7 @@ class FakeEngine implements Engine {
     'look': {'exposure': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0, 'tint': 0.0, 'shadows': 0.0, 'lut': null, 'lut_amount': 0.0},
     'fx': {
       'star_trails': 0, 'denoise': 0, 'remove_passing': false, 'patch_below': 0.0, 'mount': 'tripod', 'mount_length': 2.2, 'mount_turn': 0.0, //
-      'mount_fill': 'ground', 'clock': false, 'place': '', 'moon': false, 'clock_at': 'bottom_left', 'clock_size': 1.0, 'clock_date': true, //
+      'mount_fill': 'ground', 'mount_shift': [0.0, 0.0], 'clock': false, 'place': '', 'moon': false, 'clock_at': 'bottom_left', 'clock_size': 1.0, 'clock_date': true, //
       'clock_12h': false, 'clock_shift': 0, 'moon_at': 'bottom_left', 'moon_size': 1.0, 'clock_format': '', 'clock_detail': 'minutes', //
       'clock_smooth': true, 'clock_xy': null, 'moon_xy': null, 'clock_font': '', 'date_size': 0.38,
     },

@@ -1347,6 +1347,24 @@ class _Mount extends StatelessWidget {
         ),
       ],
       if (on) ...[
+        for (final (k, name) in const [(0, 'Move it forward or back'), (1, 'Move it sideways')])
+          Dial(
+            label: name,
+            value: num_(((fx['mount_shift'] as List?) ?? const [0, 0])[k]),
+            min: -40,
+            max: 40,
+            reset: 0,
+            show: (v) => v.abs() < 0.5 ? 'Straight down' : '${v.round()}°',
+            onChanged: (v) {
+              final sh = [
+                for (final x in (fx['mount_shift'] as List?) ?? const [0, 0]) num_(x),
+              ];
+              sh[k] = v;
+              set({'mount_shift': sh}, 'mount shift');
+            },
+            onEnd: s.settle,
+          ),
+        const Quiet('A tripod head or a stick can lean, so the mount sits a little off straight down. Move the cover onto it.'),
         const SizedBox(height: 6),
         const Text('Fill with', style: TextStyle(fontSize: 13)),
         const SizedBox(height: 4),

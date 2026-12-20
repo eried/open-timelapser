@@ -26,7 +26,7 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         fov: 80.0,
         look: Default::default(),
         cover: 0.0,
-        cover_shape: [1.0, 0.0, 0.0],
+        cover_shape: [1.0, 0.0, 0.0, 0.0, 0.0],
         cleanup: 0.0,
         passing: false,
         trail: None,
@@ -237,16 +237,26 @@ fn every_mount_fill_hides_it() {
     for (fill, want) in [(0.0, [90, 80, 70]), (1.0, [90, 80, 70]), (4.0, [90, 80, 70])] {
         let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
         s.cover = 14.0;
-        s.cover_shape = [2.2, 30.0, fill];
+        s.cover_shape = [2.2, 30.0, fill, 0.0, 0.0];
         let o = draw(&mut r, &s, 1024, 512);
         assert!(near(at(&o, 500, 508), want, 12), "fill {fill}: {:?}", at(&o, 500, 508));
     }
     for fill in [2.0, 3.0] {
         let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
         s.cover = 14.0;
-        s.cover_shape = [1.0, 0.0, fill];
+        s.cover_shape = [1.0, 0.0, fill, 0.0, 0.0];
         let o = draw(&mut r, &s, 1024, 512);
         assert!(at(&o, 500, 510).iter().take(3).all(|c| *c < 30), "fill {fill}: {:?}", at(&o, 500, 510));
+    }
+    // Moved 25 degrees off straight down, the cover leaves straight down alone.
+    for shift in [[25.0, 0.0], [0.0, 25.0]] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        s.cover = 14.0;
+        s.cover_shape = [1.0, 0.0, 2.0, shift[0], shift[1]];
+        let o = draw(&mut r, &s, 1024, 512);
+        assert!(at(&o, 500, 511)[0] > 200, "{shift:?}: {:?}", at(&o, 500, 511));
+        let dark = (0..1024).step_by(4).flat_map(|x| (440..512).step_by(4).map(move |y| (x, y))).filter(|&(x, y)| at(&o, x, y)[0] < 30).count();
+        assert!(dark > 50, "{shift:?}: the cover went somewhere, {dark}");
     }
 }
 

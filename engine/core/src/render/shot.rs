@@ -96,8 +96,9 @@ pub struct Shot {
     pub look: Look,
     /// Degrees covered around straight down.
     pub cover: f32,
-    /// Length compared to width, direction in degrees, and how it is filled.
-    pub cover_shape: [f32; 3],
+    /// Length compared to width, direction in degrees, how it is filled, and how far it is
+    /// moved off straight down, forward and sideways in degrees.
+    pub cover_shape: [f32; 5],
     /// How different a neighbour may be and still be averaged. 0 is off.
     pub cleanup: f32,
     pub passing: bool,
@@ -190,6 +191,8 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
             if p.fx.mount == crate::project::Mount::Car { p.fx.mount_length } else { 1.0 },
             p.fx.mount_turn,
             p.fx.mount_fill as u32 as f32,
+            p.fx.mount_shift[0],
+            p.fx.mount_shift[1],
         ],
         cleanup: if p.fx.denoise > 0 { 0.25 } else { 0.0 },
         passing: p.fx.remove_passing,

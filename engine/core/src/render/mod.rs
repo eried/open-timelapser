@@ -182,6 +182,10 @@ struct Pipes {
     main: wgpu::RenderPipeline,
     /// The same for windows, which want blue first.
     main_bgra: wgpu::RenderPipeline,
+    /// The same two with smart fill under the mount, made the first time it is used.
+    smart: std::sync::OnceLock<[wgpu::RenderPipeline; 2]>,
+    shader: wgpu::ShaderModule,
+    device: wgpu::Device,
     lay: wgpu::RenderPipeline,
     luma: wgpu::RenderPipeline,
     chroma: wgpu::RenderPipeline,
@@ -194,6 +198,13 @@ struct Pipes {
 }
 
 impl Pipes {
+    fn smart_pipes(&self) -> &[wgpu::RenderPipeline; 2] {
+        self.smart.get_or_init(|| {
+            let p = |f| pipeline(&self.device, &self.layout, &self.shader, "fs", f, None, &[("SMART", 1.0)]);
+            [p(wgpu::TextureFormat::Rgba8Unorm), p(wgpu::TextureFormat::Bgra8Unorm)]
+        })
+    }
+
     fn new(d: &wgpu::Device) -> Pipes {
         let shader = d.create_shader_module(wgpu::include_wgsl!("frame.wgsl"));
         let small = d.create_shader_module(wgpu::include_wgsl!("small.wgsl"));
@@ -232,7 +243,7 @@ impl Pipes {
         });
         let small_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex(0, Dim::D2), smp(1)] });
         let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
-        let pipe = |l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format, blend| pipeline(d, l, m, f, format, blend);
+        let pipe = |l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format, blend| pipeline(d, l, m, f, format, blend, &[]);
         let sampler = |u, aniso| {
             d.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: u,
@@ -247,6 +258,9 @@ impl Pipes {
         Pipes {
             main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
             main_bgra: pipe(&layout, &shader, "fs", F::Bgra8Unorm, None),
+            smart: Default::default(),
+            device: d.clone(),
+            shader: shader.clone(),
             lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
             luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
             chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
@@ -498,7 +512,7 @@ impl Renderer {
             look1: [s.look.warmth, s.look.tint, if self.lut.0.is_some() { s.look.lut_amount } else { 0.0 }, lut_size],
             fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing as u32 as f32],
             fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
-            fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], 0.0, 0.0],
+            fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],
         };
         let b = self.bind(&p, &l, &self.photos, &self.trail);
         let v = to.create_view(&Default::default());
@@ -506,7 +520,13 @@ impl Renderer {
         {
             let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
             let all = self.gpu.pipes();
-            r.set_pipeline(if to.format() == wgpu::TextureFormat::Bgra8Unorm { &all.main_bgra } else { &all.main });
+            let smart = s.cover > 0.0 && s.cover_shape[2] == crate::project::Fill::Smart as u32 as f32;
+            let bgra = to.format() == wgpu::TextureFormat::Bgra8Unorm;
+            r.set_pipeline(match (smart, bgra) {
+                (false, false) => &all.main,
+                (false, true) => &all.main_bgra,
+                (true, b) => &all.smart_pipes()[b as usize],
+            });
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..1);
         }
@@ -555,7 +575,7 @@ fn small_bind(g: &Gpu, l: &wgpu::BindGroupLayout, v: &wgpu::TextureView, s: &wgp
     })
 }
 
-fn pipeline(d: &wgpu::Device, l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
+fn pipeline(d: &wgpu::Device, l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, constants: &[(&str, f64)]) -> wgpu::RenderPipeline {
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(l)], immediate_size: 0 });
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(f),
@@ -567,7 +587,7 @@ fn pipeline(d: &wgpu::Device, l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule,
         fragment: Some(wgpu::FragmentState {
             module: m,
             entry_point: Some(f),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,

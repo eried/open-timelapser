@@ -254,6 +254,8 @@ pub struct Effects {
     /// Direction the car points, in degrees.
     pub mount_turn: f32,
     pub mount_fill: Fill,
+    /// How far the mount sits off straight down, forward and sideways, in degrees.
+    pub mount_shift: [f32; 2],
     pub clock: bool,
     pub place: String,
     pub moon: bool,
@@ -290,6 +292,7 @@ impl Default for Effects {
             mount_length: 2.2,
             mount_turn: 0.0,
             mount_fill: Fill::Ground,
+            mount_shift: [0.0, 0.0],
             clock: false,
             place: String::new(),
             moon: false,
@@ -488,6 +491,7 @@ impl Project {
         self.fx.clock_size = fix(self.fx.clock_size, 0.4, 3.0, 1.0);
         self.fx.moon_size = fix(self.fx.moon_size, 0.4, 3.0, 1.0);
         self.fx.date_size = fix(self.fx.date_size, 0.15, 1.0, 0.38);
+        self.fx.mount_shift = self.fx.mount_shift.map(|v| fix(v, -40.0, 40.0, 0.0));
         for xy in [&mut self.fx.clock_xy, &mut self.fx.moon_xy].into_iter().flatten() {
             *xy = [fix(xy[0], 0.0, 1.0, 0.5), fix(xy[1], 0.0, 1.0, 0.5)];
         }

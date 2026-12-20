@@ -9,7 +9,7 @@ struct Params {
   look1: vec4f,            // warmth, tint, LUT amount, LUT size
   fx0: vec4f,              // covered angle below, trail on, cleanup width, remove passing
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
-  fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart
+  fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -17,6 +17,8 @@ struct Layer {
   info: vec4u,             // photo layer, motion layer or NONE, kind
 }
 const PI = 3.14159265359;
+// Smart fill is heavy, so only its own pipeline carries it.
+override SMART: bool = false;
 const NONE = 0xffffffffu;
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -39,6 +41,25 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) inst: 
 fn turn(m: array<vec4f, 3>, v: vec3f) -> vec3f {
   return vec3f(dot(m[0].xyz, v), dot(m[1].xyz, v), dot(m[2].xyz, v));
 }
+fn untrn(m: array<vec4f, 3>, v: vec3f) -> vec3f {
+  return m[0].xyz * v.x + m[1].xyz * v.y + m[2].xyz * v.z;
+}
+
+// The mount is fixed to the camera, so it is covered in the first photo's own directions.
+// The mount may sit a little off straight down: fx2.z tips the cover forward, fx2.w sideways.
+fn tip(v: vec3f, back: f32) -> vec3f {
+  let a = P.fx2.z * back;
+  let b = P.fx2.w * back;
+  var u = vec3f(v.x, v.y * cos(a) - v.z * sin(a), v.y * sin(a) + v.z * cos(a));
+  if (back > 0.0) {
+    return vec3f(u.x * cos(b) - u.y * sin(b), u.x * sin(b) + u.y * cos(b), u.z);
+  }
+  u = vec3f(v.x * cos(b) - v.y * sin(b), v.x * sin(b) + v.y * cos(b), v.z);
+  return vec3f(u.x, u.y * cos(a) - u.z * sin(a), u.y * sin(a) + u.z * cos(a));
+}
+fn to_camera(c: vec3f) -> vec3f { return tip(turn(L[0].r, turn(P.level, c)), 1.0); }
+fn from_camera(p: vec3f) -> vec3f { return untrn(L[0].r, tip(p, -1.0)); }
+
 fn to_uv(d: vec3f) -> vec2f {
   let n = normalize(d);
   return vec2f(atan2(n.x, n.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
@@ -226,25 +247,28 @@ fn look(linear: vec3f) -> vec3f {
   // Steps towards the middle, so a full 360 picture never steps over a pole.
   let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
   let c0 = ray(px);
-  let d = cover(c0);
-  var s = Spot(turn(l, d), turn(l, cover(ray(px + vec2f(1.0, 0.0)))), turn(l, cover(ray(px + vec2f(0.0, down)))), 0.0);
-  let q = covered(c0);
+  let k0 = to_camera(c0);
+  let k1 = to_camera(ray(px + vec2f(1.0, 0.0)));
+  let k2 = to_camera(ray(px + vec2f(0.0, down)));
+  var s = Spot(turn(l, c0), turn(l, ray(px + vec2f(1.0, 0.0))), turn(l, ray(px + vec2f(0.0, down))), 0.0);
+  let q = covered(k0);
+  if (q < 1.0) {
+    s = Spot(from_camera(cover(k0)), from_camera(cover(k1)), from_camera(cover(k2)), 0.0);
+  }
   if (q < 1.0) {
     s.bias = select(5.0 * (1.0 - smoothstep(0.0, 1.0, q)), 9.0 * (1.0 - smoothstep(0.75, 1.0, q)), P.fx2.y == 1.0 || P.fx2.y == 3.0);
   }
   var c = without_passing(s, mixed(s, 0u));
-  if (P.fx2.y == 4.0 && q < 1.0) {
-    let u = ground_xy(c0) / patch_cell() - 0.5;
+  if (SMART && P.fx2.y == 4.0 && q < 1.0) {
+    let u = ground_xy(k0) / patch_cell() - 0.5;
     let b = floor(u);
     let f = smoothstep(vec2f(0.0), vec2f(1.0), fract(u));
-    let d1 = ray(px + vec2f(1.0, 0.0));
-    let d2 = ray(px + vec2f(0.0, down));
     var acc = vec3f(0.0);
     for (var k = 0u; k < 4u; k++) {
       let o = vec2f(f32(k & 1u), f32(k >> 1u));
       let w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y);
       let cell = b + o;
-      let sp = Spot(turn(l, patch_source(c0, cell)), turn(l, patch_source(d1, cell)), turn(l, patch_source(d2, cell)), 0.5);
+      let sp = Spot(from_camera(patch_source(k0, cell)), from_camera(patch_source(k1, cell)), from_camera(patch_source(k2, cell)), 0.5);
       acc += w * mixed(sp, 0u);
     }
     c = mix(acc, c, smoothstep(0.9, 1.0, q));
