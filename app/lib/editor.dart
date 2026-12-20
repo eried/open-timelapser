@@ -128,7 +128,8 @@ class _EditorState extends State<Editor> {
                             children: [
                               Expanded(child: picture),
                               if (s.managerOpen) SizedBox(width: (c.maxWidth * 0.34).clamp(360.0, 640.0), child: PhotoManager(s)),
-                              if (panel != null)
+                              // On smaller windows the manager takes the panel's place, so the picture keeps its room.
+                              if (panel != null && !(s.managerOpen && c.maxWidth < 1250))
                                 SizedBox(
                                   width: 312,
                                   child: ColoredBox(color: Tone.slate, child: panel),
