@@ -496,6 +496,21 @@ class _Takes extends StatelessWidget {
               'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone can steer too: the phone button at the top.',
             ),
           if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Camera lane to trim it, its name bar to slide it.'),
+          ValueListenableBuilder(
+            valueListenable: s.pad,
+            builder: (context, name, _) => name == null
+                ? const Quiet('A game controller works too: plug one in or pair it.')
+                : Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: const TextStyle(fontSize: 13)),
+                        for (final (k, v) in padGuide) Quiet('$k: $v'),
+                      ],
+                    ),
+                  ),
+          ),
           if (takes.length > 1) const Quiet('Where moves overlap, the top one counts.'),
           for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id)),
           if (takes.where((t) => t.enabled).length > 1)

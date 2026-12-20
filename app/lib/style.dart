@@ -44,6 +44,20 @@ class PaletteButton extends StatelessWidget {
   );
 }
 
+/// What each control on a game controller does.
+const padGuide = [
+  ('Left stick', 'Turn'),
+  ('Right stick', 'Aim finely'),
+  ('Triggers', 'Zoom out and in'),
+  ('A', 'Record or stop'),
+  ('X', 'Play or pause'),
+  ('Y', 'Add keyframe'),
+  ('B', 'Back to the move'),
+  ('Menu', 'Recentre'),
+  ('LB and RB', 'Half or double speed'),
+  ('D-pad', 'Photo before or after'),
+];
+
 /// Text on the main colour.
 Color get onLamp => Tone.day ? Colors.white : const Color(0xFF2A1C05);
 

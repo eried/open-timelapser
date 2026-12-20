@@ -137,6 +137,20 @@ void main() {
     expect(find.text('Record a move (R)'), findsOneWidget);
   });
 
+  testWidgets('a connected controller shows its guide', (t) async {
+    await start(t);
+    await panel(t, PanelKind.move);
+    expect(find.text('A game controller works too: plug one in or pair it.'), findsOneWidget);
+    e.emit({'event': 'pad', 'name': 'Xbox Controller'});
+    await t.pump();
+    expect(find.text('Xbox Controller'), findsOneWidget);
+    expect(find.text('A: Record or stop'), findsOneWidget);
+    expect(find.byIcon(Icons.sports_esports), findsOneWidget);
+    e.emit({'event': 'pad', 'name': null});
+    await t.pump();
+    expect(find.text('Xbox Controller'), findsNothing);
+  });
+
   testWidgets('zoom buttons grey out at their limits', (t) async {
     await start(t);
     bool on(String tip) => t.widget<InkWell>(find.descendant(of: find.bySemanticsLabel(tip), matching: find.byType(InkWell))).onTap != null;

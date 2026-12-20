@@ -291,6 +291,18 @@ class _TopBar extends StatelessWidget {
               ],
             ),
           ),
+          ValueListenableBuilder(
+            valueListenable: s.pad,
+            builder: (context, name, _) => name == null
+                ? const SizedBox()
+                : Tooltip(
+                    message: '$name\n${padGuide.map((g) => '${g.$1}: ${g.$2}').join('\n')}',
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Icon(Icons.sports_esports, size: 20, color: Tone.lamp, semanticLabel: 'Controller connected: $name'),
+                    ),
+                  ),
+          ),
           if (!narrow) const PaletteButton(),
           IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: m.raw['undo'] == true ? () => s.run('undo') : null, icon: const Icon(Icons.undo, size: 19)),
           IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: m.raw['redo'] == true ? () => s.run('redo') : null, icon: const Icon(Icons.redo, size: 19)),

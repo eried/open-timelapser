@@ -125,6 +125,8 @@ impl Studio {
         });
         *late.lock().unwrap() = Arc::downgrade(&i);
         let w = Arc::downgrade(&i);
+        std::thread::Builder::new().name("controller".into()).spawn(move || pad_loop(w)).ok();
+        let w = Arc::downgrade(&i);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(700));
             match w.upgrade() {
@@ -796,6 +798,66 @@ impl Inner {
             me.emit(e);
         });
         Ok(())
+    }
+}
+
+/// Reads a game controller while the app runs, and tells the app when one comes or goes.
+fn pad_loop(w: std::sync::Weak<Inner>) {
+    use crate::pad::{Pad, Press, Reader};
+    let Some(mut reader) = Reader::new() else { return };
+    let mut pad = Pad::default();
+    let mut name: Option<String> = None;
+    let mut last = std::time::Instant::now();
+    loop {
+        // Polled often while in use, rarely while nothing is connected.
+        std::thread::sleep(Duration::from_millis(if name.is_some() { 8 } else { 500 }));
+        let Some(i) = w.upgrade().filter(|i| !i.quit.load(Ordering::Relaxed)) else { return };
+        let read = reader.read();
+        let now_name = read.as_ref().map(|r| r.0.clone());
+        if now_name != name {
+            name = now_name;
+            i.emit(json!({"event": "pad", "name": name}));
+        }
+        let dt = last.elapsed().as_secs_f32().min(0.1);
+        last = std::time::Instant::now();
+        let Some((_, input)) = read else { continue };
+        let v = &i.viewer;
+        let now = v.status();
+        if now.duration <= 0.0 {
+            continue;
+        }
+        let (view, presses) = pad.step(&input, dt, now.cam);
+        if let Some(c) = view {
+            v.look(Some(c));
+        }
+        for p in presses {
+            match p {
+                Press::Record => v.record(!now.recording),
+                Press::Play => {
+                    // Playing drops a look-around that was not kept, as the app does.
+                    if !now.playing && now.looking && !now.recording {
+                        v.look(None);
+                    }
+                    v.play(!now.playing);
+                }
+                Press::Keyframe if !now.recording => {
+                    if let Err(e) = i.key_here() {
+                        i.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+                    }
+                }
+                Press::BackToMove if !now.recording => v.look(None),
+                Press::Recentre => {
+                    if let Ok(c) = i.with(|o| Ok(o.timeline()?.camera(now.photo))) {
+                        v.look(Some(c));
+                    }
+                }
+                Press::Slower => v.rate(now.rate * 0.5),
+                Press::Faster => v.rate(now.rate * 2.0),
+                Press::Back => v.seek_photo((now.photo.round() - 1.0).max(0.0)),
+                Press::Forward => v.seek_photo(now.photo.round() + 1.0),
+                _ => {}
+            }
+        }
     }
 }
 

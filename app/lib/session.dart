@@ -148,6 +148,9 @@ class Session extends ChangeNotifier {
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
 
+  /// The name of the game controller in use, or null.
+  final pad = ValueNotifier<String?>(null);
+
   /// Short text about background work, or null.
   String? working;
   bool cardGone = false;
@@ -199,6 +202,8 @@ class Session extends ChangeNotifier {
         notice.value = e['message'] as String;
       case 'remote':
         phone.value = e['linked'] == true;
+      case 'pad':
+        pad.value = e['name'] as String?;
       case 'export':
         _exportEvent(e);
     }
