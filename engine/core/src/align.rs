@@ -49,7 +49,7 @@ fn texture(g: &Gray, r: usize) -> Gray {
     let mean = g.blur(r);
     let mut d = Gray { w: g.w, h: g.h, px: g.px.iter().zip(&mean.px).map(|(a, b)| a - b).collect() };
     let var = Gray { w: g.w, h: g.h, px: d.px.iter().map(|v| v * v).collect() }.blur(r);
-    d.px.iter_mut().zip(&var.px).for_each(|(v, s)| *v = (*v / (s.sqrt() + 1.5)).clamp(-3.0, 3.0));
+    d.px.iter_mut().zip(&var.px).for_each(|(v, s)| *v = (*v / (s.max(0.0).sqrt() + 1.5)).clamp(-3.0, 3.0));
     d
 }
 
@@ -151,28 +151,18 @@ fn pick(t: &Gray, anchor: &Anchor) -> Vec<Point> {
     out
 }
 
-/// Similarity that ignores the worst third of the points: lamps, cars and people.
+/// Plain correlation. Dropping the worst points would make unrelated pictures look alike.
 fn ncc(pts: &[Point], cur: &Gray, r: &M3) -> f32 {
     if pts.len() < 50 {
         return 0.0;
     }
-    let v: Vec<(f32, f32)> = pts
-        .iter()
-        .map(|p| {
-            let (x, y) = pixel_of(apply(r, p.d), cur.w, cur.h);
-            (p.val, cur.at(x, y))
-        })
-        .collect();
-    let mut e: Vec<f32> = v.iter().map(|(a, b)| (a - b).abs()).collect();
-    let k = e.len() * 2 / 3;
-    let lim = *e.select_nth_unstable_by(k, f32::total_cmp).1;
     let (mut ab, mut aa, mut bb) = (0.0f64, 1e-9f64, 1e-9f64);
-    for (a, b) in v {
-        if (a - b).abs() <= lim {
-            ab += (a * b) as f64;
-            aa += (a * a) as f64;
-            bb += (b * b) as f64;
-        }
+    for p in pts {
+        let (x, y) = pixel_of(apply(r, p.d), cur.w, cur.h);
+        let (a, b) = (p.val, cur.at(x, y));
+        ab += (a * b) as f64;
+        aa += (a * a) as f64;
+        bb += (b * b) as f64;
     }
     (ab / (aa * bb).sqrt()) as f32
 }

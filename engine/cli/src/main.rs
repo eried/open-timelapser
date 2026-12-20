@@ -8,7 +8,46 @@ fn main() -> anyhow::Result<()> {
                 println!("{} | {} | {} frames | every {} s | {:.1} GB | 360: {}", s.id, s.camera, s.files.len(), s.interval_s, s.bytes() as f64 / 1e9, s.is_360);
             }
         }
-        _ => println!("usage: otl scan <folder>..."),
+        Some("analyse") => analyse(&a[1], &a[2], &a[3])?,
+        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache>"),
     }
+    Ok(())
+}
+
+fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
+    use otl_core::{analyze::*, ingest};
+    let set = otl_core::catalog::scan(&[PathBuf::from(root)]).into_iter().find(|s| s.id.starts_with(stamp)).expect("no such set");
+    let t = std::time::Instant::now();
+    let a = ingest::run(&set, &PathBuf::from(cache).join(&set.id), &Default::default(), &mut |_| {})?;
+    let n = a.stats.len();
+    println!("{} frames in {:.1} s, gap filling: {:?}", n, t.elapsed().as_secs_f32(), a.gap);
+    let v = judge(&a.stats, &a.matches, 0.15);
+    let list = |f: &dyn Fn(&Verdict) -> bool| v.iter().enumerate().filter(|(_, v)| f(v)).map(|(i, _)| i + 1).collect::<Vec<_>>();
+    println!("out: {:?}", list(&|v| matches!(v, Verdict::Out { .. })));
+    println!("review: {:?}", list(&|v| matches!(v, Verdict::Review { .. })));
+    let px = set.files[0].width as f32 / 360.0;
+    let m: Vec<_> = a.matches.iter().flatten().collect();
+    let mut conf: Vec<f32> = m.iter().map(|m| m.conf).collect();
+    conf.sort_by(f32::total_cmp);
+    println!("match quality: lowest {:.2}, 5% {:.2}, middle {:.2}", conf[0], conf[conf.len() / 20], conf[conf.len() / 2]);
+    for (name, f) in [("pitch", 0), ("yaw", 1), ("roll", 2)] {
+        let mut d: Vec<f32> = m.iter().filter(|m| m.conf > 0.35).map(|m| m.pose.arr()[f] * px).collect();
+        d.sort_by(f32::total_cmp);
+        println!("{name}: {:.1} to {:.1} px at full size", d[0], d[d.len() - 1]);
+    }
+    let g = gains(&a.stats, &v.iter().map(|v| *v == Verdict::Good).collect::<Vec<_>>(), LightPreset::Starlight, 1.0);
+    let smooth = |f: &dyn Fn(usize) -> f32, i: usize| {
+        let mut w: Vec<f32> = (i.saturating_sub(4)..(i + 5).min(n)).filter(|&j| v[j] == Verdict::Good).map(f).collect();
+        w.sort_by(f32::total_cmp);
+        w.get(w.len() / 2).copied().unwrap_or(0.0)
+    };
+    let rise = |f: &dyn Fn(usize) -> f32| (0..n).map(|i| smooth(f, i)).fold(0.0, f32::max) / smooth(f, 0);
+    println!("sky rise: {:.2}x before, {:.2}x after", rise(&|i| a.stats[i].sky), rise(&|i| a.stats[i].sky * g[i][1]));
+    let flick = |f: &dyn Fn(usize) -> f32| {
+        let mut d: Vec<f32> = (1..n).filter(|&i| v[i] == Verdict::Good && v[i - 1] == Verdict::Good).map(|i| (f(i) / f(i - 1) - 1.0).abs() * 100.0).collect();
+        d.sort_by(f32::total_cmp);
+        (d[d.len() / 2], d[d.len() * 95 / 100])
+    };
+    println!("ground flicker %: {:.2?} before, {:.2?} after (middle, 95%)", flick(&|i| a.stats[i].ground), flick(&|i| a.stats[i].ground * g[i][1]));
     Ok(())
 }

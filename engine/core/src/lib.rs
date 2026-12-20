@@ -1,3 +1,9 @@
 //! OpenTimelapser engine.
+pub mod align;
+pub mod analyze;
 pub mod catalog;
+pub mod flow;
+pub mod ingest;
 pub mod jpeg;
+pub mod rot;
+pub mod synth;
