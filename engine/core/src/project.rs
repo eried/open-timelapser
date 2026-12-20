@@ -1,0 +1,357 @@
+//! The edit: everything the user decided about one timelapse. Saved as JSON.
+//!
+//! Positions along the timelapse are photo numbers (0 = first photo, fractions allowed),
+//! so a move stays attached to the same moment when frames are excluded or speed changes.
+
+use crate::align::Anchor;
+use crate::analyze::LightPreset;
+use crate::catalog::SetInfo;
+use crate::ingest::GapMethod;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignMode {
+    #[default]
+    Lock,
+    /// Keeps slow movement and removes jumps.
+    Jumps,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlignEdit {
+    pub on: bool,
+    pub mode: AlignMode,
+    pub anchor: Anchor,
+    pub strength: f32,
+    /// Extra strength for pitch, yaw and roll.
+    pub axes: [f32; 3],
+}
+impl Default for AlignEdit {
+    fn default() -> Self {
+        AlignEdit { on: true, mode: AlignMode::Lock, anchor: Anchor::Ground, strength: 1.0, axes: [1.0; 3] }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightEdit {
+    pub preset: LightPreset,
+    pub strength: f32,
+}
+impl Default for LightEdit {
+    fn default() -> Self {
+        LightEdit { preset: LightPreset::Starlight, strength: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    Hold,
+    #[default]
+    Crossfade,
+    Trail,
+    Flow,
+}
+
+/// The user sets one, the other follows.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// Photos per second of video.
+    Rate(f32),
+    /// Length of the video in seconds.
+    Length(f32),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeedPoint {
+    pub f: f32,
+    /// 1 is normal, 2 is twice as fast.
+    pub speed: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SpeedTrack {
+    pub enabled: bool,
+    /// Constant blocks instead of a smooth curve.
+    pub steps: bool,
+    pub points: Vec<SpeedPoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub f: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub fov: f32,
+    /// Playback speed while recording.
+    pub rate: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub id: u32,
+    pub name: String,
+    pub enabled: bool,
+    /// Width of the smoothing in samples. Takes are sampled 60 times a second.
+    pub smoothing: f32,
+    /// Use the recorded speed for this take. Off unless the user switches it on.
+    #[serde(default)]
+    pub use_speed: bool,
+    /// The raw recording. Never changed after recording.
+    pub samples: Arc<Vec<Sample>>,
+}
+
+/// A correction on top of the takes, or the framing itself when there is no take.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    pub f: f32,
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default)]
+    pub pitch: f32,
+    #[serde(default)]
+    pub roll: f32,
+    /// Doublings of magnification.
+    #[serde(default)]
+    pub zoom: f32,
+    /// Colour temperature shift, -1 cold to 1 warm.
+    #[serde(default)]
+    pub warmth: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+    #[default]
+    Flat,
+    Wide,
+    Planet,
+    Full,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub projection: Projection,
+    /// Output width divided by height.
+    pub aspect: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov: f32,
+    /// Whole-video tilt, set by hand or by Level horizon.
+    pub level_pitch: f32,
+    pub level_roll: f32,
+}
+impl Default for View {
+    fn default() -> Self {
+        View { projection: Projection::Flat, aspect: 9.0 / 16.0, yaw: 0.0, pitch: 10.0, fov: 80.0, level_pitch: 0.0, level_roll: 0.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Look {
+    /// Stops.
+    pub exposure: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub warmth: f32,
+    pub tint: f32,
+    pub shadows: f32,
+    pub lut: Option<String>,
+    pub lut_amount: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    /// Frames of star trail kept. 0 is off.
+    pub star_trails: u32,
+    /// Neighbours averaged on each side. 0 is off.
+    pub denoise: u32,
+    /// Removes things that are only there briefly, below the horizon.
+    pub remove_passing: bool,
+    /// Degrees from straight down that are covered. 0 is off.
+    pub patch_below: f32,
+    pub clock: bool,
+    pub place: String,
+    pub moon: bool,
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Effects { star_trails: 0, denoise: 0, remove_passing: false, patch_below: 0.0, clock: false, place: String::new(), moon: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Music {
+    pub path: Option<String>,
+    /// Seconds into the song where the video starts.
+    pub offset: f32,
+    pub beats: Vec<f32>,
+    pub mute: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub set: Arc<SetInfo>,
+    /// The user's answer for single photos: true keeps, false excludes.
+    #[serde(default)]
+    pub decisions: BTreeMap<u32, bool>,
+    /// Brightness jump that sends a photo to review.
+    pub threshold: f32,
+    #[serde(default)]
+    pub align: AlignEdit,
+    #[serde(default)]
+    pub light: LightEdit,
+    /// None lets the app choose per set.
+    #[serde(default)]
+    pub gap: Option<GapMethod>,
+    #[serde(default)]
+    pub blend: Blend,
+    /// First photo and one past the last.
+    pub section: [u32; 2],
+    pub pace: Pace,
+    #[serde(default)]
+    pub speed: SpeedTrack,
+    #[serde(default)]
+    pub takes: Vec<Take>,
+    /// Photos over which one take eases into the next.
+    pub ease: f32,
+    #[serde(default)]
+    pub keys: Vec<Key>,
+    #[serde(default)]
+    pub view: View,
+    #[serde(default)]
+    pub look: Look,
+    #[serde(default)]
+    pub fx: Effects,
+    #[serde(default)]
+    pub music: Music,
+}
+
+impl Project {
+    pub fn new(set: SetInfo) -> Self {
+        let n = set.files.len() as u32;
+        Project {
+            version: VERSION,
+            name: set.stamp.clone(),
+            view: View { fov: if set.is_360 { 80.0 } else { 60.0 }, ..Default::default() },
+            set: Arc::new(set),
+            decisions: BTreeMap::new(),
+            threshold: 0.15,
+            align: Default::default(),
+            light: Default::default(),
+            gap: None,
+            blend: Default::default(),
+            section: [0, n],
+            pace: Pace::Rate(30.0),
+            speed: Default::default(),
+            takes: vec![],
+            ease: 12.0,
+            keys: vec![],
+            look: Default::default(),
+            fx: Default::default(),
+            music: Default::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        fs::create_dir_all(path.parent().context("no folder")?)?;
+        let part = path.with_extension("part");
+        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(part, path)?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let p: Project = serde_json::from_slice(&fs::read(path)?).context("the project file is damaged")?;
+        if p.version > VERSION {
+            bail!("this project was made with a newer version of OpenTimelapser");
+        }
+        Ok(p)
+    }
+
+    /// Keeps values that come from outside within sane limits.
+    pub fn tidy(&mut self) {
+        let n = self.set.files.len() as u32;
+        self.section[0] = self.section[0].min(n.saturating_sub(1));
+        self.section[1] = self.section[1].clamp(self.section[0] + 1, n.max(self.section[0] + 1));
+        let fix = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.threshold = fix(self.threshold, 0.02, 2.0, 0.15);
+        self.pace = match self.pace {
+            Pace::Rate(v) => Pace::Rate(fix(v, 0.5, 240.0, 30.0)),
+            Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
+        };
+        self.view.aspect = fix(self.view.aspect, 0.2, 5.0, 1.0);
+        self.view.fov = fix(self.view.fov, 10.0, 150.0, 80.0);
+        self.speed.points.retain(|p| p.f.is_finite() && p.speed.is_finite());
+        self.speed.points.iter_mut().for_each(|p| p.speed = p.speed.clamp(0.05, 20.0));
+        self.speed.points.sort_by(|a, b| a.f.total_cmp(&b.f));
+        self.keys.retain(|k| k.f.is_finite());
+        self.keys.sort_by(|a, b| a.f.total_cmp(&b.f));
+    }
+}
+
+/// Undo and redo. Cheap, because photos and recordings are shared, not copied.
+pub struct History {
+    past: Vec<Project>,
+    future: Vec<Project>,
+    pub now: Project,
+    /// Edits with the same label in a row (dragging a slider) count as one step.
+    label: String,
+}
+
+impl History {
+    pub fn new(p: Project) -> Self {
+        History { past: vec![], future: vec![], now: p, label: String::new() }
+    }
+    pub fn edit(&mut self, label: &str, mut p: Project) {
+        p.tidy();
+        if label.is_empty() || label != self.label {
+            self.past.push(std::mem::replace(&mut self.now, p));
+            if self.past.len() > 200 {
+                self.past.remove(0);
+            }
+        } else {
+            self.now = p;
+        }
+        self.label = label.to_string();
+        self.future.clear();
+    }
+    /// Ends a run of same-label edits.
+    pub fn settle(&mut self) {
+        self.label.clear();
+    }
+    pub fn undo(&mut self) -> bool {
+        self.settle();
+        let Some(p) = self.past.pop() else { return false };
+        self.future.push(std::mem::replace(&mut self.now, p));
+        true
+    }
+    pub fn redo(&mut self) -> bool {
+        self.settle();
+        let Some(p) = self.future.pop() else { return false };
+        self.past.push(std::mem::replace(&mut self.now, p));
+        true
+    }
+    pub fn can(&self) -> (bool, bool) {
+        (!self.past.is_empty(), !self.future.is_empty())
+    }
+}

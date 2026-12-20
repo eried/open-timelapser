@@ -1,0 +1,694 @@
+//! Answers "what does the video show at second t": which photos, how they are mixed,
+//! and where the camera looks. Preview and export both ask here.
+
+use crate::align::WEAK;
+use crate::analyze::{gains, judge, Verdict};
+use crate::ingest::{Analysis, GapMethod};
+use crate::project::{AlignMode, Blend, Pace, Project, Sample};
+use crate::rot::Pose;
+use anyhow::{bail, Result};
+
+/// Longer gaps are closed instead of invented.
+pub const MAX_FILL: usize = 3;
+/// Photos mixed by the motion trail.
+const TRAIL: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slot {
+    Real(usize),
+    /// A removed photo, rebuilt between `a` and `b`.
+    Fill { a: usize, b: usize, t: f32 },
+}
+impl Slot {
+    pub fn pos(&self) -> f32 {
+        match *self {
+            Slot::Real(i) => i as f32,
+            Slot::Fill { a, b, t } => a as f32 + (b - a) as f32 * t,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Warp {
+    pub a: usize,
+    pub b: usize,
+    /// Moves the sample point by this many times the motion from a to b.
+    pub k: f32,
+}
+
+/// One photo's share in the output picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    pub frame: usize,
+    pub weight: f32,
+    pub warp: Option<Warp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Camera {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub fov: f32,
+    pub warmth: f32,
+}
+
+pub struct Timeline {
+    pub verdicts: Vec<Verdict>,
+    /// After the user's decisions.
+    pub used: Vec<bool>,
+    pub slots: Vec<Slot>,
+    /// Second at which each slot starts, plus the end.
+    starts: Vec<f64>,
+    pub rate: f32,
+    pub poses: Vec<Pose>,
+    /// For the light lane, as shown. The renderer wants them linear.
+    pub gains: Vec<[f32; 3]>,
+    pub closed_gaps: usize,
+    gap: GapMethod,
+    blend: Blend,
+    segments: Vec<Segment>,
+    ease: f32,
+    base: Camera,
+    keys: Vec<crate::project::Key>,
+}
+
+struct Segment {
+    from: f32,
+    to: f32,
+    path: Vec<Sample>,
+}
+
+impl Timeline {
+    pub fn build(p: &Project, a: &Analysis) -> Result<Timeline> {
+        let n = a.stats.len().min(p.set.files.len());
+        let mut verdicts = judge(&a.stats[..n], &a.matches[..n.min(a.matches.len())], p.threshold);
+        // Photos not read yet are simply not there yet.
+        verdicts.truncate(n);
+        let used: Vec<bool> = verdicts
+            .iter()
+            .enumerate()
+            .map(|(i, v)| a.stats[i].ok && p.decisions.get(&(i as u32)).copied().unwrap_or(!matches!(v, Verdict::Out { .. })))
+            .collect();
+        let calm: Vec<bool> = verdicts.iter().zip(&used).map(|(v, u)| *u && *v == Verdict::Good).collect();
+        let (from, to) = (p.section[0] as usize, (p.section[1] as usize).min(n));
+        let (slots, closed_gaps) = slots(&used, from, to);
+        if slots.is_empty() {
+            bail!("No photos left in this section. Bring some back or pick a longer section.");
+        }
+        let speed = |f: f32| speed_at(p, f);
+        let slow: Vec<f64> = slots.iter().map(|s| 1.0 / speed(s.pos()).max(0.01) as f64).collect();
+        let total: f64 = slow.iter().sum();
+        let rate = match p.pace {
+            Pace::Rate(r) => r,
+            Pace::Length(l) => (total / l as f64) as f32,
+        };
+        let mut starts = vec![0.0];
+        for s in &slow {
+            starts.push(starts.last().unwrap() + s / rate as f64);
+        }
+        Ok(Timeline {
+            poses: corrections(p, a, n),
+            gains: gains(&a.stats[..n], &calm, p.light.preset, p.light.strength),
+            segments: segments(p),
+            verdicts,
+            used,
+            slots,
+            starts,
+            rate,
+            closed_gaps,
+            gap: p.gap.or(a.gap).unwrap_or(GapMethod::Blend),
+            blend: p.blend,
+            ease: p.ease.max(0.0),
+            base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
+            keys: p.keys.clone(),
+        })
+    }
+
+    pub fn duration(&self) -> f64 {
+        *self.starts.last().unwrap()
+    }
+
+    /// Slot position at a moment of the video, with fraction.
+    fn slot_at(&self, t: f64) -> f32 {
+        let t = t.clamp(0.0, self.duration());
+        let i = self.starts.partition_point(|s| *s <= t).saturating_sub(1).min(self.slots.len() - 1);
+        let len = self.starts[i + 1] - self.starts[i];
+        (i as f32 + ((t - self.starts[i]) / len).clamp(0.0, 1.0) as f32).min(self.slots.len() as f32 - 1.0)
+    }
+
+    /// Photo position at a moment of the video.
+    pub fn photo_at(&self, t: f64) -> f32 {
+        let s = self.slot_at(t);
+        let i = s as usize;
+        let a = self.slots[i].pos();
+        let b = self.slots[(i + 1).min(self.slots.len() - 1)].pos();
+        a + (b - a) * (s - i as f32)
+    }
+
+    /// Moment of the video that shows a photo position.
+    pub fn time_of(&self, f: f32) -> f64 {
+        let i = self.slots.partition_point(|s| s.pos() <= f);
+        if i == 0 {
+            return 0.0;
+        }
+        if i == self.slots.len() {
+            return self.starts[i - 1];
+        }
+        let (a, b) = (self.slots[i - 1].pos(), self.slots[i].pos());
+        self.starts[i - 1] + (self.starts[i] - self.starts[i - 1]) * ((f - a) / (b - a)) as f64
+    }
+
+    fn slot_layers(&self, i: usize, w: f32, out: &mut Vec<Layer>) {
+        if w <= 0.0 {
+            return;
+        }
+        match self.slots[i] {
+            Slot::Real(f) => out.push(Layer { frame: f, weight: w, warp: None }),
+            Slot::Fill { a, b, t } => {
+                let warp = |k| (self.gap == GapMethod::Motion).then_some(Warp { a, b, k });
+                out.push(Layer { frame: a, weight: w * (1.0 - t), warp: warp(-t) });
+                out.push(Layer { frame: b, weight: w * t, warp: warp(1.0 - t) });
+            }
+        }
+    }
+
+    /// Photos to mix at a moment. Weights add up to 1.
+    pub fn layers(&self, t: f64) -> Vec<Layer> {
+        let s = self.slot_at(t);
+        let (i, k) = (s as usize, s.fract());
+        let last = self.slots.len() - 1;
+        let mut out = Vec::with_capacity(4);
+        match self.blend {
+            Blend::Hold => self.slot_layers(i, 1.0, &mut out),
+            Blend::Crossfade => {
+                self.slot_layers(i, 1.0 - k, &mut out);
+                self.slot_layers((i + 1).min(last), k, &mut out);
+            }
+            Blend::Trail => {
+                let n = TRAIL as f32;
+                for d in 0..=TRAIL {
+                    let j = i as isize + 1 - d as isize;
+                    let w = if d == 0 { k } else if d == TRAIL { 1.0 - k } else { 1.0 };
+                    self.slot_layers(j.clamp(0, last as isize) as usize, w / n, &mut out);
+                }
+            }
+            Blend::Flow => {
+                let f = self.photo_at(t);
+                let a = (0..=f.floor() as usize).rev().find(|&j| self.used[j]);
+                let b = (f.floor() as usize + 1..self.used.len()).find(|&j| self.used[j]);
+                match (a, b) {
+                    (Some(a), Some(b)) if b - a <= MAX_FILL + 1 && f > a as f32 => {
+                        let t = (f - a as f32) / (b - a) as f32;
+                        out.push(Layer { frame: a, weight: 1.0 - t, warp: Some(Warp { a, b, k: -t }) });
+                        out.push(Layer { frame: b, weight: t, warp: Some(Warp { a, b, k: 1.0 - t }) });
+                    }
+                    _ => {
+                        self.slot_layers(i, 1.0 - k, &mut out);
+                        self.slot_layers((i + 1).min(last), k, &mut out);
+                    }
+                }
+            }
+        }
+        merge(out)
+    }
+
+    /// Used photos around a moment, nearest first, for noise cleanup and star trails.
+    pub fn around(&self, f: f32, before: usize, after: usize) -> Vec<usize> {
+        let c = (f.round() as usize).min(self.used.len() - 1);
+        let b = (0..=c).rev().filter(|&i| self.used[i]).take(before + 1);
+        let a = (c + 1..self.used.len()).filter(|&i| self.used[i]).take(after);
+        let mut v: Vec<usize> = b.chain(a).collect();
+        v.sort_by_key(|&i| i.abs_diff(c));
+        v
+    }
+
+    pub fn camera(&self, f: f32) -> Camera {
+        let mut c = self.without_keys(f);
+        if let Some(k) = key_at(&self.keys, f) {
+            c.yaw += k.yaw;
+            c.pitch = (c.pitch + k.pitch).clamp(-90.0, 90.0);
+            c.roll += k.roll;
+            c.fov = (c.fov * 2f32.powf(-k.zoom)).clamp(5.0, 170.0);
+            c.warmth = k.warmth;
+        }
+        c
+    }
+
+    /// The framing before hand corrections: the take in charge, or the default view.
+    pub fn without_keys(&self, f: f32) -> Camera {
+        if self.segments.is_empty() {
+            return self.base;
+        }
+        let i = self.segments.partition_point(|s| s.to <= f).min(self.segments.len() - 1);
+        let here = self.segments[i].at(f);
+        let half = self.ease * 0.5;
+        // Within half an ease of a border, mix with the take on the other side.
+        if i > 0 && f < self.segments[i].from + half {
+            let x = (f - self.segments[i].from + half) / self.ease;
+            return mix(self.segments[i - 1].at(f), here, smooth(x));
+        }
+        if i + 1 < self.segments.len() && f > self.segments[i].to - half {
+            let x = (f - self.segments[i].to + half) / self.ease;
+            return mix(here, self.segments[i + 1].at(f), smooth(x));
+        }
+        here
+    }
+}
+
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Mixes two directions the short way round.
+fn mix(a: Camera, b: Camera, t: f32) -> Camera {
+    let near = |a: f32, b: f32| a + (b - a + 180.0).rem_euclid(360.0) - 180.0;
+    let l = |a: f32, b: f32| a + (b - a) * t;
+    Camera { yaw: l(a.yaw, near(a.yaw, b.yaw)), pitch: l(a.pitch, b.pitch), roll: l(a.roll, near(a.roll, b.roll)), fov: l(a.fov, b.fov), warmth: l(a.warmth, b.warmth) }
+}
+
+fn merge(v: Vec<Layer>) -> Vec<Layer> {
+    let mut out: Vec<Layer> = Vec::with_capacity(v.len());
+    for l in v.into_iter().filter(|l| l.weight > 1e-4) {
+        match out.iter_mut().find(|o| o.frame == l.frame && o.warp == l.warp) {
+            Some(o) => o.weight += l.weight,
+            None => out.push(l),
+        }
+    }
+    let s: f32 = out.iter().map(|l| l.weight).sum();
+    out.iter_mut().for_each(|l| l.weight /= s);
+    out
+}
+
+fn slots(used: &[bool], from: usize, to: usize) -> (Vec<Slot>, usize) {
+    let (mut out, mut closed) = (Vec::new(), 0);
+    let mut prev: Option<usize> = None;
+    for i in (from..to).filter(|&i| used[i]) {
+        if let Some(a) = prev {
+            let missing = i - a - 1;
+            if missing > MAX_FILL {
+                closed += 1;
+            } else {
+                out.extend((1..=missing).map(|k| Slot::Fill { a, b: i, t: k as f32 / (missing + 1) as f32 }));
+            }
+        }
+        out.push(Slot::Real(i));
+        prev = Some(i);
+    }
+    (out, closed)
+}
+
+/// Speed at a photo position: the drawn curve, and the recorded speed of takes that use it.
+pub fn speed_at(p: &Project, f: f32) -> f32 {
+    let mut v = 1.0;
+    let t = &p.speed;
+    if t.enabled && !t.points.is_empty() {
+        let i = t.points.partition_point(|q| q.f <= f);
+        v = if i == 0 {
+            t.points[0].speed
+        } else if i == t.points.len() || t.steps {
+            t.points[i - 1].speed
+        } else {
+            let (a, b) = (&t.points[i - 1], &t.points[i]);
+            let k = smooth((f - a.f) / (b.f - a.f).max(1e-6));
+            (a.speed.ln() + (b.speed.ln() - a.speed.ln()) * k).exp()
+        };
+        // Blocks still ease into each other over a few photos.
+        if t.steps && i < t.points.len() && i > 0 {
+            let d = t.points[i].f - f;
+            if d < 6.0 {
+                let k = smooth(1.0 - d / 6.0);
+                v = (v.ln() + (t.points[i].speed.ln() - v.ln()) * k).exp();
+            }
+        }
+    }
+    if let Some(t) = p.takes.iter().rev().find(|t| t.enabled && covers(t, f)) {
+        if t.use_speed {
+            v *= sample(&t.samples, f).rate;
+        }
+    }
+    v.clamp(0.02, 50.0)
+}
+
+fn covers(t: &crate::project::Take, f: f32) -> bool {
+    matches!((t.samples.first(), t.samples.last()), (Some(a), Some(b)) if f >= a.f && f <= b.f)
+}
+
+fn sample(v: &[Sample], f: f32) -> Sample {
+    let i = v.partition_point(|s| s.f <= f);
+    if i == 0 {
+        return v[0];
+    }
+    if i == v.len() {
+        return v[i - 1];
+    }
+    let (a, b) = (v[i - 1], v[i]);
+    let k = (f - a.f) / (b.f - a.f).max(1e-6);
+    let l = |a: f32, b: f32| a + (b - a) * k;
+    Sample { f, yaw: l(a.yaw, b.yaw), pitch: l(a.pitch, b.pitch), roll: l(a.roll, b.roll), fov: l(a.fov, b.fov), rate: l(a.rate, b.rate) }
+}
+
+impl Segment {
+    fn at(&self, f: f32) -> Camera {
+        let s = sample(&self.path, f);
+        Camera { yaw: s.yaw, pitch: s.pitch, roll: s.roll, fov: s.fov, warmth: 0.0 }
+    }
+}
+
+/// Makes yaw continuous: 179 then -179 becomes 179 then 181.
+pub fn unwrap(v: &[Sample]) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::with_capacity(v.len());
+    for s in v {
+        let mut s = *s;
+        if let Some(p) = out.last() {
+            s.yaw = p.yaw + (s.yaw - p.yaw + 180.0).rem_euclid(360.0) - 180.0;
+            s.roll = p.roll + (s.roll - p.roll + 180.0).rem_euclid(360.0) - 180.0;
+            if s.f <= p.f {
+                // Paused while recording: the newest framing wins.
+                s.f = p.f;
+                out.pop();
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+pub fn smoothed(v: &[Sample], width: f32) -> Vec<Sample> {
+    let v = unwrap(v);
+    if width < 0.5 || v.len() < 3 {
+        return v;
+    }
+    let r = (width * 2.5).ceil() as isize;
+    let last = v.len() as isize - 1;
+    (0..=last)
+        .map(|i| {
+            let mut o = Sample { yaw: 0.0, pitch: 0.0, roll: 0.0, fov: 0.0, ..v[i as usize] };
+            let mut w = 0.0;
+            for d in -r..=r {
+                let k = (-0.5 * (d as f32 / width).powi(2)).exp();
+                let s = v[(i + d).clamp(0, last) as usize];
+                o.yaw += s.yaw * k;
+                o.pitch += s.pitch * k;
+                o.roll += s.roll * k;
+                o.fov += s.fov * k;
+                w += k;
+            }
+            o.yaw /= w;
+            o.pitch /= w;
+            o.roll /= w;
+            o.fov /= w;
+            o
+        })
+        .collect()
+}
+
+/// Splits the timeline between takes. Where takes overlap the later one in the list wins.
+/// Gaps between takes are shared: each side holds its framing up to the middle.
+fn segments(p: &Project) -> Vec<Segment> {
+    let takes: Vec<(f32, f32, Vec<Sample>)> = p
+        .takes
+        .iter()
+        .filter(|t| t.enabled && t.samples.len() > 1)
+        .map(|t| (t.samples.first().unwrap().f, t.samples.last().unwrap().f, smoothed(&t.samples, t.smoothing)))
+        .collect();
+    let mut cuts: Vec<f32> = takes.iter().flat_map(|t| [t.0, t.1]).collect();
+    cuts.sort_by(f32::total_cmp);
+    cuts.dedup();
+    let mut out: Vec<(usize, f32, f32)> = Vec::new();
+    for w in cuts.windows(2) {
+        let mid = (w[0] + w[1]) * 0.5;
+        if let Some(i) = takes.iter().rposition(|t| t.0 <= mid && mid <= t.1) {
+            match out.last_mut() {
+                Some(l) if l.0 == i && l.2 == w[0] => l.2 = w[1],
+                _ => out.push((i, w[0], w[1])),
+            }
+        }
+    }
+    for k in 1..out.len() {
+        let m = (out[k - 1].2 + out[k].1) * 0.5;
+        out[k - 1].2 = m;
+        out[k].1 = m;
+    }
+    out.into_iter().map(|(i, from, to)| Segment { from, to, path: takes[i].2.clone() }).collect()
+}
+
+fn key_at(keys: &[crate::project::Key], f: f32) -> Option<crate::project::Key> {
+    let i = keys.partition_point(|k| k.f <= f);
+    if i == 0 {
+        return keys.first().cloned();
+    }
+    if i == keys.len() {
+        return keys.last().cloned();
+    }
+    let (a, b) = (&keys[i - 1], &keys[i]);
+    let k = smooth((f - a.f) / (b.f - a.f).max(1e-6));
+    let l = |a: f32, b: f32| a + (b - a) * k;
+    let yaw = a.yaw + ((b.yaw - a.yaw + 180.0).rem_euclid(360.0) - 180.0) * k;
+    Some(crate::project::Key { f, yaw, pitch: l(a.pitch, b.pitch), roll: l(a.roll, b.roll), zoom: l(a.zoom, b.zoom), warmth: l(a.warmth, b.warmth) })
+}
+
+/// How far each photo is turned back. Weak matches take the value between their neighbours.
+fn corrections(p: &Project, a: &Analysis, n: usize) -> Vec<Pose> {
+    if !p.align.on {
+        return vec![Pose::default(); n];
+    }
+    let good: Vec<(usize, Pose)> = (0..n).filter_map(|i| a.matches.get(i).copied().flatten().filter(|m| m.conf >= WEAK).map(|m| (i, m.pose))).collect();
+    if good.is_empty() {
+        return vec![Pose::default(); n];
+    }
+    let raw: Vec<Pose> = (0..n)
+        .map(|i| {
+            let k = good.partition_point(|g| g.0 <= i);
+            if k == 0 {
+                return good[0].1;
+            }
+            if k == good.len() || good[k - 1].0 == i {
+                return good[k - 1].1;
+            }
+            let ((ia, pa), (ib, pb)) = (good[k - 1], good[k]);
+            let t = (i - ia) as f32 / (ib - ia) as f32;
+            Pose::new(pa.x + (pb.x - pa.x) * t, pa.y + (pb.y - pa.y) * t, pa.z + (pb.z - pa.z) * t)
+        })
+        .collect();
+    let slow = |i: usize| {
+        let (mut s, mut w) = ([0.0; 3], 0.0);
+        for j in i.saturating_sub(24)..(i + 25).min(n) {
+            let k = (-0.5 * ((j as f32 - i as f32) / 10.0).powi(2)).exp();
+            let v = raw[j].arr();
+            (0..3).for_each(|c| s[c] += v[c] * k);
+            w += k;
+        }
+        Pose::new(s[0] / w, s[1] / w, s[2] / w)
+    };
+    (0..n)
+        .map(|i| {
+            let mut v = raw[i];
+            if p.align.mode == AlignMode::Jumps {
+                let s = slow(i);
+                v = Pose::new(v.x - s.x, v.y - s.y, v.z - s.z);
+            }
+            let k = p.align.axes.map(|a| a * p.align.strength);
+            Pose::new(v.x * k[0], v.y * k[1], v.z * k[2])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::Match;
+    use crate::analyze::FrameStats;
+    use crate::catalog::{FileInfo, SetInfo};
+    use crate::project::*;
+    use std::sync::Arc;
+
+    fn project(n: usize) -> (Project, Analysis) {
+        let files = (0..n).map(|i| FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i as i64 * 10_000, width: 5888, height: 2944 }).collect();
+        let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true };
+        let s = FrameStats { ok: true, luma: 50.0, sky: 50.0, ground: 50.0, cells: vec![[50.0; 3]; 512], ..Default::default() };
+        let mut a: Analysis = serde_json::from_str(r#"{"version":1,"stats":[],"matches":[],"gap":"blend"}"#).unwrap();
+        a.stats = vec![s; n];
+        a.matches = vec![Some(Match { pose: Pose::default(), conf: 0.9 }); n];
+        (Project::new(set), a)
+    }
+    fn take(id: u32, from: f32, to: f32, yaw: impl Fn(f32) -> f32, rate: f32) -> Take {
+        let n = ((to - from) * 2.0) as usize;
+        let samples = (0..=n)
+            .map(|i| {
+                let f = from + (to - from) * i as f32 / n as f32;
+                Sample { f, yaw: yaw(f), pitch: 0.0, roll: 0.0, fov: 80.0, rate }
+            })
+            .collect();
+        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples) }
+    }
+
+    #[test]
+    fn gap_of_three_is_filled_gap_of_four_is_closed() {
+        let (mut p, a) = project(30);
+        for i in [10, 11, 12, 20, 21, 22, 23] {
+            p.decisions.insert(i, false);
+        }
+        let t = Timeline::build(&p, &a).unwrap();
+        assert_eq!(t.slots.len(), 26);
+        assert_eq!(t.closed_gaps, 1);
+        assert_eq!(t.slots[11], Slot::Fill { a: 9, b: 13, t: 0.5 });
+        assert!(t.layers(11.0 / 30.0).iter().all(|l| l.frame == 9 || l.frame == 13));
+    }
+
+    #[test]
+    fn length_and_rate_follow_each_other() {
+        let (mut p, a) = project(450);
+        assert!((Timeline::build(&p, &a).unwrap().duration() - 15.0).abs() < 1e-3);
+        p.pace = Pace::Length(45.0);
+        let t = Timeline::build(&p, &a).unwrap();
+        assert!((t.rate - 10.0).abs() < 1e-3 && (t.duration() - 45.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn recorded_speed_is_off_by_default() {
+        let (mut p, a) = project(300);
+        p.takes.push(take(1, 0.0, 299.0, |_| 0.0, 0.5));
+        assert!((Timeline::build(&p, &a).unwrap().duration() - 10.0).abs() < 1e-3);
+        p.takes[0].use_speed = true;
+        assert!((Timeline::build(&p, &a).unwrap().duration() - 20.0).abs() < 1e-3);
+        p.takes[0].enabled = false;
+        assert!((Timeline::build(&p, &a).unwrap().duration() - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn speed_curve_changes_length_and_time_maps_back() {
+        let (mut p, a) = project(300);
+        p.speed = SpeedTrack { enabled: true, steps: false, points: vec![SpeedPoint { f: 0.0, speed: 4.0 }, SpeedPoint { f: 299.0, speed: 0.5 }] };
+        let t = Timeline::build(&p, &a).unwrap();
+        for f in [0.0, 17.5, 150.0, 298.0] {
+            assert!((t.photo_at(t.time_of(f)) - f).abs() < 0.02, "{f}");
+        }
+        assert!(t.photo_at(0.5) > 40.0, "starts fast");
+        p.speed.enabled = false;
+        assert!((Timeline::build(&p, &a).unwrap().duration() - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn seam_crossing_takes_short_way() {
+        let (mut p, a) = project(100);
+        p.takes.push(take(1, 0.0, 99.0, |f| { let y = 170.0 + f * 0.2; if y > 180.0 { y - 360.0 } else { y } }, 1.0));
+        p.takes[0].smoothing = 8.0;
+        let t = Timeline::build(&p, &a).unwrap();
+        for f in 5..95 {
+            assert!((t.camera(f as f32).yaw - (170.0 + f as f32 * 0.2)).abs() < 1.5, "{f}: {}", t.camera(f as f32).yaw);
+        }
+        p.takes = vec![take(1, 0.0, 49.0, |_| 175.0, 1.0), take(2, 50.0, 99.0, |_| -175.0, 1.0)];
+        let y = Timeline::build(&p, &a).unwrap().camera(49.5).yaw;
+        assert!((y - 180.0).abs() < 1.0, "{y}");
+    }
+
+    #[test]
+    fn camera_holds_outside_takes_and_keys_offset_them() {
+        let (mut p, a) = project(100);
+        p.takes.push(take(1, 30.0, 60.0, |f| f, 1.0));
+        let t = Timeline::build(&p, &a).unwrap();
+        assert_eq!((t.camera(0.0).yaw, t.camera(99.0).yaw), (30.0, 60.0));
+        p.keys = vec![Key { f: 40.0, yaw: 5.0, pitch: 0.0, roll: 0.0, zoom: 1.0, warmth: 0.0 }];
+        let c = Timeline::build(&p, &a).unwrap().camera(45.0);
+        assert!((c.yaw - 50.0).abs() < 0.01 && (c.fov - 40.0).abs() < 0.01);
+        p.takes.clear();
+        assert!((Timeline::build(&p, &a).unwrap().camera(45.0).yaw - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn later_take_wins_where_they_overlap() {
+        let (mut p, a) = project(100);
+        p.takes = vec![take(1, 0.0, 99.0, |_| 10.0, 1.0), take(2, 40.0, 60.0, |_| 50.0, 1.0)];
+        let t = Timeline::build(&p, &a).unwrap();
+        assert_eq!((t.camera(20.0).yaw, t.camera(50.0).yaw, t.camera(80.0).yaw), (10.0, 50.0, 10.0));
+        let jump = (0..990).map(|i| (t.camera(i as f32 / 10.0).yaw - t.camera((i + 1) as f32 / 10.0).yaw).abs()).fold(0.0, f32::max);
+        assert!(jump < 1.0, "no jumps at the borders: {jump}");
+    }
+
+    #[test]
+    fn no_frames_is_an_error_not_a_panic() {
+        let (mut p, a) = project(5);
+        (0..5).for_each(|i| { p.decisions.insert(i, false); });
+        assert!(Timeline::build(&p, &a).err().unwrap().to_string().contains("No photos left"));
+        p.decisions.remove(&2);
+        let t = Timeline::build(&p, &a).unwrap();
+        assert_eq!(t.layers(0.02), vec![Layer { frame: 2, weight: 1.0, warp: None }]);
+        assert!(t.duration() > 0.0);
+    }
+
+    #[test]
+    fn weights_always_add_up() {
+        let (mut p, mut a) = project(40);
+        p.decisions.insert(7, false);
+        p.decisions.insert(8, false);
+        a.gap = Some(GapMethod::Motion);
+        for b in [Blend::Hold, Blend::Crossfade, Blend::Trail, Blend::Flow] {
+            p.blend = b;
+            let t = Timeline::build(&p, &a).unwrap();
+            for i in 0..200 {
+                let l = t.layers(t.duration() * i as f64 / 199.0);
+                assert!((l.iter().map(|l| l.weight).sum::<f32>() - 1.0).abs() < 1e-4);
+                assert!(l.iter().all(|l| t.used[l.frame]), "{b:?} {l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn weak_matches_are_bridged_and_strength_scales() {
+        let (mut p, mut a) = project(11);
+        for i in 0..11 {
+            a.matches[i] = Some(Match { pose: Pose::new(0.0, i as f32, 0.0), conf: if i == 5 { 0.1 } else { 0.9 } });
+        }
+        a.matches[5].as_mut().unwrap().pose.y = 80.0;
+        assert!((Timeline::build(&p, &a).unwrap().poses[5].y - 5.0).abs() < 1e-4);
+        p.align.strength = 0.5;
+        assert!((Timeline::build(&p, &a).unwrap().poses[10].y - 5.0).abs() < 1e-4);
+        p.align.on = false;
+        assert_eq!(Timeline::build(&p, &a).unwrap().poses[10], Pose::default());
+    }
+
+    #[test]
+    fn json_round_trip_and_newer_version() {
+        let (mut p, _) = project(5);
+        p.takes.push(take(1, 0.0, 4.0, |f| f, 1.0));
+        p.align.anchor = crate::align::Anchor::Area { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 };
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a/b.json");
+        p.save(&f).unwrap();
+        let q = Project::load(&f).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::to_value(&q).unwrap());
+        p.version = 99;
+        p.save(&f).unwrap();
+        assert!(Project::load(&f).unwrap_err().to_string().contains("newer version"));
+        std::fs::write(&f, "{").unwrap();
+        assert!(Project::load(&f).is_err());
+    }
+
+    #[test]
+    fn undo_restores_exactly() {
+        let (p, _) = project(5);
+        let first = serde_json::to_value(&p).unwrap();
+        let mut h = History::new(p);
+        for v in [0.2, 0.3, 0.4] {
+            let mut q = h.now.clone();
+            q.align.strength = v;
+            h.edit("strength", q);
+        }
+        assert!(h.undo() && !h.undo(), "a slider drag is one step");
+        assert_eq!(serde_json::to_value(&h.now).unwrap(), first);
+        assert!(h.redo());
+        assert_eq!(h.now.align.strength, 0.4);
+    }
+
+    #[test]
+    fn bad_numbers_are_tidied() {
+        let (mut p, a) = project(5);
+        p.section = [9, 2];
+        p.pace = Pace::Rate(f32::NAN);
+        p.speed.points.push(SpeedPoint { f: f32::NAN, speed: 0.0 });
+        p.tidy();
+        assert!(Timeline::build(&p, &a).unwrap().duration() > 0.0);
+    }
+}

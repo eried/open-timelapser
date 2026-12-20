@@ -5,5 +5,7 @@ pub mod catalog;
 pub mod flow;
 pub mod ingest;
 pub mod jpeg;
+pub mod project;
 pub mod rot;
 pub mod synth;
+pub mod timeline;
