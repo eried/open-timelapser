@@ -20,6 +20,7 @@ const presets = <String, (String, String)>{
 
 /// Where videos go unless the user picks another place.
 String defaultFolder() {
+  if (Platform.environment['OTL_EXPORTS'] case final set? when set.isNotEmpty) return set;
   final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
   if (home == null) return Directory.systemTemp.path;
   final v = Directory('$home${Platform.pathSeparator}Videos');

@@ -1,0 +1,132 @@
+import 'dart:async';
+
+import 'package:opentimelapser/engine.dart';
+
+/// Answers like the real engine for a set of 100 photos and keeps every command.
+class FakeEngine implements Engine {
+  final calls = <Json>[];
+  final _events = StreamController<Json>.broadcast(sync: true);
+  Status now = const Status(duration: 3.3, photo: 10, fov: 80);
+  bool opened = false;
+  String? fail;
+
+  static const n = 100;
+  static Json set({bool card = false}) => {
+    'id': 'a', 'camera': 'X5', 'stamp': '20260402_223132', 'count': n, 'interval': 10.0, 'is_360': true, //
+    'first_ms': 1775169092000, 'last_ms': 1775170082000, 'width': 5888, 'height': 2944, 'bytes': 1500000000, 'card': card,
+  };
+
+  Json edit = {
+    'name': 'First night',
+    'decisions': <String, dynamic>{},
+    'threshold': 0.15,
+    'align': {
+      'on': true, 'mode': 'lock', 'strength': 1.0, 'axes': [1.0, 1.0, 1.0], //
+      'anchor': {'kind': 'ground'},
+    },
+    'light': {'preset': 'starlight', 'strength': 1.0},
+    'gap': null,
+    'blend': 'crossfade',
+    'section': [0, n],
+    'pace': {'rate': 30.0},
+    'speed': {'enabled': false, 'steps': false, 'points': <Json>[]},
+    'takes': <Json>[],
+    'ease': 12.0,
+    'keys': <Json>[],
+    'view': {'projection': 'flat', 'aspect': 0.5625, 'yaw': 0.0, 'pitch': 10.0, 'fov': 80.0, 'level_pitch': 0.0, 'level_roll': 0.0},
+    'look': {'exposure': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0, 'tint': 0.0, 'shadows': 0.0, 'lut': null, 'lut_amount': 0.0},
+    'fx': {'star_trails': 0, 'denoise': 0, 'remove_passing': false, 'patch_below': 0.0, 'clock': false, 'place': '', 'moon': false},
+    'music': {'path': null, 'offset': 0.0, 'beats': <double>[], 'mute': false},
+  };
+  List<int> review = [20, 40];
+
+  void emit(Json e) => _events.add(e);
+
+  static const _whole = {'pace', 'anchor'};
+  static void _patch(Json a, Json b) => b.forEach((k, v) {
+    if (v == null && int.tryParse(k) != null) {
+      a.remove(k);
+    } else if (v is Map && a[k] is Map && !_whole.contains(k)) {
+      _patch(a[k] as Json, v.cast<String, dynamic>());
+    } else {
+      a[k] = v;
+    }
+  });
+
+  List<Json> made(String op) => calls.where((c) => c['op'] == op).toList();
+
+  @override
+  Stream<Json> get events => _events.stream;
+
+  @override
+  dynamic call(String op, [Json args = const {}]) {
+    calls.add({'op': op, ...args});
+    if (fail != null) {
+      final f = fail!;
+      fail = null;
+      throw EngineError(f);
+    }
+    List<double> flat(double v) => List.filled(n, v);
+    switch (op) {
+      case 'projects':
+        return <dynamic>[];
+      case 'open':
+        opened = true;
+        emit({'event': 'opened'});
+        emit({'event': 'ready'});
+      case 'close':
+        opened = false;
+      case 'project' when !opened:
+        throw EngineError('No timelapse is open.');
+      case 'project':
+        return {
+          'edit': edit, 'set': set(), 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
+          'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0,
+        };
+      case 'frames':
+        return {
+          for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match']) k: flat(1),
+          'used': [for (var i = 0; i < n; i++) i != n - 1],
+          'time': [for (var i = 0; i < n; i++) 1775169092000 + i * 10000],
+          'verdicts': [
+            for (var i = 0; i < n; i++)
+              review.contains(i)
+                  ? {'state': 'review', 'reason': 'brighter', 'amount': 0.3}
+                  : i == n - 1
+                  ? {'state': 'out', 'reason': 'black'}
+                  : {'state': 'good'},
+          ],
+          'errors': <String, dynamic>{},
+        };
+      case 'curves':
+        final k = args['n'] as int;
+        return {
+          for (final c in ['yaw', 'pitch', 'fov', 'speed']) c: List.filled(k, 1.0),
+        };
+      case 'edit':
+        _patch(edit, (args['patch'] as Map).cast<String, dynamic>());
+        emit({'event': 'edited', 'frames': true});
+      case 'exclude_review':
+        review = [];
+        emit({'event': 'edited', 'frames': true});
+    }
+    return null;
+  }
+
+  @override
+  Future<dynamic> callSlow(String op, [Json args = const {}]) async => call(op, args);
+  @override
+  void look(double yaw, double pitch, double roll, double fov) {
+    calls.add({'op': 'look', 'yaw': yaw, 'pitch': pitch, 'fov': fov});
+    now = Status(duration: now.duration, photo: now.photo, yaw: yaw, pitch: pitch, fov: fov, flags: now.flags | 4);
+  }
+
+  @override
+  Status status() => now;
+  @override
+  Future<int?> texture() async => null;
+  @override
+  void tick() {}
+  @override
+  void stop() => calls.add({'op': 'stop'});
+}

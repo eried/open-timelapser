@@ -28,7 +28,6 @@ class _EditorState extends State<Editor> {
 
   void _export() => showDialog<void>(context: context, builder: (_) => ExportSheet(s));
 
-  /// Runs shortcuts, but leaves keys alone while the user types.
   Map<ShortcutActivator, VoidCallback> get _keys {
     void jump(int by) => s.seekPhoto((s.status.value.photo.round() + by).clamp(0, (s.model?.count ?? 1) - 1).toDouble());
     return {
@@ -56,75 +55,85 @@ class _EditorState extends State<Editor> {
     s.decide(i, !s.used(i));
   }
 
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    final typing = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (typing || e is KeyUpEvent) return KeyEventResult.ignored;
+    for (final k in _keys.entries) {
+      if (k.key.accepts(e, HardwareKeyboard.instance)) {
+        k.value();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: _keys,
-      child: Focus(
-        autofocus: true,
-        child: ListenableBuilder(
-          listenable: s,
-          builder: (context, _) {
-            final m = s.model;
-            if (m == null) return const SizedBox();
-            return LayoutBuilder(
-              builder: (context, c) {
-                final narrow = c.maxWidth < 820;
-                final panel = _panel == null ? null : SidePanel(s, _panel!, key: ValueKey(_panel));
-                final picture = Column(
-                  children: [
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-                        child: m.problem == null || m.duration > 0
-                            ? Preview(s)
-                            : Center(
-                                child: Text(m.problem!, style: const TextStyle(color: Tone.fog)),
-                              ),
-                      ),
-                    ),
-                    Transport(s, narrow: narrow),
-                  ],
-                );
-                return Column(
-                  children: [
-                    _TopBar(s, _export, narrow: narrow),
-                    if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
-                    const Divider(height: 1),
-                    Expanded(
-                      child: narrow
-                          ? Column(
-                              children: [
-                                Expanded(flex: 3, child: picture),
-                                _rail(Axis.horizontal),
-                                if (panel != null)
-                                  Expanded(
-                                    flex: 2,
-                                    child: ColoredBox(color: Tone.slate, child: panel),
-                                  ),
-                              ],
-                            )
-                          : Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(child: picture),
-                                if (panel != null)
-                                  SizedBox(
-                                    width: 312,
-                                    child: ColoredBox(color: Tone.slate, child: panel),
-                                  ),
-                                _rail(Axis.vertical),
-                              ],
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _key,
+      child: ListenableBuilder(
+        listenable: s,
+        builder: (context, _) {
+          final m = s.model;
+          if (m == null) return const SizedBox();
+          return LayoutBuilder(
+            builder: (context, c) {
+              final narrow = c.maxWidth < 820;
+              final panel = _panel == null ? null : SidePanel(s, _panel!, key: ValueKey(_panel));
+              final picture = Column(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+                      child: m.problem == null || m.duration > 0
+                          ? Preview(s)
+                          : Center(
+                              child: Text(m.problem!, style: const TextStyle(color: Tone.fog)),
                             ),
                     ),
-                    const Divider(height: 1),
-                    ColoredBox(color: Tone.slate, child: TimelineView(s)),
-                  ],
-                );
-              },
-            );
-          },
-        ),
+                  ),
+                  LayoutBuilder(builder: (_, c) => Transport(s, narrow: c.maxWidth < 660)),
+                ],
+              );
+              return Column(
+                children: [
+                  _TopBar(s, _export, narrow: narrow),
+                  if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: narrow
+                        ? Column(
+                            children: [
+                              Expanded(flex: 3, child: picture),
+                              _rail(Axis.horizontal),
+                              if (panel != null)
+                                Expanded(
+                                  flex: 2,
+                                  child: ColoredBox(color: Tone.slate, child: panel),
+                                ),
+                            ],
+                          )
+                        : Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: picture),
+                              if (panel != null)
+                                SizedBox(
+                                  width: 312,
+                                  child: ColoredBox(color: Tone.slate, child: panel),
+                                ),
+                              _rail(Axis.vertical),
+                            ],
+                          ),
+                  ),
+                  const Divider(height: 1),
+                  ColoredBox(color: Tone.slate, child: TimelineView(s)),
+                ],
+              );
+            },
+          );
+        },
       ),
     );
   }

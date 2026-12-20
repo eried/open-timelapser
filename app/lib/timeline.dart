@@ -248,7 +248,9 @@ class TimelineViewState extends State<TimelineView> {
           const SizedBox(width: 12),
           Container(width: 3, height: 14, color: c),
           const SizedBox(width: 7),
-          Text(t, style: const TextStyle(fontSize: 12)),
+          Flexible(
+            child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+          ),
         ],
       ),
     );
