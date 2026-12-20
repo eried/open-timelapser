@@ -26,6 +26,7 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         fov: 80.0,
         look: Default::default(),
         cover: 0.0,
+        cover_shape: [1.0, 0.0, 0.0],
         cleanup: 0.0,
         passing: false,
         trail: None,
@@ -260,7 +261,7 @@ fn compare_split_and_difference() {
     r.photos.put(&gpu(), 0, &flat(256, 128, [100; 3]), &[]);
     r.photos.put(&gpu(), 1, &flat(256, 128, [110, 100, 100]), &[]);
     let mut s = plain(vec![base(0, 1.0, Kind::Base), base(1, 1.0, Kind::Other)]);
-    s.compare = Compare::Split { with: 1, at: 0.5 };
+    s.compare = Compare::Split { with: 1, at: 0.5, down: false };
     let o = draw(&mut r, &s, 200, 100);
     assert!(near(at(&o, 20, 50), [100; 3], 1) && near(at(&o, 180, 50), [110, 100, 100], 1));
     s.compare = Compare::Difference { with: 1, boost: 10.0 };

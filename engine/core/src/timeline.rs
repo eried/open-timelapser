@@ -325,14 +325,14 @@ pub fn speed_at(p: &Project, f: f32) -> f32 {
     }
     if let Some(t) = p.takes.iter().rev().find(|t| t.enabled && covers(t, f)) {
         if t.use_speed {
-            v *= sample(&t.samples, f).rate;
+            v *= t.rate_at(f);
         }
     }
     v.clamp(0.02, 50.0)
 }
 
 fn covers(t: &crate::project::Take, f: f32) -> bool {
-    matches!((t.samples.first(), t.samples.last()), (Some(a), Some(b)) if f >= a.f && f <= b.f)
+    t.span().is_some_and(|(a, b)| f >= a && f <= b)
 }
 
 fn sample(v: &[Sample], f: f32) -> Sample {
@@ -375,6 +375,35 @@ pub fn unwrap(v: &[Sample]) -> Vec<Sample> {
     out
 }
 
+/// The fewest samples that stay within `tolerance` degrees of the path. Ends are kept.
+pub fn simplify(v: &[Sample], tolerance: f32) -> Vec<Sample> {
+    if v.len() < 3 {
+        return v.to_vec();
+    }
+    let mut keep = vec![false; v.len()];
+    let (first, last) = (0, v.len() - 1);
+    keep[first] = true;
+    keep[last] = true;
+    let mut todo = vec![(first, last)];
+    while let Some((a, b)) = todo.pop() {
+        let (sa, sb) = (v[a], v[b]);
+        let far = (a + 1..b)
+            .map(|i| {
+                let k = (v[i].f - sa.f) / (sb.f - sa.f).max(1e-6);
+                let l = |x: f32, y: f32| x + (y - x) * k;
+                let d = (v[i].yaw - l(sa.yaw, sb.yaw)).abs().max((v[i].pitch - l(sa.pitch, sb.pitch)).abs()).max((v[i].fov - l(sa.fov, sb.fov)).abs());
+                (d, i)
+            })
+            .max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, i)) = far.filter(|f| f.0 > tolerance) {
+            keep[i] = true;
+            todo.push((a, i));
+            todo.push((i, b));
+        }
+    }
+    v.iter().zip(keep).filter(|k| k.1).map(|k| *k.0).collect()
+}
+
 pub fn smoothed(v: &[Sample], width: f32) -> Vec<Sample> {
     let v = unwrap(v);
     if width < 0.5 || v.len() < 3 {
@@ -410,8 +439,12 @@ fn segments(p: &Project) -> Vec<Segment> {
     let takes: Vec<(f32, f32, Vec<Sample>)> = p
         .takes
         .iter()
-        .filter(|t| t.enabled && t.samples.len() > 1)
-        .map(|t| (t.samples.first().unwrap().f, t.samples.last().unwrap().f, smoothed(&t.samples, t.smoothing)))
+        .filter(|t| t.enabled)
+        .filter_map(|t| {
+            let path = t.path();
+            let (a, b) = t.span()?;
+            (path.len() > 1).then(|| (a, b, smoothed(&path, t.smoothing)))
+        })
         .collect();
     let mut cuts: Vec<f32> = takes.iter().flat_map(|t| [t.0, t.1]).collect();
     cuts.sort_by(f32::total_cmp);
@@ -521,7 +554,7 @@ mod tests {
                 Sample { f, yaw: yaw(f), pitch: 0.0, roll: 0.0, fov: 80.0, rate }
             })
             .collect();
-        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples) }
+        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default() }
     }
 
     #[test]

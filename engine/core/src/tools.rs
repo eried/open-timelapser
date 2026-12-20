@@ -217,38 +217,52 @@ fn solve(mut m: [[f32; 3]; 3], mut r: [f32; 3]) -> Option<[f32; 3]> {
     Some([r[0] / m[0][0], r[1] / m[1][1], r[2] / m[2][2]])
 }
 
-/// A speed curve that rushes on every `every`th beat and calms down in between.
-pub fn speed_to_beats(p: &Project, tl: &Timeline, every: usize, depth: f32) -> Result<Vec<SpeedPoint>> {
-    let beats: Vec<f32> = p.music.beats.iter().map(|b| b - p.music.offset).filter(|b| *b >= 0.0).step_by(every.max(1)).collect();
-    if beats.len() < 2 {
-        bail!("No clear beat was found in this song.");
-    }
+/// A speed curve from the song. `rush`: fast on every `every`th beat, calm in between.
+/// `steps`: switches between fast and slow every `every` beats. `loud`: fast where the song
+/// is loud. Returns the points and whether they are blocks.
+pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, depth: f32) -> Result<(Vec<SpeedPoint>, bool)> {
     let depth = depth.clamp(0.1, 1.0);
     let (fast, slow) = (1.0 + 2.0 * depth, 1.0 - 0.7 * depth);
+    let beats: Vec<f32> = p.music.beats.iter().map(|b| b - p.music.offset).filter(|b| *b >= 0.0).step_by(every.max(1)).collect();
+    // Moments in the video, in seconds, and the speed reached there.
+    let marks: Vec<(f32, f32)> = match mode {
+        "loud" => {
+            let l = &p.music.loud;
+            if l.len() < 20 {
+                bail!("This song is too short to follow.");
+            }
+            let skip = (p.music.offset * 10.0).max(0.0) as usize;
+            l.iter().skip(skip).step_by(5).enumerate().map(|(i, v)| (i as f32 * 0.5, (slow.ln() + (fast.ln() - slow.ln()) * v).exp())).collect()
+        }
+        _ if beats.len() < 2 => bail!("No clear beat was found in this song."),
+        "steps" => beats.iter().enumerate().map(|(i, b)| (*b, if i % 2 == 0 { fast } else { slow })).collect(),
+        _ => std::iter::once((0.0, slow)).chain(beats.windows(2).flat_map(|w| [(w[0], fast), (w[0] + (w[1] - w[0]) * 0.7, slow)])).collect(),
+    };
+    let steps = mode == "steps";
     let end = (p.section[1].min(tl.used.len() as u32) - 1) as f32;
     let mut out: Vec<SpeedPoint> = vec![];
     let mut f = p.section[0] as f32;
-    let mut t = 0.0;
-    let mut now = slow;
-    // Between two points the speed glides evenly in its logarithm, as the timeline does.
-    let glide = |a: f32, b: f32| (0..64).map(|i| { let x = (i as f32 + 0.5) / 64.0; let s = x * x * (3.0 - 2.0 * x); 64.0 / (a.ln() + (b.ln() - a.ln()) * s).exp() }).sum::<f32>() / 4096.0;
-    out.push(SpeedPoint { f, speed: now });
-    for w in beats.windows(2) {
-        let rest = w[0] + (w[1] - w[0]) * 0.7;
-        for (at, to) in [(w[0], fast), (rest, slow)] {
-            if at - t < 0.02 {
-                continue;
-            }
-            // Photos that pass in this time at the mean speed of the glide.
-            f += (at - t) * tl.rate / glide(now, to);
-            if f > end {
-                return Ok(out);
-            }
-            out.push(SpeedPoint { f, speed: to });
-            (t, now) = (at, to);
+    let (mut t, mut now) = (0.0, marks[0].1);
+    // Time per photo over a stretch. Curves glide evenly in their logarithm, as the timeline does.
+    let glide = |a: f32, b: f32| {
+        if steps {
+            return 1.0 / a;
         }
+        (0..64).map(|i| { let x = (i as f32 + 0.5) / 64.0; let s = x * x * (3.0 - 2.0 * x); 1.0 / (a.ln() + (b.ln() - a.ln()) * s).exp() }).sum::<f32>() / 64.0
+    };
+    out.push(SpeedPoint { f, speed: now });
+    for &(at, to) in &marks[1..] {
+        if at - t < 0.02 {
+            continue;
+        }
+        f += (at - t) * tl.rate / glide(now, to);
+        if f > end {
+            break;
+        }
+        out.push(SpeedPoint { f, speed: to });
+        (t, now) = (at, to);
     }
-    Ok(out)
+    Ok((out, steps))
 }
 
 #[cfg(test)]

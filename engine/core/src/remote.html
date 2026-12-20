@@ -72,7 +72,7 @@ pic.onpointermove = e => {
 };
 if (/Android/.test(navigator.userAgent)) {
   $("app").hidden = false;
-  $("app").href = `intent://${location.host}/${key}#Intent;scheme=opentimelapser;package=org.opentimelapser.opentimelapser;end`;
+  $("app").href = `intent://${location.host}/${key}#Intent;scheme=opentimelapser;package=org.opentimelapser.opentimelapser;S.browser_fallback_url=${encodeURIComponent(location.href)};end`;
 }
 </script>
 </html>

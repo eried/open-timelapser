@@ -76,6 +76,23 @@ fn resample(raw: &[f32], ch: usize, rate: u32) -> Vec<f32> {
         .collect()
 }
 
+/// How loud the song is 10 times a second, from 0 for its quiet parts to 1 for its loud ones.
+pub fn loudness(s: &Sound) -> Vec<f32> {
+    let step = (RATE / 10) as usize * 2;
+    let db: Vec<f32> = s.pcm.chunks(step).map(|c| 10.0 * (1e-9 + c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).log10()).collect();
+    if db.is_empty() {
+        return vec![];
+    }
+    // Half a second either way, so single drum hits do not count.
+    let r = 5isize;
+    let n = db.len() as isize;
+    let soft: Vec<f32> = (0..n).map(|i| (i - r..=i + r).map(|j| db[j.clamp(0, n - 1) as usize]).sum::<f32>() / (2 * r + 1) as f32).collect();
+    let mut sorted = soft.clone();
+    sorted.sort_by(f32::total_cmp);
+    let (lo, hi) = (sorted[sorted.len() / 10], sorted[sorted.len() * 95 / 100]);
+    soft.iter().map(|v| ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0)).collect()
+}
+
 /// Seconds at which the beat falls. Finds the tempo that fits the louder moments best,
 /// then follows it through the song.
 pub fn beats(s: &Sound) -> Vec<f32> {
@@ -143,6 +160,19 @@ pub fn beats(s: &Sound) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loud_parts_are_found() {
+        // Quiet for 4 seconds, then loud for 4.
+        let pcm: Vec<f32> = (0..RATE as usize * 8).flat_map(|i| {
+            let a = if i < RATE as usize * 4 { 0.02 } else { 0.5 };
+            let v = a * (i as f32 * 0.05).sin();
+            [v, v]
+        }).collect();
+        let l = loudness(&Sound { pcm });
+        assert_eq!(l.len(), 80);
+        assert!(l[..30].iter().all(|v| *v < 0.1) && l[50..].iter().all(|v| *v > 0.9), "{l:?}");
+    }
 
     pub fn clicks(bpm: f32, seconds: f32) -> Sound {
         let n = (seconds * RATE as f32) as usize;

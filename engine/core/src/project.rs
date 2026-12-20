@@ -112,6 +112,67 @@ pub struct Take {
     pub use_speed: bool,
     /// The raw recording. Never changed after recording.
     pub samples: Arc<Vec<Sample>>,
+    /// Changes made afterwards. The recording itself stays as it was.
+    #[serde(default)]
+    pub adjust: Adjust,
+}
+
+/// Changes to a recorded move.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adjust {
+    /// Photos cut from the start and from the end.
+    pub trim: [f32; 2],
+    /// Photos later on the timeline.
+    pub shift: f32,
+    /// Degrees added.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Doublings of zoom. Above 0 is closer.
+    pub zoom: f32,
+    /// How much of the movement is kept. 1 is all of it, 0 holds the average view.
+    pub amount: f32,
+}
+impl Default for Adjust {
+    fn default() -> Self {
+        Adjust { trim: [0.0; 2], shift: 0.0, yaw: 0.0, pitch: 0.0, zoom: 0.0, amount: 1.0 }
+    }
+}
+
+impl Take {
+    /// Where the take sits on the timeline after trimming and moving, if anything is left.
+    pub fn span(&self) -> Option<(f32, f32)> {
+        let (a, b) = (self.samples.first()?.f + self.adjust.trim[0], self.samples.last()?.f - self.adjust.trim[1]);
+        (b - a >= 1.0).then_some((a + self.adjust.shift, b + self.adjust.shift))
+    }
+
+    /// The recorded speed at a timeline position.
+    pub fn rate_at(&self, f: f32) -> f32 {
+        let s = &self.samples;
+        let f = f - self.adjust.shift;
+        let i = s.partition_point(|x| x.f <= f).clamp(1, s.len().max(2) - 1);
+        s.get(i - 1).map_or(1.0, |a| a.rate)
+    }
+
+    /// The move as it plays, with all changes.
+    pub fn path(&self) -> Vec<Sample> {
+        let Some((a, b)) = self.span() else { return vec![] };
+        let j = &self.adjust;
+        let n = self.samples.len().max(1) as f32;
+        let (my, mp) = (self.samples.iter().map(|s| s.yaw).sum::<f32>() / n, self.samples.iter().map(|s| s.pitch).sum::<f32>() / n);
+        self.samples
+            .iter()
+            .map(|s| Sample { f: s.f + j.shift, ..*s })
+            .filter(|s| s.f >= a - 1e-3 && s.f <= b + 1e-3)
+            .map(|s| Sample {
+                yaw: my + (s.yaw - my) * j.amount + j.yaw,
+                pitch: (mp + (s.pitch - mp) * j.amount + j.pitch).clamp(-90.0, 90.0),
+                roll: s.roll * j.amount,
+                fov: (s.fov * (-j.zoom).exp2()).clamp(10.0, 150.0),
+                ..s
+            })
+            .collect()
+    }
 }
 
 /// A correction on top of the takes, or the framing itself when there is no take.
@@ -186,14 +247,79 @@ pub struct Effects {
     pub remove_passing: bool,
     /// Degrees from straight down that are covered. 0 is off.
     pub patch_below: f32,
+    /// What is hidden: a tripod is round, a car is long.
+    pub mount: Mount,
+    /// Length of a car compared to its width.
+    pub mount_length: f32,
+    /// Direction the car points, in degrees.
+    pub mount_turn: f32,
+    pub mount_fill: Fill,
     pub clock: bool,
     pub place: String,
     pub moon: bool,
+    pub clock_at: Corner,
+    /// 1 is the normal size.
+    pub clock_size: f32,
+    pub clock_date: bool,
+    pub clock_12h: bool,
+    /// Minutes added, for a camera clock in the wrong time zone.
+    pub clock_shift: i32,
+    pub moon_at: Corner,
+    pub moon_size: f32,
 }
 impl Default for Effects {
     fn default() -> Self {
-        Effects { star_trails: 0, denoise: 0, remove_passing: false, patch_below: 0.0, clock: false, place: String::new(), moon: false }
+        Effects {
+            star_trails: 0,
+            denoise: 0,
+            remove_passing: false,
+            patch_below: 0.0,
+            mount: Mount::Tripod,
+            mount_length: 2.2,
+            mount_turn: 0.0,
+            mount_fill: Fill::Ground,
+            clock: false,
+            place: String::new(),
+            moon: false,
+            clock_at: Corner::BottomLeft,
+            clock_size: 1.0,
+            clock_date: true,
+            clock_12h: false,
+            clock_shift: 0,
+            moon_at: Corner::BottomLeft,
+            moon_size: 1.0,
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mount {
+    Tripod,
+    Car,
+}
+
+/// What goes where the mount was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fill {
+    /// The ground around it, mirrored in.
+    Ground,
+    /// A soft blur of the colours around it.
+    Blur,
+    /// A dark disc.
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopMiddle,
+    TopRight,
+    BottomLeft,
+    BottomMiddle,
+    BottomRight,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -203,6 +329,8 @@ pub struct Music {
     /// Seconds into the song where the video starts.
     pub offset: f32,
     pub beats: Vec<f32>,
+    /// How loud the song is, 10 times a second, from 0 for its quiet parts to 1.
+    pub loud: Vec<f32>,
     pub mute: bool,
 }
 
@@ -305,6 +433,20 @@ impl Project {
         [&mut l.contrast, &mut l.saturation, &mut l.warmth, &mut l.tint, &mut l.shadows].into_iter().for_each(|v| soft(v, -1.0, 1.0));
         soft(&mut l.lut_amount, 0.0, 1.0);
         soft(&mut self.fx.patch_below, 0.0, 80.0);
+        self.fx.mount_length = fix(self.fx.mount_length, 1.0, 5.0, 2.2);
+        soft(&mut self.fx.mount_turn, -180.0, 180.0);
+        self.fx.clock_size = fix(self.fx.clock_size, 0.4, 3.0, 1.0);
+        self.fx.moon_size = fix(self.fx.moon_size, 0.4, 3.0, 1.0);
+        self.fx.clock_shift = self.fx.clock_shift.clamp(-24 * 60, 24 * 60);
+        for t in &mut self.takes {
+            let j = &mut t.adjust;
+            j.trim.iter_mut().for_each(|v| soft(v, 0.0, 1e6));
+            soft(&mut j.shift, -1e6, 1e6);
+            soft(&mut j.yaw, -360.0, 360.0);
+            soft(&mut j.pitch, -90.0, 90.0);
+            soft(&mut j.zoom, -3.0, 3.0);
+            j.amount = fix(j.amount, 0.0, 2.0, 1.0);
+        }
         self.fx.star_trails = self.fx.star_trails.min(512);
         self.fx.denoise = self.fx.denoise.min(6);
         soft(&mut self.view.level_pitch, -45.0, 45.0);

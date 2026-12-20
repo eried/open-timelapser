@@ -133,7 +133,8 @@ impl Remote {
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).ok().context("no random numbers")?;
         let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let l = TcpListener::bind(("0.0.0.0", 0)).context("The connection for the phone could not be opened.")?;
+        // Tests stay on this computer, so no firewall asks about them.
+        let l = TcpListener::bind((if cfg!(test) { "127.0.0.1" } else { "0.0.0.0" }, 0)).context("The connection for the phone could not be opened.")?;
         l.set_nonblocking(true)?;
         let url = format!("http://{}:{}/{key}", address(), l.local_addr()?.port());
         let quit = Arc::new(AtomicBool::new(false));

@@ -147,6 +147,7 @@ struct Params {
     look1: [f32; 4],
     fx0: [f32; 4],
     fx1: [f32; 4],
+    fx2: [f32; 4],
 }
 
 #[repr(C)]
@@ -496,7 +497,8 @@ impl Renderer {
             look0: [s.look.exposure, s.look.contrast, s.look.saturation, s.look.shadows],
             look1: [s.look.warmth, s.look.tint, if self.lut.0.is_some() { s.look.lut_amount } else { 0.0 }, lut_size],
             fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing as u32 as f32],
-            fx1: s.compare.values(),
+            fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
+            fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], 0.0, 0.0],
         };
         let b = self.bind(&p, &l, &self.photos, &self.trail);
         let v = to.create_view(&Default::default());

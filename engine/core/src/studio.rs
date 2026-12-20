@@ -237,6 +237,7 @@ impl Inner {
                 })?;
             }
             "key_here" => self.key_here()?,
+            "take_to_keys" => self.take_to_keys(arg(v, "id")?)?,
             "key_delete" => {
                 let f: f32 = arg(v, "f")?;
                 self.edit("", |p| {
@@ -529,7 +530,7 @@ impl Inner {
     fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
         let id: u32 = arg(v, "id")?;
         // Dragging the smoothing slider is one step for undo.
-        let label = if v.get("smoothing").is_some() { format!("take {id}") } else { String::new() };
+        let label = if v.get("smoothing").is_some() || v.get("adjust").is_some() { format!("take {id}") } else { String::new() };
         self.edit(&label, |p| {
             let t = p.takes.iter_mut().find(|t| t.id == id).context("no such take")?;
             if v.get("name").is_some() {
@@ -544,6 +545,16 @@ impl Inner {
             if v.get("smoothing").is_some() {
                 t.smoothing = arg::<f32>(v, "smoothing")?.clamp(0.0, 240.0);
             }
+            if let Some(a) = v.get("adjust") {
+                let mut now = serde_json::to_value(&t.adjust)?;
+                patch(&mut now, a.clone());
+                t.adjust = serde_json::from_value(now).context("bad adjust")?;
+                let len = t.samples.last().map_or(0.0, |l| l.f) - t.samples.first().map_or(0.0, |f| f.f);
+                // At least two photos stay.
+                let room = (len - 2.0).max(0.0);
+                t.adjust.trim[0] = t.adjust.trim[0].clamp(0.0, room);
+                t.adjust.trim[1] = t.adjust.trim[1].clamp(0.0, room - t.adjust.trim[0]);
+            }
             Ok(())
         })
     }
@@ -557,13 +568,35 @@ impl Inner {
         let r = self.edit("", |p| {
             let id = p.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
             let name = name.unwrap_or_else(|| format!("Take {id}"));
-            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples) });
+            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default() });
             Ok(())
         });
         match r {
             Ok(()) => self.emit(json!({"event": "take"})),
             Err(e) => self.emit(json!({"event": "take", "message": format!("{e:#}")})),
         }
+    }
+
+    /// Makes keyframes that follow a take closely, and switches the take off. Keyframes can
+    /// then be changed one by one.
+    fn take_to_keys(self: &Arc<Self>, id: u32) -> Result<()> {
+        let take = self.with(|o| o.history.now.takes.iter().find(|t| t.id == id).cloned().context("no such take"))?;
+        let path = crate::timeline::smoothed(&take.path(), take.smoothing);
+        let (a, b) = take.span().context("Nothing is left of this move.")?;
+        let marks = crate::timeline::simplify(&path, 1.5);
+        let a_ = self.with(|o| Ok(o.analysis.clone()))?;
+        self.edit("", |p| {
+            p.takes.iter_mut().filter(|t| t.id == id).for_each(|t| t.enabled = false);
+            p.keys.retain(|k| k.f < a - 0.5 || k.f > b + 0.5);
+            let tl = Timeline::build(p, &a_)?;
+            for s in &marks {
+                let base = tl.without_keys(s.f);
+                let yaw = (s.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                p.keys.push(Key { f: s.f, yaw, pitch: s.pitch - base.pitch, roll: s.roll - base.roll, zoom: (base.fov / s.fov).log2(), warmth: 0.0 });
+            }
+            p.keys.sort_by(|a, b| a.f.total_cmp(&b.f));
+            Ok(())
+        })
     }
 
     /// Keeps the current look as a correction at this moment.
@@ -588,10 +621,11 @@ impl Inner {
             let m = e.as_object_mut().unwrap();
             m.remove("set");
             let takes = p.takes.iter().map(|t| {
+                let (from, to) = t.span().unwrap_or_default();
                 let at = |s: Option<&Sample>| s.map_or(0.0, |s| s.f);
                 json!({
                     "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed,
-                    "from": at(t.samples.first()), "to": at(t.samples.last()),
+                    "from": from, "to": to, "adjust": t.adjust, "length": at(t.samples.last()) - at(t.samples.first()),
                     "speed": t.samples.iter().map(|s| s.rate).sum::<f32>() / t.samples.len().max(1) as f32,
                 })
             });
@@ -734,17 +768,19 @@ impl Inner {
                     }
                     "song" => {
                         let f: String = arg(&v, "path")?;
-                        let beats = crate::audio::beats(&crate::audio::load(Path::new(&f))?);
+                        let sound = crate::audio::load(Path::new(&f))?;
+                        let (beats, loud) = (crate::audio::beats(&sound), crate::audio::loudness(&sound));
                         me.edit("", |p| {
-                            (p.music.path, p.music.beats) = (Some(f), beats);
+                            (p.music.path, p.music.beats, p.music.loud) = (Some(f), beats, loud);
                             Ok(())
                         })
                     }
                     "beats" => {
-                        let points = tools::speed_to_beats(&p, &tl, arg(&v, "every")?, arg(&v, "depth")?)?;
+                        let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("rush");
+                        let (points, steps) = tools::speed_to_music(&p, &tl, mode, arg(&v, "every")?, arg(&v, "depth")?)?;
                         me.edit("", |p| {
                             p.pace = Pace::Rate(tl.rate);
-                            p.speed = SpeedTrack { enabled: true, steps: false, points };
+                            p.speed = SpeedTrack { enabled: true, steps, points };
                             Ok(())
                         })
                     }

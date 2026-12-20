@@ -8,7 +8,8 @@ struct Params {
   look0: vec4f,            // exposure, contrast, saturation, shadows
   look1: vec4f,            // warmth, tint, LUT amount, LUT size
   fx0: vec4f,              // covered angle below, trail on, cleanup width, remove passing
-  fx1: vec4f,              // split position, difference boost, unused, unused
+  fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
+  fx2: vec4f,              // cover direction, cover fill: ground, blur, dark
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -64,14 +65,31 @@ fn ray(px: vec2f) -> vec3f {
 }
 
 // Covers the tripod by folding the surrounding ground inwards.
-fn cover(d: vec3f) -> vec3f {
+// How far the covered area reaches from straight down, in the direction of `d`.
+// Round for a tripod, an ellipse along the car for a car.
+fn cover_reach(d: vec3f) -> f32 {
   let a = P.fx0.x;
-  if (a <= 0.0) { return d; }
+  let h = d.xz / max(length(d.xz), 1e-5);
+  let along = h.x * sin(P.fx2.x) + h.y * cos(P.fx2.x);
+  let across = h.x * cos(P.fx2.x) - h.y * sin(P.fx2.x);
+  let k = max(P.fx1.w, 1.0);
+  return min(1.0 / sqrt(pow(along / (a * k), 2.0) + pow(across / a, 2.0)), PI * 0.6);
+}
+
+fn cover(d: vec3f) -> vec3f {
+  if (P.fx0.x <= 0.0) { return d; }
+  let r = cover_reach(d);
   let t = acos(clamp(-d.y, -1.0, 1.0));
-  if (t >= a) { return d; }
-  let s = 2.0 * a - t;
+  if (t >= r) { return d; }
+  let s = min(2.0 * r - t, PI);
   let h = d.xz / max(length(d.xz), 1e-5);
   return vec3f(h.x * sin(s), -cos(s), h.y * sin(s));
+}
+
+// 0 at straight down, 1 at the edge of the covered area.
+fn covered(d: vec3f) -> f32 {
+  if (P.fx0.x <= 0.0) { return 2.0; }
+  return acos(clamp(-d.y, -1.0, 1.0)) / cover_reach(d);
 }
 
 struct Spot { d: vec3f, dx: vec3f, dy: vec3f, bias: f32 }
@@ -184,8 +202,9 @@ fn look(linear: vec3f) -> vec3f {
   let c0 = ray(px);
   let d = cover(c0);
   var s = Spot(turn(l, d), turn(l, cover(ray(px + vec2f(1.0, 0.0)))), turn(l, cover(ray(px + vec2f(0.0, down)))), 0.0);
-  if (P.fx0.x > 0.0) {
-    s.bias = 5.0 * (1.0 - smoothstep(0.0, 1.0, acos(clamp(-c0.y, -1.0, 1.0)) / P.fx0.x));
+  let q = covered(c0);
+  if (q < 1.0) {
+    s.bias = select(5.0 * (1.0 - smoothstep(0.0, 1.0, q)), 9.0 * (1.0 - smoothstep(0.75, 1.0, q)), P.fx2.y == 1.0);
   }
   var c = without_passing(s, mixed(s, 0u));
   c = cleaned(s, c);
@@ -194,10 +213,13 @@ fn look(linear: vec3f) -> vec3f {
     c = mix(c, max(c, t), smoothstep(0.0, 0.05, s.d.y));
   }
   var o = look(c);
+  if (P.fx2.y == 2.0 && q < 1.0) {
+    o = mix(vec3f(0.012), o, smoothstep(0.93, 1.0, q));
+  }
   if (P.mode.z == 1u) {
-    let x = px.x - P.fx1.x * P.size.x;
+    let x = select(px.x - P.fx1.x * P.size.x, px.y - P.fx1.x * P.size.y, P.fx1.z > 0.5);
     if (x > 0.0) { o = look(mixed(s, 3u)); }
-    if (abs(x) < max(1.0, P.size.x / 900.0)) { o = vec3f(1.0); }
+    if (abs(x) < max(1.0, max(P.size.x, P.size.y) / 900.0)) { o = vec3f(1.0); }
   } else if (P.mode.z == 2u) {
     o = clamp(abs(o - look(mixed(s, 3u))) * P.fx1.y, vec3f(0.0), vec3f(1.0));
   }
