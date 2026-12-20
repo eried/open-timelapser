@@ -4,7 +4,8 @@
 use crate::align::WEAK;
 use crate::analyze::{gains, judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
-use crate::project::{AlignMode, Blend, Pace, Project, Sample};
+use crate::project::{AlignMode, Blend, GapChoice, Pace, Project, Sample};
+use std::collections::BTreeMap;
 use crate::rot::Pose;
 use anyhow::{bail, Result};
 
@@ -65,7 +66,10 @@ pub struct Timeline {
     /// For the light lane, as shown. The renderer wants them linear.
     pub gains: Vec<[f32; 3]>,
     pub closed_gaps: usize,
+    /// Every gap in the section: first missing photo, how many, and whether it is filled.
+    pub gaps: Vec<(usize, usize, bool)>,
     gap: GapMethod,
+    gap_each: BTreeMap<u32, GapChoice>,
     blend: Blend,
     segments: Vec<Segment>,
     ease: f32,
@@ -92,7 +96,8 @@ impl Timeline {
             .collect();
         let calm: Vec<bool> = verdicts.iter().zip(&used).map(|(v, u)| *u && *v == Verdict::Good).collect();
         let (from, to) = (p.section[0] as usize, (p.section[1] as usize).min(n));
-        let (slots, closed_gaps) = slots(&used, from, to);
+        let (slots, gaps) = slots(&used, from, to, &p.gaps);
+        let closed_gaps = gaps.iter().filter(|g| !g.2).count();
         if slots.is_empty() {
             bail!("No photos left in this section. Bring some back or pick a longer section.");
         }
@@ -117,7 +122,9 @@ impl Timeline {
             starts,
             rate,
             closed_gaps,
+            gaps,
             gap: p.gap.or(a.gap).unwrap_or(GapMethod::Blend),
+            gap_each: p.gaps.clone(),
             blend: p.blend,
             ease: p.ease.max(0.0),
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
@@ -166,7 +173,11 @@ impl Timeline {
         match self.slots[i] {
             Slot::Real(f) => out.push(Layer { frame: f, weight: w, warp: None }),
             Slot::Fill { a, b, t } => {
-                let warp = |k| (self.gap == GapMethod::Motion).then_some(Warp { a, b, k });
+                let motion = match self.gap_each.get(&(a as u32 + 1)) {
+                    Some(c) => *c == GapChoice::Motion,
+                    None => self.gap == GapMethod::Motion,
+                };
+                let warp = |k| motion.then_some(Warp { a, b, k });
                 out.push(Layer { frame: a, weight: w * (1.0 - t), warp: warp(-t) });
                 out.push(Layer { frame: b, weight: w * t, warp: warp(1.0 - t) });
             }
@@ -281,22 +292,29 @@ fn merge(v: Vec<Layer>) -> Vec<Layer> {
     out
 }
 
-fn slots(used: &[bool], from: usize, to: usize) -> (Vec<Slot>, usize) {
-    let (mut out, mut closed) = (Vec::new(), 0);
+/// Short gaps are filled, long ones closed, unless a gap was given its own choice.
+fn slots(used: &[bool], from: usize, to: usize, each: &BTreeMap<u32, GapChoice>) -> (Vec<Slot>, Vec<(usize, usize, bool)>) {
+    let (mut out, mut gaps) = (Vec::new(), Vec::new());
     let mut prev: Option<usize> = None;
     for i in (from..to).filter(|&i| used[i]) {
-        if let Some(a) = prev {
+        if let Some(a) = prev.filter(|a| i - a > 1) {
             let missing = i - a - 1;
-            if missing > MAX_FILL {
-                closed += 1;
-            } else {
-                out.extend((1..=missing).map(|k| Slot::Fill { a, b: i, t: k as f32 / (missing + 1) as f32 }));
+            let choice = each.get(&(a as u32 + 1)).copied();
+            let filled = match choice {
+                Some(GapChoice::Close) => false,
+                Some(_) => true,
+                None => missing <= MAX_FILL,
+            };
+            if filled {
+                let hold = choice == Some(GapChoice::Hold);
+                out.extend((1..=missing).map(|k| Slot::Fill { a, b: i, t: if hold { 0.0 } else { k as f32 / (missing + 1) as f32 } }));
             }
+            gaps.push((a + 1, missing, filled));
         }
         out.push(Slot::Real(i));
         prev = Some(i);
     }
-    (out, closed)
+    (out, gaps)
 }
 
 /// Speed at a photo position: the drawn curve, and the recorded speed of takes that use it.
@@ -529,7 +547,7 @@ fn corrections(p: &Project, a: &Analysis, n: usize) -> Vec<Pose> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::align::Match;
     use crate::analyze::FrameStats;
@@ -537,7 +555,7 @@ mod tests {
     use crate::project::*;
     use std::sync::Arc;
 
-    fn project(n: usize) -> (Project, Analysis) {
+    pub(crate) fn project(n: usize) -> (Project, Analysis) {
         let files = (0..n).map(|i| FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i as i64 * 10_000, width: 5888, height: 2944 }).collect();
         let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true };
         let s = FrameStats { ok: true, luma: 50.0, sky: 50.0, ground: 50.0, cells: vec![[50.0; 3]; 512], ..Default::default() };
@@ -567,6 +585,15 @@ mod tests {
         assert_eq!(t.slots.len(), 26);
         assert_eq!(t.closed_gaps, 1);
         assert_eq!(t.slots[11], Slot::Fill { a: 9, b: 13, t: 0.5 });
+        // Each gap can be handled its own way.
+        let mut p2 = p.clone();
+        p2.gaps.insert(10, GapChoice::Close);
+        p2.gaps.insert(20, GapChoice::Hold);
+        let t2 = Timeline::build(&p2, &a).unwrap();
+        assert_eq!(t2.closed_gaps, 1);
+        assert!(t2.slots.iter().all(|s| !matches!(s, Slot::Fill { a: 9, .. })));
+        assert!(t2.slots.iter().any(|s| matches!(s, Slot::Fill { a: 19, t, .. } if *t == 0.0)));
+        assert_eq!(t2.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), t.gaps.iter().map(|g| g.0).collect::<Vec<_>>());
         assert!(t.layers(11.0 / 30.0).iter().all(|l| l.frame == 9 || l.frame == 13));
     }
 

@@ -266,6 +266,18 @@ pub struct Effects {
     pub clock_shift: i32,
     pub moon_at: Corner,
     pub moon_size: f32,
+    /// Written format, lines split by a line break. Empty builds one from the choices above.
+    pub clock_format: String,
+    pub clock_detail: Detail,
+    /// Runs the clock on between photos instead of jumping.
+    pub clock_smooth: bool,
+    /// Where it was dragged, as fractions of the picture. None sits at `clock_at`.
+    pub clock_xy: Option<[f32; 2]>,
+    pub moon_xy: Option<[f32; 2]>,
+    /// A font file. Empty is the one built in.
+    pub clock_font: String,
+    /// Size of the lines below the time, compared with the time.
+    pub date_size: f32,
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -288,6 +300,13 @@ impl Default for Effects {
             clock_shift: 0,
             moon_at: Corner::BottomLeft,
             moon_size: 1.0,
+            clock_format: String::new(),
+            clock_detail: Detail::Minutes,
+            clock_smooth: true,
+            clock_xy: None,
+            moon_xy: None,
+            clock_font: String::new(),
+            date_size: 0.38,
         }
     }
 }
@@ -309,6 +328,33 @@ pub enum Fill {
     Blur,
     /// A dark disc.
     Dark,
+    /// Blurred, then darkened towards the middle.
+    BlurDark,
+    /// Patches of the ground around it, scattered over the hole so no mirror shows.
+    Smart,
+}
+
+/// What happens in one gap left by photos left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapChoice {
+    /// Fade from the photo before to the one after.
+    Blend,
+    /// Follow how things moved.
+    Motion,
+    /// Keep showing the photo before.
+    Hold,
+    /// Skip it, so time jumps.
+    Close,
+}
+
+/// How exact the clock is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detail {
+    Minutes,
+    Seconds,
+    Millis,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -351,6 +397,9 @@ pub struct Project {
     /// None lets the app choose per set.
     #[serde(default)]
     pub gap: Option<GapMethod>,
+    /// Gaps handled their own way, by their first missing photo.
+    #[serde(default)]
+    pub gaps: BTreeMap<u32, GapChoice>,
     #[serde(default)]
     pub blend: Blend,
     /// First photo and one past the last.
@@ -387,6 +436,7 @@ impl Project {
             align: Default::default(),
             light: Default::default(),
             gap: None,
+            gaps: BTreeMap::new(),
             blend: Default::default(),
             section: [0, n],
             pace: Pace::Rate(30.0),
@@ -437,6 +487,10 @@ impl Project {
         soft(&mut self.fx.mount_turn, -180.0, 180.0);
         self.fx.clock_size = fix(self.fx.clock_size, 0.4, 3.0, 1.0);
         self.fx.moon_size = fix(self.fx.moon_size, 0.4, 3.0, 1.0);
+        self.fx.date_size = fix(self.fx.date_size, 0.15, 1.0, 0.38);
+        for xy in [&mut self.fx.clock_xy, &mut self.fx.moon_xy].into_iter().flatten() {
+            *xy = [fix(xy[0], 0.0, 1.0, 0.5), fix(xy[1], 0.0, 1.0, 0.5)];
+        }
         self.fx.clock_shift = self.fx.clock_shift.clamp(-24 * 60, 24 * 60);
         for t in &mut self.takes {
             let j = &mut t.adjust;

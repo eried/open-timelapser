@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'manager.dart';
 import 'export_sheet.dart';
 import 'panels.dart';
 import 'phone_sheet.dart';
@@ -33,7 +34,12 @@ class _EditorState extends State<Editor> {
     void jump(int by) => s.seekPhoto((s.status.value.photo.round() + by).clamp(0, (s.model?.count ?? 1) - 1).toDouble());
     return {
       const SingleActivator(LogicalKeyboardKey.space): s.togglePlay,
-      const SingleActivator(LogicalKeyboardKey.keyR): s.toggleRecord,
+      const SingleActivator(LogicalKeyboardKey.keyM): () => s.showManager(!s.managerOpen),
+      const SingleActivator(LogicalKeyboardKey.keyR): () {
+        // Recording belongs to camera moves, so their panel opens.
+        if (_panel != PanelKind.move) setState(() => _panel = PanelKind.move);
+        s.toggleRecord();
+      },
       const SingleActivator(LogicalKeyboardKey.keyK): () => s.run('key_here'),
       const SingleActivator(LogicalKeyboardKey.keyX): _toggleHere,
       const SingleActivator(LogicalKeyboardKey.escape): s.stopLooking,
@@ -108,7 +114,9 @@ class _EditorState extends State<Editor> {
                             children: [
                               Expanded(flex: 3, child: picture),
                               _rail(Axis.horizontal),
-                              if (panel != null)
+                              if (s.managerOpen)
+                                Expanded(flex: 3, child: PhotoManager(s))
+                              else if (panel != null)
                                 Expanded(
                                   flex: 2,
                                   child: ColoredBox(color: Tone.slate, child: panel),
@@ -119,6 +127,7 @@ class _EditorState extends State<Editor> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(child: picture),
+                              if (s.managerOpen) SizedBox(width: (c.maxWidth * 0.34).clamp(360.0, 640.0), child: PhotoManager(s)),
                               if (panel != null)
                                 SizedBox(
                                   width: 312,
@@ -140,6 +149,7 @@ class _EditorState extends State<Editor> {
   }
 
   Widget _rail(Axis axis) {
+    final comparing = s.compare['mode'] != 'off';
     final items = [
       for (final k in PanelKind.values)
         Semantics(
@@ -157,11 +167,17 @@ class _EditorState extends State<Editor> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Badge(
-                    isLabelVisible: k == PanelKind.photos && s.model!.review.isNotEmpty,
+                    isLabelVisible: (k == PanelKind.photos && s.model!.review.isNotEmpty) || (k == PanelKind.compare && comparing),
+                    smallSize: 7,
                     backgroundColor: Tone.lamp,
                     textColor: const Color(0xFF2A1C05),
-                    label: Text('${s.model!.review.length}'),
-                    child: Icon(k.icon, size: 19, color: k == _panel ? Tone.lamp : Tone.fog),
+                    label: k == PanelKind.photos ? Text('${s.model!.review.length}') : null,
+                    child: Container(
+                      width: 40,
+                      height: 24,
+                      decoration: BoxDecoration(color: k == _panel ? Tone.lamp.withValues(alpha: 0.18) : null, borderRadius: BorderRadius.circular(12)),
+                      child: Icon(k == _panel ? k.open : k.icon, size: 19, color: k == _panel || (k == PanelKind.compare && comparing) ? Tone.lamp : Tone.fog),
+                    ),
                   ),
                   const SizedBox(height: 3),
                   Text(k.label, style: TextStyle(fontSize: 11, color: k == _panel ? Tone.snow : Tone.fog)),
@@ -348,16 +364,16 @@ class Transport extends StatelessWidget {
               if (!narrow) const Text('Speed', style: quiet),
               if (narrow) Expanded(child: RateSlider(st.rate, s.setRate)) else SizedBox(width: 190, child: RateSlider(st.rate, s.setRate)),
               SizedBox(width: 44, child: Text(times(st.rate), style: digits.copyWith(fontSize: 13))),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 116,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
+              // While recording, stopping is always at hand.
+              if (st.recording) ...[
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: Tone.snow, foregroundColor: Tone.dusk),
                   onPressed: s.toggleRecord,
-                  icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
-                  label: Text(st.recording ? 'Stop' : 'Record'),
+                  icon: const Icon(Icons.stop, size: 18),
+                  label: const Text('Stop'),
                 ),
-              ),
+              ],
             ],
           ),
         );

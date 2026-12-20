@@ -24,7 +24,7 @@ const timelineHeight = _ruler + _photos + _camera + _speed + _light + 4;
 /// Speeds shown in the lane, as powers of two.
 const _low = -3.0, _high = 3.0;
 
-enum _Grab { none, seek, from, to, point, pan }
+enum _Grab { none, seek, from, to, point, pan, compare, trimFrom, trimTo, slide }
 
 class TimelineView extends StatefulWidget {
   const TimelineView(this.session, {super.key});
@@ -41,6 +41,13 @@ class TimelineViewState extends State<TimelineView> {
   _Grab _grab = _Grab.none;
   int _point = -1;
 
+  /// While changing a take: the take, and the photo the pointer went down on.
+  Take? _take;
+  double _grabbedAt = 0;
+
+  /// The fewest photos across when zoomed in all the way.
+  static const closest = 2.0;
+
   Session get s => widget.session;
 
   double get _span => range.value.$2 - range.value.$1;
@@ -52,7 +59,7 @@ class TimelineViewState extends State<TimelineView> {
   void zoom(double factor, [double? x]) {
     final at = x ?? xOf(s.status.value.photo).clamp(0, _width);
     final f = photoAt(at);
-    final span = (_span * factor).clamp(math.min(8.0, _count + 0.0), _count + 0.0);
+    final span = (_span * factor).clamp(math.min(closest, _count + 0.0), _count + 0.0);
     var a = f - at / _width * span;
     a = a.clamp(-0.5, _count - 0.5 - span);
     range.value = (a, a + span);
@@ -62,6 +69,12 @@ class TimelineViewState extends State<TimelineView> {
     final a = (range.value.$1 + photos).clamp(-0.5, _count - 0.5 - _span);
     range.value = (a, a + _span);
   }
+
+  /// The photo compared with, when comparing with another photo.
+  int? get compareWith => switch (s.compare['mode']) {
+    'split' || 'difference' => s.compare['with'] as int?,
+    _ => null,
+  };
 
   List<Json> get _points => List<Json>.from(s.model!.speed['points'] as List);
 
@@ -103,6 +116,30 @@ class TimelineViewState extends State<TimelineView> {
       _point = i;
       return;
     }
+    if (compareWith case final w? when p.dy < _ruler && (p.dx - xOf(w.toDouble())).abs() < 10) {
+      _grab = _Grab.compare;
+      return;
+    }
+    if (p.dy > _ruler + _photos && p.dy < _speedY && !s.status.value.recording) {
+      final t = m.takes.where((t) => t.id == s.selectedTake).firstOrNull;
+      if (t != null) {
+        final (a, b) = (xOf(t.from), xOf(t.to));
+        final y = p.dy - _ruler - _photos;
+        final grab = (p.dx - a).abs() < 7
+            ? _Grab.trimFrom
+            : (p.dx - b).abs() < 7
+            ? _Grab.trimTo
+            : p.dx > a && p.dx < b && y < 20
+            ? _Grab.slide
+            : null;
+        if (grab != null) {
+          _grab = grab;
+          _take = t;
+          _grabbedAt = photoAt(p.dx);
+          return;
+        }
+      }
+    }
     if (p.dy < _ruler + _photos) {
       final (a, b) = (xOf(m.from - 0.5), xOf(m.to - 0.5));
       if ((p.dx - a).abs() < 8 || (p.dx - b).abs() < 8) {
@@ -134,6 +171,10 @@ class TimelineViewState extends State<TimelineView> {
         s.seekPhoto(f.clamp(0, _count - 1));
       case _Grab.pan:
         pan(-e.delta.dx / _width * _span);
+      case _Grab.compare:
+        s.setCompare({...s.compare, 'with': f.round().clamp(0, _count - 1)});
+      case _Grab.trimFrom || _Grab.trimTo || _Grab.slide:
+        _changeTake(f);
       case _Grab.from:
         final v = (f + 0.5).round().clamp(0, m.to - 1);
         if (v != m.from) _section(v, m.to);
@@ -154,12 +195,37 @@ class TimelineViewState extends State<TimelineView> {
     }
   }
 
+  /// Trims or slides the grabbed take. The recording itself never changes.
+  void _changeTake(double f) {
+    final t = _take!;
+    final (trim, shift) = (t.trim, t.shift);
+    final (rawFrom, rawTo) = (t.from - trim[0] - shift, t.to + trim[1] - shift);
+    Json adjust;
+    switch (_grab) {
+      case _Grab.trimFrom:
+        adjust = {
+          'trim': [(f - shift - rawFrom).clamp(0.0, rawTo - rawFrom - trim[1] - 2), trim[1]],
+        };
+      case _Grab.trimTo:
+        adjust = {
+          'trim': [trim[0], (rawTo + shift - f).clamp(0.0, rawTo - rawFrom - trim[0] - 2)],
+        };
+      default:
+        final by = f - _grabbedAt;
+        adjust = {'shift': (shift + by).clamp(-rawFrom - trim[0], _count - 1 - rawTo + trim[1])};
+    }
+    s.run('take', {'id': t.id, 'adjust': adjust});
+    _take = s.model?.takes.where((x) => x.id == t.id).firstOrNull ?? t;
+    _grabbedAt = f;
+  }
+
   void _section(int a, int b) => s.edit({
     'section': [a, b],
   }, label: 'section');
 
   void _up(PointerEvent e) {
-    if (_grab case _Grab.point || _Grab.from || _Grab.to) s.settle();
+    if (_grab case _Grab.point || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
+    _take = null;
     _grab = _Grab.none;
   }
 
@@ -224,7 +290,7 @@ class TimelineViewState extends State<TimelineView> {
                             fit: StackFit.expand,
                             children: [
                               RepaintBoundary(child: CustomPaint(painter: _Lanes(this, Listenable.merge([s, range])))),
-                              CustomPaint(painter: _Head(this, Listenable.merge([s.status, range]))),
+                              CustomPaint(painter: _Head(this, Listenable.merge([s, s.status, range]))),
                             ],
                           ),
                         ),
@@ -258,26 +324,41 @@ class TimelineViewState extends State<TimelineView> {
       children: [
         SizedBox(
           height: _ruler,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [_mini(Icons.remove, 'Zoom out', () => zoom(1.6)), _mini(Icons.fit_screen_outlined, 'Show all', _fit), _mini(Icons.add, 'Zoom in', () => zoom(0.6))],
+          child: ValueListenableBuilder(
+            valueListenable: range,
+            builder: (context, r, _) {
+              final span = r.$2 - r.$1;
+              final all = span >= _count - 0.01;
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _mini(Icons.remove, 'Zoom out', all ? null : () => zoom(1.6)),
+                  _mini(Icons.fit_screen_outlined, 'Show all', all ? null : _fit),
+                  _mini(Icons.add, 'Zoom in', span <= math.min(closest, _count.toDouble()) + 0.01 ? null : () => zoom(0.6)),
+                ],
+              );
+            },
           ),
         ),
         name('Photos', _photos, Tone.fog),
         name('Camera', _camera, Tone.twilight),
-        name('Speed', _speed, Tone.lamp),
+        name('Timing', _speed, Tone.lamp),
         name('Light', _light, Tone.aurora),
       ],
     );
   }
 
-  Widget _mini(IconData i, String tip, VoidCallback f) => Tooltip(
-    message: tip,
+  /// A small button that greys out when it can do nothing.
+  Widget _mini(IconData i, String tip, VoidCallback? f) => Semantics(
+    button: true,
+    enabled: f != null,
+    label: tip,
+    excludeSemantics: true,
     child: InkWell(
       onTap: f,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Icon(i, size: 14, color: Tone.fog),
+        child: Icon(i, size: 14, color: f == null ? Tone.ridge : Tone.fog),
       ),
     ),
   );
@@ -293,6 +374,40 @@ class _Head extends CustomPainter {
     final st = v.s.status.value;
     final x = v.xOf(st.photo);
     final c = st.recording ? Tone.brake : Tone.lamp;
+    // The move being recorded grows in the Camera lane, with where it points.
+    if (v.s.recFrom case final from? when st.recording) {
+      const top = _ruler + _photos + 4, h = _camera - 8;
+      final r = Rect.fromLTRB(v.xOf(from), top, math.max(x, v.xOf(from) + 2), top + h);
+      canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(4)), Paint()..color = Tone.brake.withValues(alpha: 0.22));
+      final path = Path();
+      final pts = v.s.recPath;
+      for (var i = 0; i < pts.length; i++) {
+        final d = (pts[i].$2 - pts.first.$2 + 180) % 360 - 180;
+        final y = top + h / 2 - (d / 90).clamp(-1.0, 1.0) * (h / 2 - 3);
+        i == 0 ? path.moveTo(v.xOf(pts[i].$1), y) : path.lineTo(v.xOf(pts[i].$1), y);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = Tone.brake
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8,
+      );
+    }
+    // The photo compared with: a B flag on the ruler, dragged to choose another.
+    if (v.compareWith case final w?) {
+      final bx = v.xOf(w.toDouble());
+      canvas.drawLine(Offset(bx, 14), Offset(bx, size.height), Paint()..color = Tone.snow.withValues(alpha: 0.5));
+      final flag = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(bx, 8), width: 15, height: 14), const Radius.circular(3));
+      canvas.drawRRect(flag, Paint()..color = Tone.snow);
+      (TextPainter(
+        text: const TextSpan(
+          text: 'B',
+          style: TextStyle(color: Tone.dusk, fontSize: 10.5, fontWeight: FontWeight.w700),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout()).paint(canvas, Offset(bx - 3.6, 1.5));
+    }
     final p = Paint()
       ..color = c
       ..strokeWidth = 1.5;
@@ -451,6 +566,13 @@ class _Lanes extends CustomPainter {
       canvas.clipRRect(r);
       _write(canvas, on ? t.name : '${t.name}, off', Offset(math.max(r.left, 0) + 6, 6), color: on ? Tone.snow : Tone.fog);
       canvas.restore();
+      if (chosen) {
+        // Ends trim, the name bar slides.
+        final grip = Paint()..color = Tone.twilight;
+        for (final gx in [r.left, r.right - 4]) {
+          canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(gx, 8, 4, _camera - 16), const Radius.circular(2)), grip);
+        }
+      }
     }
     final c = v.s.curves;
     if (c == null) return;

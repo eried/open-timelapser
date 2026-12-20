@@ -1,17 +1,116 @@
 //! The clock, place name and moon drawn over the video.
+//!
+//! The clock reads the time each photo was taken, as the camera wrote it (its own local time),
+//! moved by `clock_shift` minutes. Between photos it can run smoothly.
 
-use crate::project::Effects;
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use crate::project::{Corner, Detail, Effects, Project};
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use std::sync::Mutex;
 
 static FONT: &[u8] = include_bytes!("../assets/roboto-medium.ttf");
 
-/// The words to show for a moment, or none. `time_ms` is local time at the camera.
+/// The time shown at a photo position, in milliseconds.
+pub fn time_at(p: &Project, at: f32) -> i64 {
+    let f = &p.set.files;
+    if f.is_empty() {
+        return 0;
+    }
+    let last = f.len() - 1;
+    let at = at.clamp(0.0, last as f32);
+    let t = if p.fx.clock_smooth {
+        let i = at.floor() as usize;
+        let (a, b) = (f[i].time_ms, f[(i + 1).min(last)].time_ms);
+        a + ((b - a) as f64 * (at - i as f32) as f64).round() as i64
+    } else {
+        f[(at.round() as usize).min(last)].time_ms
+    };
+    t + p.fx.clock_shift as i64 * 60_000
+}
+
+/// The format used when none is written: the time, then the date below it.
+pub fn auto_format(fx: &Effects) -> String {
+    let mut t = String::from(if fx.clock_12h { "h:mm" } else { "HH:mm" });
+    match fx.clock_detail {
+        Detail::Minutes => {}
+        Detail::Seconds => t.push_str(":ss"),
+        Detail::Millis => t.push_str(":ss.SSS"),
+    }
+    if fx.clock_12h {
+        t.push_str(" a");
+    }
+    if fx.clock_date {
+        t.push_str("\nd MMMM yyyy");
+    }
+    t
+}
+
+/// Writes a time with a format. Letters stand for parts of the time, anything in '' is
+/// written as it is: HH 24-hour, h 12-hour, mm minutes, ss seconds, SSS milliseconds, a am/pm,
+/// d day, MMMM month name, MMM short name, MM month number, yyyy year, EEEE weekday, EEE short.
+pub fn format(fmt: &str, time_ms: i64) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    let days = time_ms.div_euclid(86_400_000);
+    let in_day = time_ms.rem_euclid(86_400_000);
+    let (y, mo, d) = civil(days);
+    let (h, mi, s, ms) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1000 % 60, in_day % 1000);
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    let wd = (days + 4).rem_euclid(7) as usize;
+    let mut out = String::new();
+    let c: Vec<char> = fmt.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\'' {
+            i += 1;
+            while i < c.len() && c[i] != '\'' {
+                out.push(c[i]);
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while i + n < c.len() && c[i + n] == c[i] {
+            n += 1;
+        }
+        let pad = |v: i64, w: usize| format!("{v:0w$}");
+        let part = match (c[i], n) {
+            ('H', 1) => h.to_string(),
+            ('H', _) => pad(h, 2),
+            ('h', 1) => h12.to_string(),
+            ('h', _) => pad(h12, 2),
+            ('m', 1) => mi.to_string(),
+            ('m', _) => pad(mi, 2),
+            ('s', 1) => s.to_string(),
+            ('s', _) => pad(s, 2),
+            ('S', 1) => (ms / 100).to_string(),
+            ('S', 2) => pad(ms / 10, 2),
+            ('S', _) => pad(ms, 3),
+            ('a', _) => (if h < 12 { "am" } else { "pm" }).into(),
+            ('d', 1) => d.to_string(),
+            ('d', _) => pad(d as i64, 2),
+            ('M', 1) => mo.to_string(),
+            ('M', 2) => pad(mo as i64, 2),
+            ('M', 3) => MONTHS[mo as usize - 1][..3].into(),
+            ('M', _) => MONTHS[mo as usize - 1].into(),
+            ('y', 2) => pad(y.rem_euclid(100), 2),
+            ('y', _) => y.to_string(),
+            ('E', 1..=3) => DAYS[wd][..3].into(),
+            ('E', _) => DAYS[wd].into(),
+            (ch, n) => std::iter::repeat_n(ch, n).collect(),
+        };
+        out.push_str(&part);
+        i += n;
+    }
+    out
+}
+
+/// The words to show for a moment, or none. The first line is the big one when the clock is on.
 pub fn lines(fx: &Effects, time_ms: i64) -> Vec<String> {
     let mut v = vec![];
     if fx.clock {
-        let (h, m) = hour(time_ms);
-        v.push(format!("{h:02}:{m:02}"));
-        v.push(day(time_ms));
+        let f = if fx.clock_format.trim().is_empty() { auto_format(fx) } else { fx.clock_format.clone() };
+        v.extend(f.lines().map(|l| format(l, time_ms)));
     }
     if !fx.place.trim().is_empty() {
         v.push(fx.place.trim().to_string());
@@ -19,21 +118,9 @@ pub fn lines(fx: &Effects, time_ms: i64) -> Vec<String> {
     v
 }
 
-fn hour(time_ms: i64) -> (i64, i64) {
-    let m = time_ms.div_euclid(60_000);
-    (m.div_euclid(60).rem_euclid(24), m.rem_euclid(60))
-}
-
-fn day(time_ms: i64) -> String {
-    const N: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let (y, m, d) = civil(time_ms.div_euclid(86_400_000));
-    format!("{d} {} {y}", N[m as usize - 1])
-}
-
 /// A project name that also works as a file name.
 pub fn title(time_ms: i64) -> String {
-    let (h, m) = hour(time_ms);
-    format!("{}, {h:02}.{m:02}", day(time_ms))
+    format("d MMMM yyyy, HH.mm", time_ms)
 }
 
 fn civil(days: i64) -> (i64, u32, u32) {
@@ -57,34 +144,88 @@ pub fn wanted(fx: &Effects) -> bool {
     fx.clock || fx.moon || !fx.place.trim().is_empty()
 }
 
+/// Where a spot is, as fractions of the picture. Phones cover the bottom fifth of a tall video.
+pub fn spot(c: Corner, w: u32, h: u32) -> [f32; 2] {
+    let m = w.min(h) as f32 * 0.06;
+    let (x, y) = (m / w as f32, m / h as f32);
+    let bottom = if h > w { 0.80 } else { 1.0 - y };
+    match c {
+        Corner::TopLeft => [x, y],
+        Corner::TopMiddle => [0.5, y],
+        Corner::TopRight => [1.0 - x, y],
+        Corner::BottomLeft => [x, bottom],
+        Corner::BottomMiddle => [0.5, bottom],
+        Corner::BottomRight => [1.0 - x, bottom],
+    }
+}
+
+/// How a block lines up with its point: -1 left or top, 0 middle, 1 right or bottom.
+fn align(at: [f32; 2]) -> (f32, f32) {
+    let x = if at[0] < 0.34 { -1.0 } else if at[0] > 0.66 { 1.0 } else { 0.0 };
+    (x, if at[1] < 0.5 { -1.0 } else { 1.0 })
+}
+
 /// Names what `draw` would draw, so it is only redrawn when that changes. 0 is nothing.
 pub fn key(fx: &Effects, time_ms: i64, w: u32, h: u32) -> u64 {
     if !wanted(fx) {
         return 0;
     }
     let phase = if fx.moon { (moon(time_ms) * 200.0) as i32 } else { -1 };
-    crate::render::shot::hash(&(lines(fx, time_ms), phase, w, h))
+    let layout = format!("{:?}", (fx.clock_at, fx.clock_xy, fx.clock_size, fx.date_size, fx.moon_at, fx.moon_xy, fx.moon_size, &fx.clock_font, fx.moon));
+    crate::render::shot::hash(&(lines(fx, time_ms), phase, w, h, layout))
+}
+
+/// The font chosen, or the one built in.
+fn font(path: &str) -> FontArc {
+    static LAST: Mutex<Option<(String, FontArc)>> = Mutex::new(None);
+    let built_in = || FontArc::try_from_slice(FONT).unwrap();
+    if path.is_empty() {
+        return built_in();
+    }
+    let mut last = LAST.lock().unwrap();
+    if let Some((p, f)) = last.as_ref().filter(|(p, _)| p == path) {
+        let _ = p;
+        return f.clone();
+    }
+    match std::fs::read(path).ok().and_then(|b| FontArc::try_from_vec(b).ok()) {
+        Some(f) => {
+            *last = Some((path.to_string(), f.clone()));
+            f
+        }
+        None => built_in(),
+    }
 }
 
 /// RGBA with colour already multiplied by alpha. A soft shadow keeps it readable.
 pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
-    let font = FontRef::try_from_slice(FONT).unwrap();
+    let font = font(&fx.clock_font);
     let mut ink = vec![0f32; (w * h) as usize];
     let unit = w.min(h) as f32;
-    let left = unit * 0.06;
     let words = lines(fx, time_ms);
-    let size = |i: usize| if i == 0 && fx.clock { unit * 0.1 } else { unit * 0.038 };
+    let big = unit * 0.1 * fx.clock_size;
+    let size = |i: usize| if i == 0 && fx.clock { big } else if fx.clock { big * fx.date_size } else { unit * 0.038 * fx.clock_size };
+    let widths: Vec<f32> = words
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let f = font.as_scaled(PxScale::from(size(i)));
+            s.chars().map(|c| f.h_advance(f.glyph_id(c))).sum()
+        })
+        .collect();
     let tall: f32 = (0..words.len()).map(|i| size(i) * 1.25).sum();
-    // Phones cover the bottom fifth of a vertical video with buttons.
-    let bottom = if h > w { h as f32 * 0.80 } else { h as f32 * 0.94 };
-    let mut y = bottom - tall;
-    if fx.moon {
-        let r = unit * 0.035;
-        disc(&mut ink, w, h, left + r, y - r * 1.6, r, moon(time_ms));
-    }
+    let wide = widths.iter().cloned().fold(0.0, f32::max);
+    let at = fx.clock_xy.unwrap_or_else(|| spot(fx.clock_at, w, h));
+    let (ax, ay) = align(at);
+    let (px, py) = (at[0] * w as f32, at[1] * h as f32);
+    let top = if ay < 0.0 { py } else { py - tall };
+    let mut y = top;
     for (i, s) in words.iter().enumerate() {
         let f = font.as_scaled(PxScale::from(size(i)));
-        let mut x = left;
+        let mut x = match ax as i32 {
+            -1 => px,
+            1 => px - widths[i],
+            _ => px - widths[i] / 2.0,
+        };
         let base = y + f.ascent();
         let mut last = None;
         for c in s.chars() {
@@ -108,18 +249,60 @@ pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
         }
         y += size(i) * 1.25;
     }
-    let shade = crate::jpeg::Gray { w: w as usize, h: h as usize, px: ink.clone() }.blur((unit * 0.012).max(2.0) as usize);
-    let px = ink
-        .iter()
-        .zip(&shade.px)
-        .flat_map(|(&a, &s)| {
-            let a = a.clamp(0.0, 1.0);
-            let alpha = a + (s * 1.2).clamp(0.0, 0.6) * (1.0 - a);
-            let c = (a * 255.0) as u8;
-            [c, c, c, (alpha * 255.0) as u8]
-        })
-        .collect();
+    if fx.moon {
+        let r = unit * 0.035 * fx.moon_size;
+        let (cx, cy) = match fx.moon_xy {
+            // With the clock, in the same spot: just above or below the words.
+            None if fx.moon_at == fx.clock_at && fx.clock_xy.is_none() && !words.is_empty() => {
+                let cx = match ax as i32 {
+                    -1 => px + r,
+                    1 => px - r,
+                    _ => px,
+                };
+                (cx, if ay < 0.0 { top + tall + r * 1.4 } else { top - r * 1.6 })
+            }
+            m => {
+                let at = m.unwrap_or_else(|| spot(fx.moon_at, w, h));
+                let (mx, my) = align(at);
+                (at[0] * w as f32 - mx * r, at[1] * h as f32 - my * r)
+            }
+        };
+        disc(&mut ink, w, h, cx, cy, r, moon(time_ms));
+    }
+    let _ = wide;
+    let px = shade(&ink, w, h, unit);
     (w, h, px)
+}
+
+/// Adds the soft shadow, only around what was drawn.
+fn shade(ink: &[f32], w: u32, h: u32, unit: f32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let radius = (unit * 0.012).max(2.0) as usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if ink[y * w + x] > 0.0 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    let mut px = vec![0u8; w * h * 4];
+    if x0 > x1 {
+        return px;
+    }
+    let m = radius * 3;
+    let (x0, y0, x1, y1) = (x0.saturating_sub(m), y0.saturating_sub(m), (x1 + m).min(w - 1), (y1 + m).min(h - 1));
+    let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+    let crop: Vec<f32> = (0..cw * ch).map(|i| ink[(y0 + i / cw) * w + x0 + i % cw]).collect();
+    let soft = crate::jpeg::Gray { w: cw, h: ch, px: crop.clone() }.blur(radius);
+    for i in 0..cw * ch {
+        let (a, s) = (crop[i].clamp(0.0, 1.0), soft.px[i]);
+        let alpha = a + (s * 1.2).clamp(0.0, 0.6) * (1.0 - a);
+        let c = (a * 255.0) as u8;
+        let o = ((y0 + i / cw) * w + x0 + i % cw) * 4;
+        px[o..o + 4].copy_from_slice(&[c, c, c, (alpha * 255.0) as u8]);
+    }
+    px
 }
 
 fn disc(ink: &mut [f32], w: u32, h: u32, cx: f32, cy: f32, r: f32, phase: f32) {
@@ -136,6 +319,34 @@ fn disc(ink: &mut [f32], w: u32, h: u32, cx: f32, cy: f32, r: f32, phase: f32) {
             *k = k.max(edge * (0.18 + 0.82 * lit));
         }
     }
+}
+
+/// Font files on this computer, by name.
+pub fn fonts() -> Vec<(String, String)> {
+    let dirs: Vec<std::path::PathBuf> = if cfg!(windows) {
+        let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let mut v = vec![std::path::Path::new(&win).join("Fonts")];
+        if let Ok(l) = std::env::var("LOCALAPPDATA") {
+            v.push(std::path::Path::new(&l).join("Microsoft\\Windows\\Fonts"));
+        }
+        v
+    } else if cfg!(target_os = "macos") {
+        vec!["/System/Library/Fonts".into(), "/Library/Fonts".into()]
+    } else {
+        vec!["/system/fonts".into(), "/usr/share/fonts/truetype".into()]
+    };
+    let mut v: Vec<(String, String)> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")))
+        .map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p.to_string_lossy().into_owned()))
+        .collect();
+    v.sort_by_key(|a| a.0.to_lowercase());
+    v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    v
 }
 
 #[cfg(test)]
@@ -156,6 +367,33 @@ mod tests {
     }
 
     #[test]
+    fn formats() {
+        // Thursday 12 March 2026, 22:04:05.678.
+        let t = 1_773_353_045_678;
+        assert_eq!(format("HH:mm:ss.SSS", t), "22:04:05.678");
+        assert_eq!(format("h:mm a", t), "10:04 pm");
+        assert_eq!(format("EEEE d MMM yy", t), "Thursday 12 Mar 26");
+        assert_eq!(format("'at' H'h'", t), "at 22h");
+        let fx = Effects { clock: true, clock_12h: true, clock_detail: Detail::Seconds, clock_date: false, ..Default::default() };
+        assert_eq!(lines(&fx, t), ["10:04:05 pm"]);
+        let fx = Effects { clock: true, clock_format: "EEE\nHH.mm".into(), ..Default::default() };
+        assert_eq!(lines(&fx, t), ["Thu", "22.04"]);
+    }
+
+    #[test]
+    fn time_runs_smoothly_between_photos() {
+        use crate::catalog::{FileInfo, SetInfo};
+        let files = (0..3).map(|i| FileInfo { path: "a.jpg".into(), size: 1, time_ms: i * 10_000, width: 2, height: 1 }).collect();
+        let mut p = Project::new(SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true });
+        p.fx.clock_smooth = true;
+        assert_eq!(time_at(&p, 0.25), 2_500);
+        p.fx.clock_smooth = false;
+        assert_eq!(time_at(&p, 0.25), 0);
+        p.fx.clock_shift = 60;
+        assert_eq!(time_at(&p, 2.0), 20_000 + 3_600_000);
+    }
+
+    #[test]
     fn moon_phases() {
         // Full moon 3 March 2026 11:38 UTC, new moon 19 March 2026 01:23 UTC.
         assert!((moon(1_772_537_880_000) - 0.5).abs() < 0.03);
@@ -170,5 +408,22 @@ mod tests {
         let lit: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4] > 200).collect();
         assert!(lit.len() > 300);
         assert!(lit.iter().all(|i| i / w as usize >= 200 && i / (w as usize) < 390));
+    }
+
+    #[test]
+    fn goes_where_it_is_put() {
+        let lit_rows = |fx: &Effects| {
+            let (w, h, px) = draw(fx, 1_773_353_040_000, 270, 480);
+            let rows: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4] > 200).map(|i| i / w as usize).collect();
+            (*rows.iter().min().unwrap(), *rows.iter().max().unwrap())
+        };
+        let top = Effects { clock: true, clock_at: Corner::TopRight, ..Default::default() };
+        assert!(lit_rows(&top).1 < 120);
+        let dragged = Effects { clock: true, clock_xy: Some([0.5, 0.5]), ..Default::default() };
+        let (a, b) = lit_rows(&dragged);
+        assert!(a > 150 && b < 260, "{a} {b}");
+        // The moon on its own, at the top while the clock is at the bottom.
+        let moon = Effects { clock: true, moon: true, moon_at: Corner::TopLeft, ..Default::default() };
+        assert!(lit_rows(&moon).0 < 40);
     }
 }

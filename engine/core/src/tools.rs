@@ -219,7 +219,7 @@ fn solve(mut m: [[f32; 3]; 3], mut r: [f32; 3]) -> Option<[f32; 3]> {
 
 /// A speed curve from the song. `rush`: fast on every `every`th beat, calm in between.
 /// `steps`: switches between fast and slow every `every` beats. `loud`: fast where the song
-/// is loud. Returns the points and whether they are blocks.
+/// is loud. `pulse`: steady with a kick on each beat. Returns the points and whether they are blocks.
 pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, depth: f32) -> Result<(Vec<SpeedPoint>, bool)> {
     let depth = depth.clamp(0.1, 1.0);
     let (fast, slow) = (1.0 + 2.0 * depth, 1.0 - 0.7 * depth);
@@ -235,6 +235,9 @@ pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, dept
             l.iter().skip(skip).step_by(5).enumerate().map(|(i, v)| (i as f32 * 0.5, (slow.ln() + (fast.ln() - slow.ln()) * v).exp())).collect()
         }
         _ if beats.len() < 2 => bail!("No clear beat was found in this song."),
+        "pulse" => std::iter::once((0.0, 1.0))
+            .chain(beats.iter().filter(|b| **b > 0.15).flat_map(|b| [(b - 0.08, 1.0), (*b, 1.0 + 1.5 * depth), (b + 0.25, 1.0)]))
+            .collect(),
         "steps" => beats.iter().enumerate().map(|(i, b)| (*b, if i % 2 == 0 { fast } else { slow })).collect(),
         _ => std::iter::once((0.0, slow)).chain(beats.windows(2).flat_map(|w| [(w[0], fast), (w[0] + (w[1] - w[0]) * 0.7, slow)])).collect(),
     };
@@ -282,5 +285,25 @@ mod tests {
             let left = lean_by.distance(&Pose::of(&fix));
             assert!(left < 1.2, "lean {x} {z}: got {a} {b}, {left} degrees left");
         }
+    }
+
+    #[test]
+    fn every_music_mode_makes_a_curve() {
+        let (mut p, a) = crate::timeline::tests::project(600);
+        p.music.beats = (0..80).map(|i| i as f32 * 0.5).collect();
+        p.music.loud = (0..400).map(|i| (i as f32 * 0.1).sin().abs()).collect();
+        let tl = Timeline::build(&p, &a).unwrap();
+        for mode in ["rush", "steps", "loud", "pulse"] {
+            let (pts, steps) = speed_to_music(&p, &tl, mode, 1, 0.8).unwrap();
+            assert!(pts.len() > 8, "{mode}: {}", pts.len());
+            assert_eq!(steps, mode == "steps");
+            assert!(pts.windows(2).all(|w| w[1].f > w[0].f), "{mode} goes forward");
+            assert!(pts.iter().all(|q| q.speed > 0.2 && q.speed < 4.0), "{mode} stays sensible");
+        }
+        // Every 4th beat makes fewer changes than every beat.
+        let few = speed_to_music(&p, &tl, "rush", 4, 0.8).unwrap().0.len();
+        assert!(few < speed_to_music(&p, &tl, "rush", 1, 0.8).unwrap().0.len());
+        p.music.beats.clear();
+        assert!(speed_to_music(&p, &tl, "pulse", 1, 0.8).is_err());
     }
 }

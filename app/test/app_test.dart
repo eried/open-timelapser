@@ -113,8 +113,123 @@ void main() {
     await t.pump(const Duration(milliseconds: 50));
     await t.pump(const Duration(milliseconds: 50));
     expect((e.edit['view'] as Map)['yaw'], 0.0);
-    await t.tap(find.text('Keep this framing here'));
+    await t.tap(find.text('Add keyframe'));
     expect(e.made('key_here'), hasLength(1));
+  });
+
+  testWidgets('a look-around during a move is dropped when playing starts', (t) async {
+    (e.edit['takes'] as List).add({'id': 1, 'name': 'Take 1', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 5.0, 'to': 60.0, 'speed': 0.5});
+    await start(t);
+    await t.drag(find.byType(Preview), const Offset(-100, 0), touchSlopX: 0);
+    await t.pump(const Duration(milliseconds: 50));
+    e.calls.clear();
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(e.calls.map((c) => c['op']).toList(), containsAllInOrder(['look', 'play']));
+    expect(e.made('look').first['cam'], isNull);
+  });
+
+  testWidgets('Record lives in the Camera panel, and R opens it', (t) async {
+    await start(t);
+    expect(find.text('Record a move (R)'), findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyR);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(e.made('record').single['on'], true);
+    expect(find.text('Record a move (R)'), findsOneWidget);
+  });
+
+  testWidgets('zoom buttons grey out at their limits', (t) async {
+    await start(t);
+    bool on(String tip) => t.widget<InkWell>(find.descendant(of: find.bySemanticsLabel(tip), matching: find.byType(InkWell))).onTap != null;
+    expect(on('Zoom out'), isFalse);
+    expect(on('Show all'), isFalse);
+    expect(on('Zoom in'), isTrue);
+    for (var i = 0; i < 20; i++) {
+      await t.tap(find.bySemanticsLabel('Zoom in'), warnIfMissed: false);
+      await t.pump();
+    }
+    expect(on('Zoom in'), isFalse);
+    expect(on('Zoom out'), isTrue);
+  });
+
+  testWidgets('compare: B flag, above and below, nothing changed, the badge', (t) async {
+    e.edit['align'] = <String, dynamic>{...e.edit['align'] as Map, 'on': false};
+    e.edit['light'] = <String, dynamic>{'preset': 'none', 'strength': 1.0};
+    await start(t);
+    await panel(t, PanelKind.compare);
+    await t.tap(find.text('Before and after'));
+    await t.pump();
+    expect(find.text('Nothing changed yet'), findsOneWidget);
+    expect(find.text('Comparing: before and after'), findsOneWidget);
+    // A tall video splits above and below.
+    expect(e.made('compare').last['how']['down'], true);
+    await t.tap(find.text('Side by side'));
+    await t.pump();
+    expect(e.made('compare').last['how']['down'], false);
+    await t.tap(find.byTooltip('Stop comparing'));
+    await t.pump();
+    expect(e.made('compare').last['how'], {'mode': 'off'});
+  });
+
+  testWidgets('photo manager: tick out, pick several, choose a gap', (t) async {
+    await start(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Photo manager'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 1,')));
+    await t.pump();
+    await t.tap(find.text('Leave out'));
+    await t.pump();
+    expect((e.edit['decisions'] as Map)['0'], false);
+    expect(e.made('seek_photo').last['f'], 0.0);
+    await t.tap(find.text('To review 2'));
+    await t.pump();
+    await t.tap(find.text('Pick all'));
+    await t.pump();
+    await t.tap(find.text('Use'));
+    await t.pump();
+    expect((e.edit['decisions'] as Map)['20'], true);
+    expect((e.edit['decisions'] as Map)['40'], true);
+    await t.tap(find.text('Gaps 1'));
+    await t.pump();
+    expect(find.text('Photos 51 to 52 missing, filled'), findsOneWidget);
+    await t.tap(find.text('Skip'));
+    await t.pump();
+    expect((e.edit['gaps'] as Map)['50'], 'close');
+    // It stays open while panels change.
+    await panel(t, PanelKind.look);
+    expect(find.text('Photo manager'), findsOneWidget);
+  });
+
+  testWidgets('clock: formats, font, handles on the picture', (t) async {
+    await start(t);
+    await panel(t, PanelKind.effects);
+    await t.ensureVisible(find.text('Clock'));
+    await t.tap(find.text('Clock'));
+    await t.pump();
+    expect((e.edit['fx'] as Map)['clock'], true);
+    await t.ensureVisible(find.text('Seconds').first);
+    await t.tap(find.text('Seconds').first);
+    await t.pump();
+    expect((e.edit['fx'] as Map)['clock_detail'], 'seconds');
+    await t.ensureVisible(find.text('Write the format'));
+    await t.tap(find.text('Write the format'));
+    await t.pump();
+    expect((e.edit['fx'] as Map)['clock_format'], 'HH:mm:ss\nd MMMM yyyy');
+    await t.ensureVisible(find.text('Change'));
+    await t.tap(find.text('Change'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Arial'));
+    await t.pumpAndSettle();
+    expect((e.edit['fx'] as Map)['clock_font'], r'C:\Windows\Fonts\arial.ttf');
+    // Drag the clock handle to the top right: it snaps there.
+    final h = find.byTooltip('Drag the clock');
+    expect(h, findsOneWidget);
+    final box = t.getRect(find.byType(Preview));
+    final to = Offset(box.right - 20, box.top + 25);
+    await t.timedDrag(h, to - t.getCenter(h), const Duration(milliseconds: 300));
+    await t.pump();
+    expect((e.edit['fx'] as Map)['clock_xy'], isNull);
+    expect((e.edit['fx'] as Map)['clock_at'], 'top_right');
   });
 
   testWidgets('a take: recorded speed is off and can be switched on', (t) async {

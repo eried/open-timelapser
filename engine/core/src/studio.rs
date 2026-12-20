@@ -166,6 +166,7 @@ impl Inner {
     fn run(self: &Arc<Self>, v: &Value) -> Result<Value> {
         let op: String = arg(v, "op")?;
         match op.as_str() {
+            "fonts" => return Ok(json!(crate::overlay::fonts().into_iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>())),
             "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
@@ -641,6 +642,7 @@ impl Inner {
                     v["rate"] = t.rate.into();
                     v["pictures"] = t.slots.len().into();
                     v["closed_gaps"] = t.closed_gaps.into();
+                    v["gaps"] = t.gaps.iter().map(|g| json!({"at": g.0, "len": g.1, "filled": g.2, "how": p.gaps.get(&(g.0 as u32))})).collect();
                 }
                 Err(e) => v["problem"] = e.as_str().into(),
             }

@@ -12,18 +12,20 @@ import 'session.dart';
 import 'style.dart';
 
 enum PanelKind {
-  photos('Photos', Icons.photo_library_outlined),
-  steady('Steady', Icons.anchor),
-  light('Light', Icons.wb_twilight),
-  move('Camera', Icons.videocam_outlined),
-  speed('Speed', Icons.speed),
-  look('Look', Icons.palette_outlined),
-  effects('Effects', Icons.auto_awesome_outlined),
-  compare('Compare', Icons.compare);
+  photos('Photos', Icons.photo_library_outlined, Icons.photo_library),
+  steady('Steady', Icons.panorama_horizontal_outlined, Icons.panorama_horizontal),
+  light('Light', Icons.wb_twilight_outlined, Icons.wb_twilight),
+  move('Camera', Icons.threesixty, Icons.threesixty),
+  speed('Timing', Icons.schedule_outlined, Icons.schedule),
+  look('Look', Icons.palette_outlined, Icons.palette),
+  effects('Effects', Icons.auto_awesome_outlined, Icons.auto_awesome),
+  compare('Compare', Icons.vertical_split_outlined, Icons.vertical_split);
 
-  const PanelKind(this.label, this.icon);
+  const PanelKind(this.label, this.icon, this.open);
   final String label;
-  final IconData icon;
+
+  /// Shown closed, and when open.
+  final IconData icon, open;
 }
 
 class SidePanel extends StatelessWidget {
@@ -124,6 +126,14 @@ class _Review extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: FilledButton.tonalIcon(
+            onPressed: () => s.showManager(!s.managerOpen),
+            icon: Icon(s.managerOpen ? Icons.close : Icons.grid_view, size: 18),
+            label: Text(s.managerOpen ? 'Close the photo manager (M)' : 'Open the photo manager (M)'),
+          ),
+        ),
         Part(m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review', [
           Quiet(m.review.isEmpty ? 'Photos that look odd next to their neighbours show up here.' : 'These stay in until you decide.'),
           for (final i in m.review.take(40))
@@ -225,8 +235,9 @@ class _Gaps extends StatelessWidget {
         const Divider(),
         Part('Missing photos', [
           Choice<String?>({null: 'Auto ($auto)', 'blend': 'Blend', 'motion': 'Motion'}, m.edit['gap'] as String?, (v) => s.edit({'gap': v})),
-          const Quiet('Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.'),
-          if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} longer than 3 photos and closed instead.'),
+          const Quiet('The default for every gap. Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.'),
+          if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} skipped, so time jumps there.'),
+          SmallButton('Choose per gap', () => s.showManager(true), icon: Icons.tune),
         ]),
         const Divider(),
         Part('From photo to photo', [
@@ -467,7 +478,24 @@ class _Takes extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Part('Recorded moves', [
-          if (takes.isEmpty) const Quiet('Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly.'),
+          ValueListenableBuilder(
+            valueListenable: s.status,
+            builder: (context, st, _) => SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
+                onPressed: s.toggleRecord,
+                icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
+                label: Text(st.recording ? 'Stop (R)' : 'Record a move (R)'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (takes.isEmpty)
+            const Quiet(
+              'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone can steer too: the phone button at the top.',
+            ),
+          if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Camera lane to trim it, its name bar to slide it.'),
           if (takes.length > 1) const Quiet('Where moves overlap, the top one counts.'),
           for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id)),
           if (takes.where((t) => t.enabled).length > 1)
@@ -568,8 +596,13 @@ class _Keys extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Part(m.takes.any((t) => t.enabled) ? 'Corrections' : 'Framing points', [
-        if (m.keys.isEmpty) const Quiet('Go to a moment, frame it by dragging, then keep it (K). The camera glides between the points.'),
+      Part('Keyframes', [
+        if (m.keys.isEmpty)
+          Quiet(
+            m.takes.any((t) => t.enabled)
+                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe (K).'
+                : 'Go to a moment, frame it by dragging, then Add keyframe (K). The camera glides between keyframes.',
+          ),
         for (final k in m.keys)
           InkWell(
             onTap: () => s.seekPhoto(num_(k['f'])),
@@ -584,11 +617,22 @@ class _Keys extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 6),
-        SmallButton('Keep the framing here', () => s.run('key_here'), icon: Icons.add),
+        SmallButton(keyHere(s) ? 'Update keyframe' : 'Add keyframe', () => s.run('key_here'), icon: Icons.add),
+        ValueListenableBuilder(
+          valueListenable: s.snapBack,
+          builder: (context, on, _) =>
+              Toggle('Glide back to the move after looking', on, (v) => s.snapBack.value = v, note: 'Off: a change stays until you add a keyframe, play or move the playhead'),
+        ),
       ]),
       const Divider(),
     ],
   );
+}
+
+/// Whether the playhead sits on a keyframe.
+bool keyHere(Session s) {
+  final f = s.status.value.photo;
+  return s.model?.keys.any((k) => (num_(k['f']) - f).abs() < 0.5) ?? false;
 }
 
 class _View extends StatelessWidget {
@@ -668,7 +712,8 @@ class _Pace extends StatelessWidget {
           label: 'Photos per second',
           value: log2(m.rate),
           min: 1,
-          max: 7,
+          // Every length button lands on the slider, however many photos there are.
+          max: math.max(7, log2(m.count / 7 * 1.02)),
           reset: log2(30),
           show: (v) => exp2(v).toStringAsFixed(1),
           onChanged: (v) => s.edit({
@@ -677,6 +722,7 @@ class _Pace extends StatelessWidget {
           onEnd: s.settle,
         ),
         if (m.rate < 12) const Quiet('Few photos for this length. It may look choppy. Flow blending helps.'),
+        if (m.rate > 31) Quiet('About ${(m.rate / 30).round()} photos share each video frame, blended together.'),
       ]),
       const Divider(),
     ],
@@ -703,7 +749,7 @@ class _Speed extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Part('Speed changes', [
-          Toggle('Use the speed lane', on, (v) {
+          Toggle('Use the Timing lane', on, (v) {
             final empty = (m.speed['points'] as List).isEmpty;
             s.edit({
               'speed': {
@@ -716,7 +762,7 @@ class _Speed extends StatelessWidget {
               },
             });
           }),
-          if (on) const Quiet('Drag points in the Speed lane. Double-click adds one, right-click removes it.'),
+          if (on) const Quiet('Drag points in the Timing lane. Double-click adds one, right-click removes it.'),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
@@ -751,10 +797,28 @@ class _Speed extends StatelessWidget {
   }
 }
 
-class _Music extends StatelessWidget {
+class _Music extends StatefulWidget {
   const _Music(this.s, this.m);
   final Session s;
   final Model m;
+  @override
+  State<_Music> createState() => _MusicState();
+}
+
+/// How the song drives the speed.
+const musicModes = {
+  'rush': ('Rush on the beat', 'Short bursts on the beat, calm in between.'),
+  'steps': ('Switch on the beat', 'Fast for some beats, then slow, in blocks.'),
+  'loud': ('Follow how loud it is', 'Faster where the song is loud.'),
+  'pulse': ('Pulse', 'Steady, with a small kick on each beat.'),
+};
+
+class _MusicState extends State<_Music> {
+  String _mode = 'rush';
+  int _every = 1;
+  double _depth = 0.8;
+  Session get s => widget.s;
+  Model get m => widget.m;
 
   Future<void> _pick() async {
     final f = await openFile(
@@ -800,16 +864,16 @@ class _Music extends StatelessWidget {
           }, label: 'offset'),
           onEnd: s.settle,
         ),
-        if (beats > 1) ...[
+        if (beats > 1 || (m.music['loud'] as List? ?? const []).isNotEmpty) ...[
+          const SizedBox(height: 10),
+          const Text('Speed from the song', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 4),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final (name, n) in const [('Rush every beat', 1), ('Every 2nd', 2), ('Every 4th', 4)])
-                SmallButton(name, () => s.tool('beats', 'Matching the beat', {'every': n, 'depth': 0.8})),
-            ],
-          ),
+          Choice<String>({for (final e in musicModes.entries) e.key: e.value.$1}, _mode, (v) => setState(() => _mode = v)),
+          Quiet(musicModes[_mode]!.$2),
+          if (_mode != 'loud') Choice<int>(const {1: 'Every beat', 2: 'Every 2nd', 4: 'Every 4th'}, _every, (v) => setState(() => _every = v)),
+          Dial(label: 'Strength', value: _depth, min: 0.1, max: 1, reset: 0.8, onChanged: (v) => setState(() => _depth = v)),
+          const SizedBox(height: 4),
+          SmallButton('Make the speed curve', () => s.tool('beats', 'Matching the song', {'mode': _mode, 'every': _every, 'depth': _depth}), icon: Icons.graphic_eq),
         ],
         Toggle(
           'Leave the song out of the export',
@@ -933,8 +997,16 @@ class _EffectsState extends State<_Effects> {
   late final _place = TextEditingController(text: widget.m.fx['place'] as String);
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.s.arranging.value = true);
+  }
+
+  @override
   void dispose() {
     _place.dispose();
+    final s = widget.s;
+    WidgetsBinding.instance.addPostFrameCallback((_) => s.arranging.value = false);
     super.dispose();
   }
 
@@ -975,21 +1047,33 @@ class _EffectsState extends State<_Effects> {
             (v) => set({'remove_passing': v}),
             note: 'Hides what is only there for a moment, below the horizon',
           ),
-          if (widget.m.is360)
-            Dial(
-              label: 'Cover the tripod or car',
-              value: num_(fx['patch_below']),
-              max: 60,
-              reset: 0,
-              show: (v) => v < 1 ? 'Off' : '${v.round()}° around straight down',
-              onChanged: (v) => set({'patch_below': v < 1 ? 0 : v}, 'patch'),
-              onEnd: s.settle,
-            ),
         ]),
+        if (widget.m.is360) ...[const Divider(), _Mount(s, fx)],
         const Divider(),
         Part('On the picture', [
-          Toggle('Clock', fx['clock'] as bool, (v) => set({'clock': v}), note: 'When each photo was taken'),
+          Toggle('Clock', fx['clock'] as bool, (v) => set({'clock': v}), note: 'The time the camera wrote in each photo'),
+          if (fx['clock'] == true) _Clock(s, fx),
           Toggle('Moon phase', fx['moon'] as bool, (v) => set({'moon': v})),
+          if (fx['moon'] == true) ...[
+            const Text('Moon goes', style: TextStyle(fontSize: 13)),
+            const SizedBox(height: 4),
+            Choice<String>(
+              {'with': 'With the clock', for (final e in spots.entries) e.key: e.value},
+              fx['moon_xy'] != null ? '' : (fx['moon_at'] == fx['clock_at'] ? 'with' : (fx['moon_at'] as String?) ?? 'bottom_left'),
+              (v) => set({'moon_at': v == 'with' ? fx['clock_at'] : v, 'moon_xy': null}),
+            ),
+            Dial(
+              label: 'Moon size',
+              value: num_(fx['moon_size'], 1),
+              min: 0.4,
+              max: 3,
+              reset: 1,
+              show: (v) => '${(v * 100).round()}%',
+              onChanged: (v) => set({'moon_size': v}, 'moon size'),
+              onEnd: s.settle,
+            ),
+          ],
+          if (fx['clock'] == true || fx['moon'] == true) const Quiet('While this panel is open, drag the handles on the picture. They snap to the corners and middles.'),
           const SizedBox(height: 6),
           TextField(
             controller: _place,
@@ -1004,6 +1088,280 @@ class _EffectsState extends State<_Effects> {
         ]),
       ],
     );
+  }
+}
+
+/// The spots the clock and moon snap to.
+const spots = {
+  'top_left': 'Top left',
+  'top_middle': 'Top middle',
+  'top_right': 'Top right',
+  'bottom_left': 'Bottom left',
+  'bottom_middle': 'Bottom middle',
+  'bottom_right': 'Bottom right',
+};
+
+/// How the clock looks and runs.
+class _Clock extends StatefulWidget {
+  const _Clock(this.s, this.fx);
+  final Session s;
+  final Json fx;
+  @override
+  State<_Clock> createState() => _ClockState();
+}
+
+class _ClockState extends State<_Clock> {
+  late final _format = TextEditingController(text: widget.fx['clock_format'] as String? ?? '');
+  late bool _written = _format.text.trim().isNotEmpty;
+
+  @override
+  void dispose() {
+    _format.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (s, fx) = (widget.s, widget.fx);
+    void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
+    final shift = num_(fx['clock_shift']).round();
+    String hm(int m) => m == 0 ? 'None' : '${m < 0 ? '−' : '+'}${m.abs() ~/ 60} h ${(m.abs() % 60).toString().padLeft(2, '0')} min';
+    final font = '${fx['clock_font'] ?? ''}';
+    return Padding(
+      padding: const EdgeInsets.only(left: 8, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Choice<String>(
+            const {'minutes': 'Minutes', 'seconds': 'Seconds', 'millis': 'Milliseconds'},
+            (fx['clock_detail'] as String?) ?? 'minutes',
+            (v) => set({'clock_detail': v}),
+          ),
+          const SizedBox(height: 6),
+          Choice<bool>(const {false: '24 hours', true: '12 hours'}, fx['clock_12h'] == true, (v) => set({'clock_12h': v})),
+          Toggle('Date below', fx['clock_date'] != false, (v) => set({'clock_date': v})),
+          Toggle(
+            'Run smoothly between photos',
+            fx['clock_smooth'] != false,
+            (v) => set({'clock_smooth': v}),
+            note: fx['clock_smooth'] != false ? 'Counts on between photos, as if filmed' : 'Shows each photo\'s own time',
+          ),
+          Dial(
+            label: 'Time size',
+            value: num_(fx['clock_size'], 1),
+            min: 0.4,
+            max: 3,
+            reset: 1,
+            show: (v) => '${(v * 100).round()}%',
+            onChanged: (v) => set({'clock_size': v}, 'clock size'),
+            onEnd: s.settle,
+          ),
+          Dial(
+            label: 'Date size',
+            value: num_(fx['date_size'], 0.38),
+            min: 0.15,
+            max: 1,
+            reset: 0.38,
+            show: (v) => '${(v * 100).round()}% of the time',
+            onChanged: (v) => set({'date_size': v}, 'date size'),
+            onEnd: s.settle,
+          ),
+          Dial(
+            label: 'Correct the camera clock',
+            value: shift.toDouble(),
+            min: -720,
+            max: 720,
+            divisions: 96,
+            reset: 0,
+            show: (v) => hm(v.round()),
+            onChanged: (v) => set({'clock_shift': v.round()}, 'clock shift'),
+            onEnd: s.settle,
+          ),
+          const Quiet('The camera writes its own local time. Move it here if the camera clock was wrong or in another time zone.'),
+          const SizedBox(height: 6),
+          Text('Position', style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 4),
+          Choice<String>(spots, fx['clock_xy'] != null ? '' : (fx['clock_at'] as String?) ?? 'bottom_left', (v) => set({'clock_at': v, 'clock_xy': null})),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Font: ${font.isEmpty ? 'Roboto (built in)' : font.split(RegExp(r'[\\/]')).last.split('.').first}',
+                  style: const TextStyle(fontSize: 13),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              SmallButton('Change', () => _pickFont(context)),
+            ],
+          ),
+          const Quiet('Drawn at the size of the video itself, so it stays sharp in 4K.'),
+          Toggle('Write the format', _written, (v) {
+            setState(() => _written = v);
+            if (!v) {
+              _format.clear();
+              set({'clock_format': ''});
+            } else if (_format.text.isEmpty) {
+              _format.text = autoFormat(fx);
+              set({'clock_format': _format.text});
+            }
+          }),
+          if (_written) ...[
+            TextField(
+              controller: _format,
+              minLines: 2,
+              maxLines: 4,
+              style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+              decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), helperText: 'One line per row. The first row is the big one.'),
+              onChanged: (v) => set({'clock_format': v}, 'clock format'),
+            ),
+            const Quiet(
+              'HH hour (00-23), h hour (1-12), mm minutes, ss seconds, SSS milliseconds, a am/pm, d day, MMMM month, MMM short month, MM month number, yyyy year, EEEE weekday, EEE short weekday. Words go in single quotes.',
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (name, f) in const [
+                  ('Big time, date below', 'HH:mm\nd MMMM yyyy'),
+                  ('Weekday too', 'HH:mm\nEEEE d MMMM'),
+                  ('Seconds', 'HH:mm:ss\nd MMM yyyy'),
+                  ('Stopwatch', 'HH:mm:ss.SSS'),
+                ])
+                  SmallButton(name, () {
+                    _format.text = f;
+                    set({'clock_format': f});
+                  }),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickFont(BuildContext context) async {
+    final list = [
+      {'name': 'Roboto (built in)', 'path': ''},
+      for (final f in (widget.s.run('fonts') as List?) ?? const []) Map<String, dynamic>.from(f as Map),
+    ];
+    var filter = '';
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) {
+          final shown = list.where((f) => '${f['name']}'.toLowerCase().contains(filter)).toList();
+          return AlertDialog(
+            title: const Text('Clock font'),
+            content: SizedBox(
+              width: 360,
+              height: 420,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: const InputDecoration(hintText: 'Search', isDense: true, prefixIcon: Icon(Icons.search, size: 18)),
+                    onChanged: (v) => setDialog(() => filter = v.toLowerCase()),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: shown.length,
+                      itemBuilder: (context, i) => ListTile(dense: true, title: Text('${shown[i]['name']}'), onTap: () => Navigator.pop(context, '${shown[i]['path']}')),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
+          );
+        },
+      ),
+    );
+    if (picked != null)
+      widget.s.edit({
+        'fx': {'clock_font': picked},
+      });
+  }
+}
+
+/// The format the engine builds from the simple choices.
+String autoFormat(Json fx) {
+  final h12 = fx['clock_12h'] == true;
+  var t = h12 ? 'h:mm' : 'HH:mm';
+  t += switch (fx['clock_detail']) {
+    'seconds' => ':ss',
+    'millis' => ':ss.SSS',
+    _ => '',
+  };
+  if (h12) t += ' a';
+  if (fx['clock_date'] != false) t += '\nd MMMM yyyy';
+  return t;
+}
+
+/// Hides the tripod or car under the camera.
+class _Mount extends StatelessWidget {
+  const _Mount(this.s, this.fx);
+  final Session s;
+  final Json fx;
+
+  @override
+  Widget build(BuildContext context) {
+    void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
+    final on = num_(fx['patch_below']) > 0;
+    final car = fx['mount'] == 'car';
+    return Part('Hide the mount', [
+      Choice<String>(const {'tripod': 'Tripod', 'car': 'Car'}, (fx['mount'] as String?) ?? 'tripod', (v) => set({'mount': v, if (!on) 'patch_below': v == 'car' ? 35 : 14})),
+      Dial(
+        label: 'Size',
+        value: num_(fx['patch_below']),
+        max: 60,
+        reset: 0,
+        show: (v) => v < 1 ? 'Off' : '${v.round()}° around straight down',
+        onChanged: (v) => set({'patch_below': v < 1 ? 0 : v}, 'patch'),
+        onEnd: s.settle,
+      ),
+      if (on && car) ...[
+        Dial(
+          label: 'Length',
+          value: num_(fx['mount_length'], 2.2),
+          min: 1,
+          max: 5,
+          reset: 2.2,
+          show: (v) => '${v.toStringAsFixed(1)} times as long as wide',
+          onChanged: (v) => set({'mount_length': v}, 'mount length'),
+          onEnd: s.settle,
+        ),
+        Dial(
+          label: 'Direction',
+          value: num_(fx['mount_turn']),
+          min: -180,
+          max: 180,
+          reset: 0,
+          show: (v) => '${v.round()}°',
+          onChanged: (v) => set({'mount_turn': v}, 'mount turn'),
+          onEnd: s.settle,
+        ),
+      ],
+      if (on) ...[
+        const SizedBox(height: 6),
+        const Text('Fill with', style: TextStyle(fontSize: 13)),
+        const SizedBox(height: 4),
+        Choice<String>(
+          const {'ground': 'Ground around it', 'blur': 'Blur', 'dark': 'Black', 'blur_dark': 'Blurred black', 'smart': 'Smart fill'},
+          (fx['mount_fill'] as String?) ?? 'ground',
+          (v) => set({'mount_fill': v}),
+        ),
+        Quiet(switch (fx['mount_fill']) {
+          'blur' => 'A soft smear of the colours around it.',
+          'dark' => 'A clean black shape.',
+          'blur_dark' => 'A dark, soft shape that fades into the ground.',
+          'smart' => 'Rebuilt from the texture of the ground around it, once for the whole video. Takes a few seconds.',
+          _ => 'The ground around it, folded in. Most natural on even ground.',
+        }),
+        const Quiet('Look straight down to check it: drag the picture down, or pick Tiny planet.'),
+      ],
+    ]);
   }
 }
 
@@ -1048,19 +1406,42 @@ class _CompareState extends State<_Compare> {
       children: [
         Part('On the picture', [
           Choice<String>(const {'off': 'Off', 'split': 'Two photos', 'difference': 'Difference', 'before': 'Before and after'}, mode, (v) {
+            // Tall videos split above and below unless chosen otherwise.
+            final down = how['down'] as bool? ?? num_(widget.m.view['aspect'], 1) < 1;
             s.setCompare(switch (v) {
-              'split' => {'mode': v, 'with': with_, 'at': 0.5},
+              'split' => {'mode': v, 'with': with_, 'at': 0.5, 'down': down},
               'difference' => {'mode': v, 'with': with_, 'boost': 4},
-              'before' => {'mode': v, 'at': 0.5},
+              'before' => {'mode': v, 'at': 0.5, 'down': down},
               _ => {'mode': 'off'},
             });
           }),
+          if (mode == 'split' || mode == 'before') ...[
+            const SizedBox(height: 6),
+            Choice<bool>(const {false: 'Side by side', true: 'Above and below'}, how['down'] == true, (v) => s.setCompare({...how, 'down': v})),
+          ],
           Quiet(switch (mode) {
-            'split' => 'The playhead on the left, photo ${with_ + 1} on the right. Drag the divider.',
-            'difference' => 'Black means no difference from photo ${with_ + 1}.',
-            'before' => 'The untouched photo on the right.',
+            'split' =>
+              '${how['down'] == true ? 'The playhead on top' : 'The playhead on the left'}, photo ${with_ + 1} (B on the timeline) on the other side. Drag the divider, or the B flag.',
+            'difference' => 'Black means no difference from photo ${with_ + 1}, the B flag on the timeline.',
+            'before' => 'The untouched photo on the ${how['down'] == true ? 'bottom' : 'right'}.',
             _ => 'Checks how steady and even the result is.',
           }),
+          if (mode == 'before') ...[
+            const SizedBox(height: 6),
+            Text(changes(widget.m).isEmpty ? 'Nothing changed yet, so both sides look the same.' : 'After has', style: const TextStyle(fontSize: 13)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final c in changes(widget.m))
+                  Chip(
+                    label: Text(c, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+          ],
           if (mode == 'split' || mode == 'difference') SmallButton('Compare with the photo here', () => s.setCompare({...how, 'with': s.status.value.photo.round()})),
           if (mode == 'difference')
             Dial(label: 'Make differences stronger', value: num_(how['boost']), min: 1, max: 16, reset: 4, show: times, onChanged: (v) => s.setCompare({...how, 'boost': v})),
@@ -1070,8 +1451,12 @@ class _CompareState extends State<_Compare> {
           Wrap(
             spacing: 6,
             runSpacing: 6,
-            children: [SmallButton('Sky strip', _busy ? null : () => _picture('sky')), SmallButton('Time slice', _busy ? null : () => _picture('slice'))],
+            children: [SmallButton('Whole sky over time', _busy ? null : () => _picture('sky')), SmallButton('This view over time', _busy ? null : () => _picture('slice'))],
           ),
+          if (_file == null && !_busy)
+            const Quiet(
+              'Both squeeze the night into one picture, first photo on the left, last on the right. Whole sky over time takes a line of sky straight up from every photo: it shows when the sky was good. This view over time takes one column from every photo in the direction the preview is looking now.',
+            ),
           if (_busy) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: LinearProgressIndicator(minHeight: 2)),
           if (_file != null && !_busy) ...[
             const SizedBox(height: 8),
@@ -1079,7 +1464,7 @@ class _CompareState extends State<_Compare> {
             Quiet(
               _kind == 'sky'
                   ? 'Time runs left to right, straight up is at the top. Click to go there.'
-                  : 'Every column is a later photo, seen in the direction of the preview. Click to go there.',
+                  : 'Every column is a later photo, looking where the preview looks. Turn the preview and make it again for another direction. Click to go there.',
             ),
           ],
           if (_kind == 'sky')
@@ -1106,6 +1491,24 @@ class _CompareState extends State<_Compare> {
       ],
     );
   }
+}
+
+/// What the result has that the untouched photo has not.
+List<String> changes(Model m) {
+  final fx = m.fx;
+  final look = m.look;
+  return [
+    if (m.align['on'] == true) 'Steadied',
+    if (m.light['preset'] case final p? when p != 'none' && p != 'off') 'Light: $p',
+    if (['exposure', 'contrast', 'saturation', 'warmth', 'tint', 'shadows'].any((k) => num_(look[k]).abs() > 0.005)) 'Colours',
+    if (look['lut'] != null && num_(look['lut_amount']) > 0) 'Colour look file',
+    if (num_(m.view['level_pitch']).abs() + num_(m.view['level_roll']).abs() > 0.05) 'Horizon levelled',
+    if (num_(fx['star_trails']) > 0) 'Star trails',
+    if (num_(fx['denoise']) > 0) 'Less noise',
+    if (fx['remove_passing'] == true) 'Passers-by removed',
+    if (num_(fx['patch_below']) > 0) 'Mount hidden',
+    if (fx['clock'] == true || fx['moon'] == true || '${fx['place'] ?? ''}'.trim().isNotEmpty) 'Clock and text',
+  ];
 }
 
 /// An analysis picture over the section. Click or drag to move the playhead.

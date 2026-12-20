@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'panels.dart' show changes, keyHere, spots;
 import 'session.dart';
 import 'style.dart';
 
@@ -130,6 +131,14 @@ class _PreviewState extends State<Preview> {
                 ),
                 if (s.compare['mode'] == 'split' || s.compare['mode'] == 'before') _divider(box),
                 ValueListenableBuilder(valueListenable: s.status, builder: (context, st, _) => _badges(st, m)),
+                ValueListenableBuilder(
+                  valueListenable: s.arranging,
+                  builder: (context, on, _) => on && m.raw['view']?['projection'] != 'full'
+                      ? Stack(
+                          children: [if (m.fx['clock'] == true || '${m.fx['place'] ?? ''}'.trim().isNotEmpty) _mover(box, 'clock'), if (m.fx['moon'] == true) _mover(box, 'moon')],
+                        )
+                      : const SizedBox(),
+                ),
               ],
             );
           },
@@ -137,6 +146,81 @@ class _PreviewState extends State<Preview> {
       ),
     );
   }
+
+  /// Where a snapping spot is, as the engine places it.
+  static Offset spotAt(String c, Size box) {
+    final m = math.min(box.width, box.height) * 0.06;
+    final (x, y) = (m / box.width, m / box.height);
+    final bottom = box.height > box.width ? 0.80 : 1 - y;
+    return Offset(c.endsWith('left') ? x : (c.endsWith('right') ? 1 - x : 0.5), c.startsWith('top') ? y : bottom);
+  }
+
+  Offset? _dragging;
+
+  /// A handle to drag the clock or the moon. It snaps to the spots when let go near one.
+  Widget _mover(Size box, String what) {
+    final fx = s.model!.fx;
+    Offset where() {
+      final xy = fx['${what}_xy'];
+      if (xy is List) return Offset(num_(xy[0]), num_(xy[1]));
+      final at = spotAt('${fx['${what}_at']}', box);
+      // The moon sitting with the clock is drawn next to it.
+      if (what == 'moon' && fx['moon_at'] == fx['clock_at'] && fx['clock_xy'] == null && fx['clock'] == true) {
+        return at + Offset(0, at.dy < 0.5 ? 0.14 : -0.16);
+      }
+      return at;
+    }
+
+    final p = _dragging != null && _moving == what ? _dragging! : where();
+    return Positioned(
+      left: p.dx * box.width - 14,
+      top: p.dy * box.height - 14,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.move,
+        child: GestureDetector(
+          onPanStart: (_) => setState(() {
+            _moving = what;
+            _dragging = where();
+          }),
+          onPanUpdate: (d) => setState(() {
+            final n = _dragging! + Offset(d.delta.dx / box.width, d.delta.dy / box.height);
+            _dragging = Offset(n.dx.clamp(0.0, 1.0), n.dy.clamp(0.0, 1.0));
+            s.edit({
+              'fx': {
+                '${what}_xy': [_dragging!.dx, _dragging!.dy],
+              },
+            }, label: '$what place');
+          }),
+          onPanEnd: (_) {
+            final at = _dragging!;
+            final near = spots.keys.map((k) => (k, (spotAt(k, box) - at).distance)).reduce((a, b) => a.$2 < b.$2 ? a : b);
+            if (near.$2 < 0.08) {
+              s.edit({
+                'fx': {'${what}_at': near.$1, '${what}_xy': null},
+              }, label: '$what place');
+            }
+            s.settle();
+            setState(() => _dragging = null);
+          },
+          child: Tooltip(
+            message: what == 'clock' ? 'Drag the clock' : 'Drag the moon',
+            child: Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: Tone.lamp,
+                shape: BoxShape.circle,
+                border: Border.all(color: Tone.dusk, width: 2),
+              ),
+              child: Icon(what == 'clock' ? Icons.schedule : Icons.dark_mode, size: 15, color: Tone.dusk),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _moving = '';
 
   /// The handle follows the divider the engine draws, wherever it was set.
   Widget _divider(Size box) {
@@ -177,7 +261,7 @@ class _PreviewState extends State<Preview> {
               ),
             ),
           ),
-        if (st.looking && !st.recording && moved)
+        if (st.looking && !st.recording && moved && !st.playing)
           Positioned(
             left: 8,
             right: 8,
@@ -187,14 +271,67 @@ class _PreviewState extends State<Preview> {
                 spacing: 6,
                 runSpacing: 6,
                 alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton(onPressed: () => s.run('key_here'), child: const Text('Keep this framing here')),
+                  FilledButton(onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
+                  IconButton.filledTonal(
+                    tooltip: 'Undo',
+                    style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
+                    onPressed: m.raw['undo'] == true ? () => s.run('undo') : null,
+                    icon: const Icon(Icons.undo, size: 18),
+                  ),
                   FilledButton.tonal(
                     style: FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
                     onPressed: s.stopLooking,
                     child: const Text('Back to the move'),
                   ),
                 ],
+              ),
+            ),
+          ),
+        if (s.compare['mode'] case final mode when mode != 'off')
+          Positioned(
+            left: 8,
+            top: 8,
+            child: Material(
+              color: Tone.dusk.withValues(alpha: 0.85),
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Comparing: ${switch (mode) {
+                        'split' => 'two photos',
+                        'difference' => 'difference',
+                        _ => 'before and after',
+                      }}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    IconButton(
+                      tooltip: 'Stop comparing',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => s.setCompare(const {'mode': 'off'}),
+                      icon: const Icon(Icons.close, size: 16, color: Tone.lamp),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (s.compare['mode'] == 'before' && changes(m).isEmpty)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 14,
+            child: Center(
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(6)),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Text('Nothing changed yet', style: TextStyle(fontSize: 13)),
+                ),
               ),
             ),
           ),

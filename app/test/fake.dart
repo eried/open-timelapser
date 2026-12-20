@@ -35,7 +35,12 @@ class FakeEngine implements Engine {
     'keys': <Json>[],
     'view': {'projection': 'flat', 'aspect': 0.5625, 'yaw': 0.0, 'pitch': 10.0, 'fov': 80.0, 'level_pitch': 0.0, 'level_roll': 0.0},
     'look': {'exposure': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0, 'tint': 0.0, 'shadows': 0.0, 'lut': null, 'lut_amount': 0.0},
-    'fx': {'star_trails': 0, 'denoise': 0, 'remove_passing': false, 'patch_below': 0.0, 'clock': false, 'place': '', 'moon': false},
+    'fx': {
+      'star_trails': 0, 'denoise': 0, 'remove_passing': false, 'patch_below': 0.0, 'mount': 'tripod', 'mount_length': 2.2, 'mount_turn': 0.0, //
+      'mount_fill': 'ground', 'clock': false, 'place': '', 'moon': false, 'clock_at': 'bottom_left', 'clock_size': 1.0, 'clock_date': true, //
+      'clock_12h': false, 'clock_shift': 0, 'moon_at': 'bottom_left', 'moon_size': 1.0, 'clock_format': '', 'clock_detail': 'minutes', //
+      'clock_smooth': true, 'clock_xy': null, 'moon_xy': null, 'clock_font': '', 'date_size': 0.38,
+    },
     'music': {'path': null, 'offset': 0.0, 'beats': <double>[], 'mute': false},
   };
   List<int> review = [20, 40];
@@ -82,6 +87,9 @@ class FakeEngine implements Engine {
         return {
           'edit': edit, 'set': set(), 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
           'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0,
+          'gaps': [
+            {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
+          ],
         };
       case 'frames':
         return {
@@ -113,6 +121,10 @@ class FakeEngine implements Engine {
             for (var y = 0; y < 33; y++) [for (var x = 0; x < 33; x++) (x + y).isEven],
           ],
         };
+      case 'fonts':
+        return [
+          {'name': 'Arial', 'path': r'C:\Windows\Fonts\arial.ttf'},
+        ];
       case 'exclude_review':
         review = [];
         emit({'event': 'edited', 'frames': true});

@@ -289,7 +289,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             r.draw_trail(t, &mut small, &get);
         }
         if p.view.projection != Projection::Full {
-            let time = p.set.files[(s.at.round() as usize).min(p.set.files.len() - 1)].time_ms;
+            let time = overlay::time_at(&p, s.at);
             r.set_overlay(overlay::key(&p.fx, time, spec.w, spec.h), || overlay::draw(&p.fx, time, spec.w, spec.h));
         }
         r.draw(&s, &target);

@@ -391,7 +391,7 @@ impl Painter {
             let full = want_sharp && self.big_ready(&s);
             let r = if full { self.big.as_mut().unwrap() } else { &mut self.r };
             if p.view.projection != Projection::Full {
-                let time = p.set.files[(s.at.round() as usize).min(p.set.files.len() - 1)].time_ms;
+                let time = overlay::time_at(p, s.at);
                 r.set_overlay(overlay::key(&p.fx, time, size.0, size.1), || overlay::draw(&p.fx, time, size.0, size.1));
             } else {
                 r.set_overlay(0, || (1, 1, vec![0; 4]));

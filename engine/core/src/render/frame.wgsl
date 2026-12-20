@@ -9,7 +9,7 @@ struct Params {
   look1: vec4f,            // warmth, tint, LUT amount, LUT size
   fx0: vec4f,              // covered angle below, trail on, cleanup width, remove passing
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
-  fx2: vec4f,              // cover direction, cover fill: ground, blur, dark
+  fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -93,6 +93,32 @@ fn covered(d: vec3f) -> f32 {
 }
 
 struct Spot { d: vec3f, dx: vec3f, dy: vec3f, bias: f32 }
+
+fn hash3(p: vec2f) -> vec3f {
+  let q = vec3f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3)), dot(p, vec2f(419.2, 371.9)));
+  return fract(sin(q) * 43758.5453);
+}
+
+// Smart fill: each cell of the hole takes a turned patch of the ground from a random place
+// around it. Seen from above, so the patches keep their size.
+fn ground_xy(d: vec3f) -> vec2f { return d.xz / max(1.0 - d.y, 1e-4); }
+fn patch_cell() -> f32 { return tan(0.5 * P.fx0.x) * 0.45; }
+fn from_ground(g: vec2f) -> vec3f {
+  let r2 = dot(g, g);
+  return vec3f(2.0 * g.x, r2 - 1.0, 2.0 * g.y) / (r2 + 1.0);
+}
+fn patch_source(d: vec3f, cell: vec2f) -> vec3f {
+  let h = hash3(cell);
+  let th = h.x * 6.2831853;
+  let dir = vec2f(cos(th), sin(th));
+  let reach = cover_reach(vec3f(dir.x, -1.0, dir.y));
+  let rr = tan(0.5 * min(reach, 2.6)) * (1.2 + 0.35 * h.y);
+  let c = patch_cell();
+  let off = ground_xy(d) - (cell + 0.5) * c;
+  let a = h.z * 6.2831853;
+  let turned = vec2f(off.x * cos(a) - off.y * sin(a), off.x * sin(a) + off.y * cos(a));
+  return from_ground(dir * rr + turned);
+}
 
 fn wrap(v: vec2f) -> vec2f { return vec2f(v.x - round(v.x), v.y); }
 
@@ -204,9 +230,25 @@ fn look(linear: vec3f) -> vec3f {
   var s = Spot(turn(l, d), turn(l, cover(ray(px + vec2f(1.0, 0.0)))), turn(l, cover(ray(px + vec2f(0.0, down)))), 0.0);
   let q = covered(c0);
   if (q < 1.0) {
-    s.bias = select(5.0 * (1.0 - smoothstep(0.0, 1.0, q)), 9.0 * (1.0 - smoothstep(0.75, 1.0, q)), P.fx2.y == 1.0);
+    s.bias = select(5.0 * (1.0 - smoothstep(0.0, 1.0, q)), 9.0 * (1.0 - smoothstep(0.75, 1.0, q)), P.fx2.y == 1.0 || P.fx2.y == 3.0);
   }
   var c = without_passing(s, mixed(s, 0u));
+  if (P.fx2.y == 4.0 && q < 1.0) {
+    let u = ground_xy(c0) / patch_cell() - 0.5;
+    let b = floor(u);
+    let f = smoothstep(vec2f(0.0), vec2f(1.0), fract(u));
+    let d1 = ray(px + vec2f(1.0, 0.0));
+    let d2 = ray(px + vec2f(0.0, down));
+    var acc = vec3f(0.0);
+    for (var k = 0u; k < 4u; k++) {
+      let o = vec2f(f32(k & 1u), f32(k >> 1u));
+      let w = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y);
+      let cell = b + o;
+      let sp = Spot(turn(l, patch_source(c0, cell)), turn(l, patch_source(d1, cell)), turn(l, patch_source(d2, cell)), 0.5);
+      acc += w * mixed(sp, 0u);
+    }
+    c = mix(acc, c, smoothstep(0.9, 1.0, q));
+  }
   c = cleaned(s, c);
   if (P.fx0.y > 0.0) {
     let t = textureSampleLevel(trail, smp, to_uv(s.d), 0.0).rgb;
@@ -215,6 +257,9 @@ fn look(linear: vec3f) -> vec3f {
   var o = look(c);
   if (P.fx2.y == 2.0 && q < 1.0) {
     o = mix(vec3f(0.012), o, smoothstep(0.93, 1.0, q));
+  }
+  if (P.fx2.y == 3.0 && q < 1.0) {
+    o = mix(o * 0.12, o, smoothstep(0.5, 1.0, q));
   }
   if (P.mode.z == 1u) {
     let x = select(px.x - P.fx1.x * P.size.x, px.y - P.fx1.x * P.size.y, P.fx1.z > 0.5);

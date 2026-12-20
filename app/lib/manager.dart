@@ -1,0 +1,304 @@
+/// Every photo at a glance, beside the picture: tick photos in or out, review doubtful ones,
+/// and choose how each gap is filled. It stays open while the rest of the app is used.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'engine.dart';
+import 'panels.dart' show reasonOf;
+import 'session.dart';
+import 'style.dart';
+
+enum _Show { all, review, out, gaps }
+
+/// Where a photo stands.
+enum PhotoState {
+  used,
+  review,
+  outByApp,
+  outByYou,
+  broken;
+
+  IconData get icon => switch (this) {
+    used => Icons.check_circle_outline,
+    review => Icons.help_outline,
+    outByApp => Icons.block,
+    outByYou => Icons.remove_circle_outline,
+    broken => Icons.broken_image_outlined,
+  };
+  Color get color => switch (this) {
+    used => Tone.aurora,
+    review => Tone.lamp,
+    outByApp => Tone.brake,
+    outByYou => Tone.fog,
+    broken => Tone.brake,
+  };
+  String get words => switch (this) {
+    used => 'In the video',
+    review => 'To review',
+    outByApp => 'Left out by the app',
+    outByYou => 'Left out by you',
+    broken => 'Damaged file',
+  };
+}
+
+PhotoState stateOf(Session s, Model m, int i) {
+  final f = s.frames!;
+  if (i < f.verdicts.length && f.verdicts[i]['reason'] == 'unreadable') return PhotoState.broken;
+  if (i >= f.used.length || f.used[i]) return m.review.contains(i) ? PhotoState.review : PhotoState.used;
+  return m.decisions['$i'] == false ? PhotoState.outByYou : PhotoState.outByApp;
+}
+
+class PhotoManager extends StatefulWidget {
+  const PhotoManager(this.s, {super.key});
+  final Session s;
+  @override
+  State<PhotoManager> createState() => _PhotoManagerState();
+}
+
+class _PhotoManagerState extends State<PhotoManager> {
+  _Show _show = _Show.all;
+  final _chosen = <int>{};
+  int? _anchor;
+  Session get s => widget.s;
+
+  List<int> _list(Model m) {
+    final f = s.frames;
+    if (f == null) return const [];
+    final n = math.min(m.count, f.used.length);
+    return switch (_show) {
+      _Show.all => [for (var i = 0; i < n; i++) i],
+      _Show.review => m.review,
+      _Show.out => [
+        for (var i = 0; i < n; i++)
+          if (!f.used[i]) i,
+      ],
+      _Show.gaps => const [],
+    };
+  }
+
+  void _tap(int i, List<int> list) {
+    final keys = HardwareKeyboard.instance;
+    setState(() {
+      if (keys.isShiftPressed && _anchor != null) {
+        final (a, b) = (list.indexOf(_anchor!), list.indexOf(i));
+        if (a >= 0 && b >= 0) _chosen.addAll(list.sublist(math.min(a, b), math.max(a, b) + 1));
+      } else if (keys.isControlPressed || keys.isMetaPressed) {
+        _chosen.contains(i) ? _chosen.remove(i) : _chosen.add(i);
+        _anchor = i;
+      } else {
+        _chosen
+          ..clear()
+          ..add(i);
+        _anchor = i;
+      }
+    });
+    s.seekPhoto(i.toDouble());
+  }
+
+  /// true keeps, false leaves out, null goes back to what the app decided.
+  void _decide(Iterable<int> photos, bool? keep) => s.edit({
+    'decisions': {for (final i in photos) '$i': keep},
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final m = s.model;
+    if (m == null || s.frames == null) return const SizedBox();
+    final list = _list(m);
+    final f = s.frames!;
+    final out = f.used.where((u) => !u).length;
+    final gaps = List<Json>.from((m.raw['gaps'] as List?) ?? const []);
+    return ColoredBox(
+      color: Tone.slate,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 4, 4),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text('Photo manager', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                ),
+                IconButton(tooltip: 'Close the photo manager', onPressed: () => s.showManager(false), icon: const Icon(Icons.close, size: 18)),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Choice<_Show>(
+              {_Show.all: 'All ${m.count}', _Show.review: 'To review ${m.review.length}', _Show.out: 'Left out $out', _Show.gaps: 'Gaps ${gaps.length}'},
+              _show,
+              (v) => setState(() => _show = v),
+            ),
+          ),
+          const SizedBox(height: 6),
+          if (_show != _Show.gaps) _bar(m, list),
+          const Divider(height: 1),
+          Expanded(child: _show == _Show.gaps ? _gaps(m, gaps) : _grid(m, list)),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar(Model m, List<int> list) {
+    final chosen = _chosen.where((i) => i < m.count).toList()..sort();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      child: chosen.isEmpty
+          ? Quiet(switch (_show) {
+              _Show.review => m.review.isEmpty ? 'Nothing to review.' : 'These stay in until you decide. Click to see one, Ctrl or Shift to pick several.',
+              _Show.out => 'Tick a photo to bring it back.',
+              _ => 'Tick or untick photos. Click one to see it, Ctrl or Shift to pick several.',
+            })
+          : Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('${chosen.length} picked', style: const TextStyle(fontSize: 13)),
+                SmallButton('Use', () => _decide(chosen, true), icon: Icons.check),
+                SmallButton('Leave out', () => _decide(chosen, false), icon: Icons.close),
+                SmallButton('As the app decided', () => _decide(chosen, null), icon: Icons.restart_alt),
+                SmallButton('Pick none', () => setState(_chosen.clear)),
+                if (_show == _Show.review) SmallButton('Pick all', () => setState(() => _chosen.addAll(list))),
+              ],
+            ),
+    );
+  }
+
+  Widget _grid(Model m, List<int> list) {
+    if (list.isEmpty) return const Center(child: Quiet('No photos here.'));
+    return ValueListenableBuilder(
+      valueListenable: s.status,
+      builder: (context, st, _) {
+        final here = st.photo.round();
+        return GridView.builder(
+          padding: const EdgeInsets.all(8),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, childAspectRatio: 1.32, mainAxisSpacing: 6, crossAxisSpacing: 6),
+          itemCount: list.length,
+          itemBuilder: (context, k) => _tile(m, list[k], list, here == list[k]),
+        );
+      },
+    );
+  }
+
+  Widget _tile(Model m, int i, List<int> list, bool here) {
+    final state = stateOf(s, m, i);
+    final img = s.thumbs[m.thumb(i)];
+    final f = s.frames!;
+    final inSection = i >= m.from && i < m.to;
+    final t = i < f.time.length ? DateTime.fromMillisecondsSinceEpoch(f.time[i], isUtc: true) : null;
+    final hm = t == null ? '' : '${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
+    final why = state == PhotoState.review || state == PhotoState.outByApp ? reasonOf(f.verdicts[i]) : state.words;
+    final used = state == PhotoState.used || state == PhotoState.review;
+    return Semantics(
+      label: 'Photo ${i + 1}, $hm, $why',
+      selected: _chosen.contains(i),
+      child: Material(
+        color: _chosen.contains(i) ? Tone.twilight.withValues(alpha: 0.35) : Tone.dusk,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(5),
+          side: BorderSide(color: here ? Tone.lamp : Colors.transparent, width: 2),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _tap(i, list),
+          child: Opacity(
+            opacity: inSection ? 1 : 0.45,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (img != null) RawImage(image: img, fit: BoxFit.cover) else const ColoredBox(color: Tone.ridge),
+                      if (!used) ColoredBox(color: Colors.black.withValues(alpha: 0.55)),
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        child: SizedBox(
+                          width: 30,
+                          height: 30,
+                          child: Checkbox(
+                            value: used,
+                            visualDensity: VisualDensity.compact,
+                            semanticLabel: used ? 'In the video' : 'Left out',
+                            onChanged: state == PhotoState.broken ? null : (v) => _decide([i], v == true ? (f.verdicts[i]['state'] == 'out' ? true : null) : false),
+                          ),
+                        ),
+                      ),
+                      if (state != PhotoState.used)
+                        Positioned(
+                          right: 4,
+                          top: 4,
+                          child: Container(
+                            decoration: const BoxDecoration(color: Tone.dusk, shape: BoxShape.circle),
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(state.icon, size: 15, color: state.color),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 3, 6, 4),
+                  child: Text(
+                    state == PhotoState.used ? '${i + 1}  $hm' : '${i + 1}  $why',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: state == PhotoState.used ? Tone.fog : state.color, fontFeatures: digits.fontFeatures),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _gaps(Model m, List<Json> gaps) {
+    if (gaps.isEmpty) return const Center(child: Quiet('No gaps: every photo in the section is used.'));
+    final auto = (m.edit['gap'] ?? m.raw['gap_auto']) == 'motion' ? 'motion' : 'fade';
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Quiet('Where photos were left out. Automatic fills up to 3 missing photos by $auto, and skips longer gaps. Change the default in the Photos panel.'),
+        const SizedBox(height: 8),
+        for (final g in gaps)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                InkWell(
+                  onTap: () => s.seekPhoto(num_(g['at']) - 1),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(() {
+                      final (a, n) = ((g['at'] as int) + 1, g['len'] as int);
+                      final where = n == 1 ? 'Photo $a missing' : 'Photos $a to ${a + n - 1} missing';
+                      return '$where, ${g['filled'] == true ? 'filled' : 'skipped'}';
+                    }(), style: const TextStyle(fontSize: 13)),
+                  ),
+                ),
+                Choice<String?>(
+                  const {null: 'Automatic', 'blend': 'Fade', 'motion': 'Motion', 'hold': 'Hold', 'close': 'Skip'},
+                  g['how'] as String?,
+                  (v) => s.edit({
+                    'gaps': {'${g['at']}': v},
+                  }),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}

@@ -24,11 +24,26 @@ class Take {
       useSpeed = j['use_speed'] as bool,
       from = num_(j['from']),
       to = num_(j['to']),
-      speed = num_(j['speed'], 1);
+      speed = num_(j['speed'], 1),
+      adjust = (j['adjust'] as Json?) ?? const {},
+      length = num_(j['length']);
   final int id;
   final String name;
   final bool enabled, useSpeed;
   final double smoothing, from, to, speed;
+
+  /// Changes made after recording, as the engine keeps them.
+  final Json adjust;
+
+  /// Photos the recording covers before trimming.
+  final double length;
+  double get shift => num_(adjust['shift']);
+  List<double> get trim => [
+    for (final v in (adjust['trim'] as List?) ?? const [0, 0]) num_(v),
+  ];
+
+  /// Where the recording starts on the timeline, before trimming.
+  double get rawFrom => from - trim[0];
 }
 
 /// The open project as the engine last described it.
@@ -239,9 +254,23 @@ class Session extends ChangeNotifier {
     if (t != null && !t.isActive) t.start();
   }
 
+  /// The move being recorded: where it started and where it pointed since.
+  double? recFrom;
+  final recPath = <(double, double, double)>[];
+
   void _beat(Duration _) {
     engine.tick();
     final s = engine.status();
+    if (s.recording) {
+      if (!status.value.recording) {
+        recFrom = s.photo;
+        recPath.clear();
+      }
+      if (recPath.isEmpty || recPath.last.$1 != s.photo) recPath.add((s.photo, s.yaw, s.pitch));
+    } else if (recFrom != null) {
+      recFrom = null;
+      recPath.clear();
+    }
     if (!s.same(status.value) || s.playing || s.recording) _quiet = 0;
     status.value = s;
     if (++_quiet > 40) _ticker?.stop();
@@ -286,8 +315,35 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  void togglePlay() => run('play', {'on': !status.value.playing});
-  void seekPhoto(double f) => run('seek_photo', {'f': f});
+  /// The photo manager, open beside the picture.
+  bool managerOpen = false;
+  void showManager(bool on) {
+    managerOpen = on;
+    notifyListeners();
+  }
+
+  /// While the Effects panel is open, the clock and moon can be dragged on the picture.
+  final arranging = ValueNotifier(false);
+
+  /// After looking around: glide back to the move instead of keeping the change for this moment.
+  final snapBack = ValueNotifier(false);
+
+  /// A look-around that changes only this moment. Lost on play and seek unless kept as a keyframe.
+  bool get changingMoment {
+    final (m, st) = (model, status.value);
+    return st.looking && !st.recording && m != null && (m.takes.any((t) => t.enabled) || m.keys.isNotEmpty);
+  }
+
+  void togglePlay() {
+    if (changingMoment) stopLooking();
+    run('play', {'on': !status.value.playing});
+  }
+
+  void seekPhoto(double f) {
+    if (changingMoment) stopLooking();
+    run('seek_photo', {'f': f});
+  }
+
   void setRate(double v) => run('rate', {'v': v});
 
   void toggleRecord() {
@@ -312,6 +368,10 @@ class Session extends ChangeNotifier {
   void lookEnded() {
     final (m, s) = (model, status.value);
     if (m == null || s.recording) return;
+    if (changingMoment && (snapBack.value || s.playing)) {
+      stopLooking();
+      return;
+    }
     if (m.takes.every((t) => !t.enabled) && m.keys.isEmpty) {
       final now = engine.status();
       edit({

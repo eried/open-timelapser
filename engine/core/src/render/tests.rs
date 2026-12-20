@@ -229,6 +229,28 @@ fn tripod_is_covered_by_ground() {
 }
 
 #[test]
+fn every_mount_fill_hides_it() {
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    let mut px = flat(1024, 512, [90, 80, 70]);
+    px[1024 * 4 * 480..].fill(255);
+    r.photos.put(&gpu(), 0, &px, &[]);
+    for (fill, want) in [(0.0, [90, 80, 70]), (1.0, [90, 80, 70]), (4.0, [90, 80, 70])] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        s.cover = 14.0;
+        s.cover_shape = [2.2, 30.0, fill];
+        let o = draw(&mut r, &s, 1024, 512);
+        assert!(near(at(&o, 500, 508), want, 12), "fill {fill}: {:?}", at(&o, 500, 508));
+    }
+    for fill in [2.0, 3.0] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        s.cover = 14.0;
+        s.cover_shape = [1.0, 0.0, fill];
+        let o = draw(&mut r, &s, 1024, 512);
+        assert!(at(&o, 500, 510).iter().take(3).all(|c| *c < 30), "fill {fill}: {:?}", at(&o, 500, 510));
+    }
+}
+
+#[test]
 fn motion_moves_the_sample_point() {
     let mut r = Renderer::new(gpu(), (1024, 512), 2);
     let mut px = flat(1024, 512, [0; 3]);
