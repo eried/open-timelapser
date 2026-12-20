@@ -1,0 +1,11 @@
+target/
+build/
+.dart_tool/
+*.log
+.playwright-mcp/
+/samples/
+/out/
+*.insv
+*.OSV
+*.LRF
+*.lrv
