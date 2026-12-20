@@ -4,9 +4,12 @@ use super::{Codec, Encoder, Spec};
 use crate::audio::RATE;
 use anyhow::{Context, Result};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use windows::core::{GUID, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+static DOOR: Mutex<()> = Mutex::new(());
 
 pub struct Writer {
     w: Option<IMFSinkWriter>,
@@ -14,6 +17,7 @@ pub struct Writer {
     audio: u32,
     fps: u64,
     sent: u64,
+    com: bool,
 }
 
 fn pair(a: u32, b: u32) -> u64 {
@@ -40,20 +44,30 @@ fn video_type(s: &Spec, sub: &GUID) -> windows::core::Result<IMFMediaType> {
 impl Writer {
     pub fn open(s: &Spec, path: &Path) -> Result<Writer> {
         unsafe {
+            // Intel's driver crashes when encoders open or close at the same moment, and when
+            // the media system restarts. So: one at a time, and started once for good.
+            static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
+            let _one = DOOR.lock().unwrap_or_else(|e| e.into_inner());
             // Balanced in Drop. A thread already set up another way still works.
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("Windows has no media support installed. On N editions, add the Media Feature Pack.")?;
-            let mut me = Writer { w: None, video: 0, audio: 0, fps: s.fps as u64, sent: 0 };
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            if let Err(e) = STARTED.get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string())) {
+                if com {
+                    CoUninitialize();
+                }
+                anyhow::bail!("Windows has no media support installed. On N editions, add the Media Feature Pack. ({e})");
+            }
+            let mut me = Writer { w: None, video: 0, audio: 0, fps: s.fps as u64, sent: 0, com };
             let mut last = None;
             for hardware in [true, false] {
                 match me.begin(s, path, hardware) {
                     Ok(()) => return Ok(me),
                     Err(e) => {
-                        me.w = None;
                         last.get_or_insert(e);
                     }
                 }
             }
+            // Drop takes the same lock.
+            drop(_one);
             let name = if s.codec == Codec::Hevc { "HEVC" } else { "H.264" };
             Err(last.unwrap()).with_context(|| format!("This computer could not start a {name} encoder for {} x {}.", s.w, s.h))
         }
@@ -126,18 +140,18 @@ impl Encoder for Writer {
         self.sent += n;
         Ok(())
     }
-    fn finish(mut self: Box<Self>) -> Result<()> {
-        let w = self.w.take().unwrap();
+    fn finish(self: Box<Self>) -> Result<()> {
+        let w = self.w.as_ref().unwrap();
         unsafe { w.Finalize().context("The video could not be finished. The disk may be full or disconnected.") }
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
+        let _one = DOOR.lock().unwrap_or_else(|e| e.into_inner());
         self.w = None;
-        unsafe {
-            let _ = MFShutdown();
-            CoUninitialize();
+        if self.com {
+            unsafe { CoUninitialize() };
         }
     }
 }
