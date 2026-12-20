@@ -9,7 +9,9 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Some("analyse") => analyse(&a[1], &a[2], &a[3])?,
-        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache>"),
+        Some("check") => check(&a[1])?,
+        Some("export") => export(&a[1..])?,
+        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache> | check <folder> | export <folder> <set stamp> <cache> <preset> <out.mp4> [<edit.json>]"),
     }
     Ok(())
 }
@@ -49,5 +51,46 @@ fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
         (d[d.len() / 2], d[d.len() * 95 / 100])
     };
     println!("ground flicker %: {:.2?} before, {:.2?} after (middle, 95%)", flick(&|i| a.stats[i].ground), flick(&|i| a.stats[i].ground * g[i][1]));
+    Ok(())
+}
+
+/// `edit.json` holds the parts of the project to change, for example {"view":{"yaw":90}}.
+fn export(a: &[String]) -> anyhow::Result<()> {
+    use otl_core::{export::*, ingest, project::Project, render::Gpu};
+    let set = otl_core::catalog::scan(&[PathBuf::from(&a[0])]).into_iter().find(|s| s.id.starts_with(a[1].as_str())).expect("no such set");
+    let cache = PathBuf::from(&a[2]).join(&set.id);
+    let analysis = ingest::run(&set, &cache, &Default::default(), &mut |_| {})?;
+    let mut p = Project::new(set);
+    if let Some(f) = a.get(5) {
+        let mut v = serde_json::to_value(&p)?;
+        merge(&mut v, serde_json::from_slice(&std::fs::read(f)?)?);
+        p = serde_json::from_value(v)?;
+        p.tidy();
+    }
+    let preset: Preset = serde_json::from_value(a[3].as_str().into())?;
+    let gpu = Gpu::new()?;
+    let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, out: &PathBuf::from(&a[4]) };
+    let r = run(&gpu, &job, &Default::default(), &mut |_, _| {})?;
+    println!("{}: {} pictures, {:.1} s of video in {:.1} s ({:.0} per second), {:.0} MB, on {}", r.path.display(), r.frames, r.seconds, r.took, r.frames as f64 / r.took, r.bytes as f64 / 1e6, gpu.name);
+    println!("{:.1?}", r.waits);
+    Ok(())
+}
+
+fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
+    match (a, b) {
+        // Choices such as {"rate": 30} are replaced whole.
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) if !(a.len() == 1 && b.len() == 1) => b.into_iter().for_each(|(k, v)| merge(a.entry(k).or_insert(serde_json::Value::Null), v)),
+        (a, b) => *a = b,
+    }
+}
+
+/// Decodes every photo in full.
+fn check(root: &str) -> anyhow::Result<()> {
+    use rayon::prelude::*;
+    let t = std::time::Instant::now();
+    let files: Vec<PathBuf> = otl_core::catalog::scan(&[PathBuf::from(root)]).into_iter().flat_map(|s| s.files).map(|f| f.path).collect();
+    let bad: Vec<String> = files.par_iter().filter_map(|f| otl_core::jpeg::decode(&std::fs::read(f).ok()?).err().map(|e| format!("{}: {e:#}", f.display()))).collect();
+    println!("{} photos in {:.1} s, {} damaged", files.len(), t.elapsed().as_secs_f32(), bad.len());
+    bad.iter().for_each(|b| println!("  {b}"));
     Ok(())
 }

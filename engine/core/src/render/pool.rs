@@ -2,12 +2,63 @@
 
 use super::{pass, pipeline, small_bind, Gpu};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// One picture as RGBA bytes.
 pub struct Image {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u8>,
+}
+
+/// A picture already in memory the GPU can read, so handing it over takes no time.
+/// Made on a background thread.
+pub struct Upload {
+    pub w: u32,
+    pub h: u32,
+    buf: wgpu::Buffer,
+    row: u32,
+    home: Arc<Uploads>,
+}
+
+/// Buffers that go round between the decoders and the GPU. Making a new 70 MB buffer for
+/// every photo would hold up everything else.
+#[derive(Default)]
+pub struct Uploads(Mutex<Vec<wgpu::Buffer>>);
+
+impl Uploads {
+    pub fn fill(self: &Arc<Self>, g: &Gpu, i: &Image) -> anyhow::Result<Upload> {
+        let row = (i.w * 4).next_multiple_of(256);
+        let size = (row * i.h) as u64;
+        let old = {
+            let mut v = self.0.lock().unwrap();
+            v.iter().position(|b| b.size() == size).map(|k| v.swap_remove(k))
+        };
+        let buf = old.unwrap_or_else(|| {
+            g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE, mapped_at_creation: true })
+        });
+        {
+            let mut m = buf.get_mapped_range_mut(..)?;
+            for (y, line) in i.px.chunks_exact(i.w as usize * 4).enumerate() {
+                let at = y * row as usize;
+                m.slice(at..at + line.len()).copy_from_slice(line);
+            }
+        }
+        buf.unmap();
+        Ok(Upload { w: i.w, h: i.h, buf, row, home: self.clone() })
+    }
+}
+
+impl Drop for Upload {
+    /// Goes back into the round as soon as the GPU is done reading.
+    fn drop(&mut self) {
+        let (b, home) = (self.buf.clone(), self.home.clone());
+        self.buf.map_async(wgpu::MapMode::Write, .., move |r| {
+            if r.is_ok() {
+                home.0.lock().unwrap().push(b);
+            }
+        });
+    }
 }
 
 pub struct Pool {
@@ -139,19 +190,39 @@ impl Pool {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        if let Some((p, bl, s)) = &self.mips {
-            let mut e = g.device.create_command_encoder(&Default::default());
-            for m in 1..self.tex.mip_level_count() {
-                let b = small_bind(g, bl, &self.level(l, m - 1), s);
-                let to = self.level(l, m);
-                let mut r = pass(&mut e, &to, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-                r.set_pipeline(p);
-                r.set_bind_group(0, &b, &[]);
-                r.draw(0..3, 0..1);
-            }
-            g.queue.submit([e.finish()]);
-        }
+        let mut e = g.device.create_command_encoder(&Default::default());
+        self.shrink(g, &mut e, l);
+        g.queue.submit([e.finish()]);
         l
+    }
+
+    pub fn put_upload(&mut self, g: &Gpu, key: u64, u: &Upload, keep: &[u32]) -> u32 {
+        assert_eq!((u.w, u.h), self.size(), "picture does not fit the store");
+        let l = self.claim(key, keep);
+        let mut at = self.tex.as_image_copy();
+        at.origin.z = l;
+        let mut e = g.device.create_command_encoder(&Default::default());
+        e.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo { buffer: &u.buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(u.row), rows_per_image: None } },
+            at,
+            wgpu::Extent3d { width: u.w, height: u.h, depth_or_array_layers: 1 },
+        );
+        self.shrink(g, &mut e, l);
+        g.queue.submit([e.finish()]);
+        l
+    }
+
+    /// Fills the smaller copies used when a picture is shown small.
+    fn shrink(&self, g: &Gpu, e: &mut wgpu::CommandEncoder, l: u32) {
+        let Some((p, bl, s)) = &self.mips else { return };
+        for m in 1..self.tex.mip_level_count() {
+            let b = small_bind(g, bl, &self.level(l, m - 1), s);
+            let to = self.level(l, m);
+            let mut r = pass(e, &to, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            r.set_pipeline(p);
+            r.set_bind_group(0, &b, &[]);
+            r.draw(0..3, 0..1);
+        }
     }
 
     /// Makes sure photos are here, loading the missing ones.

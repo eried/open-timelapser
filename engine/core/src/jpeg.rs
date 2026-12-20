@@ -16,14 +16,22 @@ pub fn decode(bytes: &[u8]) -> Result<Rgb> {
     if !has_end(bytes) {
         bail!("the photo is cut off");
     }
-    let opt = DecoderOptions::new_fast()
-        .set_strict_mode(true)
-        .set_max_width(20000)
-        .set_max_height(20000)
-        .jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opt);
-    let px = d.decode().map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let (w, h) = d.dimensions().context("no size")?;
+    let run = |strict: bool| {
+        let opt = DecoderOptions::new_fast()
+            .set_strict_mode(strict)
+            .set_max_width(20000)
+            .set_max_height(20000)
+            .jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opt);
+        d.decode().map(|px| (px, d.dimensions())).map_err(|e| format!("{e:?}"))
+    };
+    // Some Insta360 X5 photos carry one stray marker after a complete picture.
+    let (px, size) = match run(true) {
+        Err(e) if e.contains("after completed scan") => run(false),
+        r => r,
+    }
+    .map_err(|e| anyhow::anyhow!("the photo is damaged: {e}"))?;
+    let (w, h) = size.context("no size")?;
     if px.len() != w * h * 3 {
         bail!("the photo is incomplete");
     }

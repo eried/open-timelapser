@@ -3,7 +3,7 @@
 mod pool;
 pub mod shot;
 
-pub use pool::{Image, Pool};
+pub use pool::{Image, Pool, Upload, Uploads};
 pub use shot::{shot, Compare, Kind, Shot, Trail};
 
 use crate::jpeg::Rgb;

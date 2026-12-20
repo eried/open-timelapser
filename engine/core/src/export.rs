@@ -6,7 +6,7 @@ use crate::flow::{self, Flow};
 use crate::ingest::{self, Analysis};
 use crate::jpeg;
 use crate::project::{Project, Projection};
-use crate::render::{shot, Compare, Gpu, Image, Pool, Renderer, Shot};
+use crate::render::{shot, Compare, Gpu, Image, Pool, Renderer, Shot, Upload, Uploads};
 use crate::timeline::Timeline;
 use crate::{mp4tags, overlay};
 use anyhow::{bail, Context, Result};
@@ -62,6 +62,25 @@ pub struct Report {
     pub seconds: f64,
     pub took: f64,
     pub bytes: u64,
+    pub waits: Waits,
+}
+
+/// Seconds the drawing thread spent waiting, to see what limits the speed.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Waits {
+    pub photos: f64,
+    pub upload: f64,
+    pub gpu: f64,
+    pub encoder: f64,
+    /// Time inside the encoder, on its own thread.
+    pub encoding: f64,
+}
+
+fn timed<T>(to: &mut f64, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let r = f();
+    *to += t.elapsed().as_secs_f64();
+    r
 }
 
 pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
@@ -70,6 +89,12 @@ pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
     let mut px = vec![255u8; p.w * p.h * 4];
     px.chunks_exact_mut(4).zip(p.px.chunks_exact(3)).for_each(|(o, i)| o[..3].copy_from_slice(i));
     Ok(Image { w: size.0, h: size.1, px })
+}
+
+/// The whole photo, ready to hand to the GPU.
+fn full(g: &Gpu, up: &Arc<Uploads>, f: &Path, size: (u32, u32)) -> Result<Upload> {
+    let b = std::fs::read(f).with_context(|| format!("The photo {} is gone.", f.display()))?;
+    up.fill(g, &rgba(&b, size).with_context(|| format!("The photo {} could not be read.", f.display()))?)
 }
 
 pub fn preview_image(cache: &Path, i: usize, size: (u32, u32)) -> Result<Image> {
@@ -112,12 +137,12 @@ pub struct Job<'a> {
 pub fn run(gpu: &Arc<Gpu>, job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Report> {
     let part = job.out.with_extension("part.mp4");
     std::fs::create_dir_all(job.out.parent().context("no folder")?).with_context(|| format!("The folder for {} could not be created.", job.out.display()))?;
-    let r = write(gpu, job, &part, cancel, progress).and_then(|(frames, seconds, took)| {
+    let r = write(gpu, job, &part, cancel, progress).and_then(|(frames, seconds, took, waits)| {
         if job.preset == Preset::Full360 {
             mp4tags::mark_360(&part)?;
         }
         std::fs::rename(&part, job.out).context("The finished video could not be renamed.")?;
-        Ok(Report { path: job.out.into(), frames, seconds, took, bytes: std::fs::metadata(job.out)?.len() })
+        Ok(Report { path: job.out.into(), frames, seconds, took, bytes: std::fs::metadata(job.out)?.len(), waits })
     });
     if r.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -125,7 +150,7 @@ pub fn run(gpu: &Arc<Gpu>, job: &Job, cancel: &AtomicBool, progress: &mut dyn Fn
     r
 }
 
-fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(u64, f64, f64)> {
+fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(u64, f64, f64, Waits)> {
     let begun = Instant::now();
     let mut p = job.project.clone();
     job.preset.apply(&mut p);
@@ -151,18 +176,21 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     // The encoder keeps to its own thread, so drawing never waits for the disk.
     let (tx, rx) = sync_channel::<(Vec<u8>, Vec<i16>)>(3);
     let path = part.to_path_buf();
-    let writer = std::thread::spawn(move || -> Result<()> {
+    let writer = std::thread::spawn(move || -> Result<f64> {
         let mut e = encode::open(&spec, &path)?;
-        let mut n = 0;
+        let (mut n, mut spent) = (0, 0.0);
         for (v, s) in rx {
-            e.picture(&v, n)?;
+            timed(&mut spent, || e.picture(&v, n))?;
             if !s.is_empty() {
                 e.sound(&s)?;
             }
             n += 1;
         }
         // Cut short means cancelled or failed, and the file is thrown away anyway.
-        if n == total { e.finish() } else { Ok(()) }
+        if n == total {
+            timed(&mut spent, || e.finish())?;
+        }
+        Ok(spent)
     });
 
     let target = r.target(spec.w, spec.h);
@@ -175,9 +203,12 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let mut free: Vec<_> = (0..3).map(|_| (staging(spec.h), staging(spec.h / 2))).collect();
     let mut busy = VecDeque::new();
 
-    let mut photos: Ahead<usize, Image> = Ahead(HashMap::new());
+    let uploads = Arc::new(Uploads::default());
+    let mut photos: Ahead<usize, Upload> = Ahead(HashMap::new());
     let mut flows: Ahead<(usize, usize), Flow> = Ahead(HashMap::new());
-    let mut waiting: VecDeque<Shot> = VecDeque::new();
+    let mut waiting: VecDeque<(Shot, Vec<usize>)> = VecDeque::new();
+    // How many waiting pictures need each photo.
+    let mut wanted: HashMap<usize, u32> = HashMap::new();
     let mut planned = 0;
     // Each full photo is 70 MB in memory.
     let limit = rayon::current_num_threads().clamp(2, 20);
@@ -185,15 +216,20 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         use rayon::prelude::*;
         ids.par_iter().filter_map(|&i| Some((i, preview_image(job.cache, i, (2560, 1280)).ok()?))).collect()
     };
-    let drain = |b: &mut VecDeque<(Option<wgpu::SubmissionIndex>, (wgpu::Buffer, wgpu::Buffer), u64)>, free: &mut Vec<_>| -> Result<bool> {
+    let drain = |b: &mut VecDeque<(Option<wgpu::SubmissionIndex>, (wgpu::Buffer, wgpu::Buffer), u64)>, free: &mut Vec<_>, w: &mut Waits| -> Result<bool> {
         let (i, (y, uv), n) = b.pop_front().unwrap();
-        let mut v = gpu.map(&y, row, spec.w, spec.h, i)?;
-        v.extend(gpu.map(&uv, row, spec.w, spec.h / 2, None)?);
+        let v = timed(&mut w.gpu, || -> Result<Vec<u8>> {
+            let mut v = gpu.map(&y, row, spec.w, spec.h, i.clone())?;
+            v.extend(gpu.map(&uv, row, spec.w, spec.h / 2, i)?);
+            Ok(v)
+        })?;
         free.push((y, uv));
-        Ok(tx.send((v, sound_for(song.as_ref(), p.music.offset, n, total))).is_ok())
+        let s = sound_for(song.as_ref(), p.music.offset, n, total);
+        Ok(timed(&mut w.encoder, || tx.send((v, s))).is_ok())
     };
 
     let mut stopped = false;
+    let mut waits = Waits::default();
     for n in 0..total {
         if cancel.load(Ordering::Relaxed) {
             drop(tx);
@@ -202,12 +238,14 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         }
         while waiting.is_empty() || (planned < total && photos.0.len() < limit && waiting.len() < 120) {
             let s = make(planned);
-            for i in s.frames().into_iter().filter(|i| !r.photos.has(*i as u64) && waiting.iter().all(|w| !w.frames().contains(i))) {
-                let f = p.set.files[i].path.clone();
-                photos.start(i, move || {
-                    let b = std::fs::read(&f).with_context(|| format!("The photo {} is gone.", f.display()))?;
-                    rgba(&b, size).with_context(|| format!("The photo {} could not be read.", f.display()))
-                });
+            let ids = s.frames();
+            for &i in &ids {
+                let w = wanted.entry(i).or_default();
+                *w += 1;
+                if *w == 1 && !r.photos.has(i as u64) {
+                    let (f, g, u) = (p.set.files[i].path.clone(), gpu.clone(), uploads.clone());
+                    photos.start(i, move || full(&g, &u, &f, size));
+                }
             }
             for (x, y) in s.flows() {
                 if !r.has_flow((x, y)) {
@@ -215,23 +253,31 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
                     flows.start((x, y), move || motion(&c, &t, x, y));
                 }
             }
-            waiting.push_back(s);
+            waiting.push_back((s, ids));
             planned += 1;
         }
-        let s = waiting.pop_front().unwrap();
-        let ids = s.frames();
+        let (s, ids) = waiting.pop_front().unwrap();
         r.photos.touch(ids.iter().map(|i| *i as u64));
         for &i in &ids {
+            if let Some(w) = wanted.get_mut(&i) {
+                *w -= 1;
+                if *w == 0 {
+                    wanted.remove(&i);
+                }
+            }
             if r.photos.has(i as u64) {
                 continue;
             }
-            let img = match photos.take(i) {
+            let img = match timed(&mut waits.photos, || photos.take(i)) {
                 Some(v) => v?,
                 // Was in the store when planned, and has been replaced since.
-                None => rgba(&std::fs::read(&p.set.files[i].path)?, size)?,
+                None => full(gpu, &uploads, &p.set.files[i].path, size)?,
             };
             let keep: Vec<u32> = ids.iter().filter_map(|i| r.photos.layer(*i as u64)).collect();
-            r.photos.put(gpu, i as u64, &img.px, &keep);
+            timed(&mut waits.upload, || {
+                r.photos.put_upload(gpu, i as u64, &img, &keep);
+                drop(img);
+            });
         }
         for k in s.flows() {
             if !r.has_flow(k) {
@@ -247,7 +293,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             r.set_overlay(overlay::key(&p.fx, time, spec.w, spec.h), || overlay::draw(&p.fx, time, spec.w, spec.h));
         }
         r.draw(&s, &target);
-        if free.is_empty() && !drain(&mut busy, &mut free)? {
+        if free.is_empty() && !drain(&mut busy, &mut free, &mut waits)? {
             stopped = true;
             break;
         }
@@ -260,14 +306,14 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         progress(n + 1, total);
     }
     while !stopped && !busy.is_empty() {
-        stopped = !drain(&mut busy, &mut free)?;
+        stopped = !drain(&mut busy, &mut free, &mut waits)?;
     }
     drop(tx);
-    writer.join().map_err(|_| anyhow::anyhow!("the encoder stopped unexpectedly"))??;
+    waits.encoding = writer.join().map_err(|_| anyhow::anyhow!("the encoder stopped unexpectedly"))??;
     if stopped {
         bail!("the encoder stopped early");
     }
-    Ok((total, total as f64 / FPS as f64, begun.elapsed().as_secs_f64()))
+    Ok((total, total as f64 / FPS as f64, begun.elapsed().as_secs_f64(), waits))
 }
 
 /// The piece of the song that belongs to picture `n`, fading out over the last second.
