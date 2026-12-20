@@ -30,7 +30,7 @@ impl Rig {
         let last: Arc<Mutex<(u32, u32, Vec<u8>)>> = Default::default();
         let (e, l) = (events.clone(), last.clone());
         let out = Memory::new(gpu.clone(), move |w, h, b| *l.lock().unwrap() = (w, h, b));
-        let studio = Studio::new(dir.path().join("library"), gpu, Box::new(out), (1024, 512), 24, Arc::new(move |v| e.lock().unwrap().push(v)));
+        let studio = Studio::new(dir.path().join("library"), gpu.clone(), gpu, Box::new(out), (1024, 512), 24, Arc::new(move |v| e.lock().unwrap().push(v)));
         Rig { dir, studio, events, last }
     }
     fn ask(&self, v: Value) -> Result<Value, String> {

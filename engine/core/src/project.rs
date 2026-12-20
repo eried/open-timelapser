@@ -251,7 +251,7 @@ impl Project {
         let n = set.files.len() as u32;
         Project {
             version: VERSION,
-            name: set.stamp.clone(),
+            name: set.files.first().map_or_else(|| set.stamp.clone(), |f| crate::overlay::title(f.time_ms)),
             view: View { fov: if set.is_360 { 80.0 } else { 60.0 }, ..Default::default() },
             set: Arc::new(set),
             decisions: BTreeMap::new(),

@@ -1,0 +1,416 @@
+/// What the screens show and the actions they offer, on top of the engine.
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+
+import 'engine.dart';
+
+double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
+double log2(double v) => math.log(v) / math.ln2;
+double exp2(double v) => math.pow(2, v).toDouble();
+
+class Take {
+  Take(Json j)
+    : id = j['id'] as int,
+      name = j['name'] as String,
+      enabled = j['enabled'] as bool,
+      smoothing = num_(j['smoothing']),
+      useSpeed = j['use_speed'] as bool,
+      from = num_(j['from']),
+      to = num_(j['to']),
+      speed = num_(j['speed'], 1);
+  final int id;
+  final String name;
+  final bool enabled, useSpeed;
+  final double smoothing, from, to, speed;
+}
+
+/// The open project as the engine last described it.
+class Model {
+  Model(this.raw)
+    : edit = raw['edit'] as Json,
+      set = raw['set'] as Json,
+      takes = [for (final t in raw['edit']['takes'] as List) Take(t as Json)],
+      review = List<int>.from(raw['review'] as List);
+  final Json raw, edit, set;
+  final List<Take> takes;
+  final List<int> review;
+
+  int get count => set['count'] as int;
+  bool get is360 => set['is_360'] as bool;
+  bool get busy => raw['busy'] as bool;
+  int get ready => raw['ready'] as int;
+  String? get problem => raw['problem'] as String?;
+  double get duration => num_(raw['duration']);
+  double get rate => num_(raw['rate'], 30);
+  String get name => edit['name'] as String;
+  String get cache => raw['cache'] as String;
+  Json get view => edit['view'] as Json;
+  Json get align => edit['align'] as Json;
+  Json get light => edit['light'] as Json;
+  Json get look => edit['look'] as Json;
+  Json get fx => edit['fx'] as Json;
+  Json get music => edit['music'] as Json;
+  Json get speed => edit['speed'] as Json;
+  List<Json> get keys => List<Json>.from(edit['keys'] as List);
+  int get from => (edit['section'] as List)[0] as int;
+  int get to => (edit['section'] as List)[1] as int;
+  Json get decisions => edit['decisions'] as Json;
+
+  String thumb(int i) => '$cache/t${'$i'.padLeft(5, '0')}.jpg';
+  String preview(int i) => '$cache/p${'$i'.padLeft(5, '0')}.jpg';
+}
+
+/// Per-photo measurements.
+class Frames {
+  Frames(Json j)
+    : luma = _col(j['luma']),
+      sky = _col(j['sky']),
+      ground = _col(j['ground']),
+      sharp = _col(j['sharp']),
+      gain = _col(j['gain']),
+      pitch = _col(j['pitch']),
+      yaw = _col(j['yaw']),
+      roll = _col(j['roll']),
+      match = _col(j['match']),
+      used = List<bool>.from(j['used'] as List),
+      time = List<int>.from(j['time'] as List),
+      verdicts = List<Json>.from(j['verdicts'] as List),
+      errors = j['errors'] as Json;
+  static Float32List _col(dynamic v) => Float32List.fromList([for (final x in v as List) num_(x)]);
+  final Float32List luma, sky, ground, sharp, gain, pitch, yaw, roll, match;
+  final List<bool> used;
+  final List<int> time;
+  final List<Json> verdicts;
+  final Json errors;
+}
+
+class Curves {
+  Curves(Json j) : yaw = Frames._col(j['yaw']), pitch = Frames._col(j['pitch']), fov = Frames._col(j['fov']), speed = Frames._col(j['speed']);
+  final Float32List yaw, pitch, fov, speed;
+}
+
+class ExportState {
+  const ExportState({this.running = false, this.progress = 0, this.left = 0, this.item = 1, this.items = 1, this.done = const [], this.failed = const [], this.cancelled = false});
+  final bool running, cancelled;
+  final double progress, left;
+  final int item, items;
+  final List<Json> done;
+  final List<String> failed;
+}
+
+class Session extends ChangeNotifier {
+  Session(this.engine, {TickerProvider? vsync}) {
+    _sub = engine.events.listen(_event);
+    _ticker = vsync?.createTicker(_beat);
+    projects = List<Json>.from(engine.call('projects') as List);
+  }
+
+  final Engine engine;
+  late final StreamSubscription<Json> _sub;
+  Ticker? _ticker;
+
+  List<Json> projects = [];
+  List<Json>? sets;
+  bool scanning = false;
+  final strips = <String, List<String>>{};
+
+  Model? model;
+  Frames? frames;
+  Curves? curves;
+
+  /// Anything the user should read. Cleared when shown.
+  final notice = ValueNotifier<String?>(null);
+  final status = ValueNotifier(const Status());
+  final export = ValueNotifier(const ExportState());
+
+  /// Short text about background work, or null.
+  String? working;
+  bool cardGone = false;
+  int? selectedTake;
+  Json compare = const {'mode': 'off'};
+
+  // --- engine events ---------------------------------------------------------
+
+  void _event(Json e) {
+    switch (e['event']) {
+      case 'sets':
+        scanning = false;
+        sets = List<Json>.from(e['sets'] as List);
+        for (final s in sets!) {
+          run('strip', {'set': s['id']});
+        }
+      case 'strip':
+        strips[e['set'] as String] = List<String>.from(e['files'] as List);
+      case 'opened':
+        compare = const {'mode': 'off'};
+        selectedTake = null;
+        _read(all: true);
+      case 'progress':
+        final (done, total) = (e['done'] as int, e['total'] as int);
+        working = done < total ? 'Reading photos, $done of $total' : null;
+        _read(all: true);
+      case 'aligning':
+        final (done, total) = (e['done'] as int, e['total'] as int);
+        working = done < total ? 'Aligning, $done of $total' : null;
+      case 'ready':
+        working = null;
+        _read(all: true);
+      case 'edited':
+        _read(all: e['frames'] == true);
+      case 'card_gone':
+        cardGone = true;
+      case 'card_back':
+        cardGone = false;
+      case 'take':
+        if (e['message'] != null) {
+          notice.value = e['message'] as String;
+        } else {
+          selectedTake = model?.takes.lastOrNull?.id;
+        }
+      case 'tool':
+        working = null;
+        if (e['message'] != null) notice.value = e['message'] as String;
+      case 'trouble':
+        notice.value = e['message'] as String;
+      case 'export':
+        _exportEvent(e);
+    }
+    notifyListeners();
+    poke();
+  }
+
+  void _exportEvent(Json e) {
+    final o = export.value;
+    ExportState next({bool running = true, double progress = 0, double left = 0, List<Json>? done, List<String>? failed, bool cancelled = false}) => ExportState(
+      running: running,
+      progress: progress,
+      left: left,
+      item: (e['item'] as int?) ?? o.item,
+      items: (e['items'] as int?) ?? o.items,
+      done: done ?? o.done,
+      failed: failed ?? o.failed,
+      cancelled: cancelled || o.cancelled,
+    );
+    export.value = switch (e['state']) {
+      'running' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), left: num_(e['left'])),
+      'done' => next(progress: 1, done: [...o.done, e['report'] as Json]),
+      'failed' => next(failed: [...o.failed, e['message'] as String]),
+      'cancelled' => next(cancelled: true),
+      _ => next(running: false, progress: 1),
+    };
+  }
+
+  void _read({bool all = false}) {
+    try {
+      model = Model(engine.call('project') as Json);
+      if (model!.problem == null) {
+        if (all || frames == null) {
+          frames = Frames(engine.call('frames') as Json);
+        }
+        curves = Curves(engine.call('curves', {'n': 600}) as Json);
+      }
+    } on EngineError {
+      model = null;
+      frames = null;
+      curves = null;
+    }
+  }
+
+  // --- the beat of the screen --------------------------------------------------
+
+  int _quiet = 0;
+
+  /// Keeps the preview and the playhead moving. Stops by itself when all is still.
+  void poke() {
+    _quiet = 0;
+    final t = _ticker;
+    if (t != null && !t.isActive) t.start();
+  }
+
+  void _beat(Duration _) {
+    engine.tick();
+    final s = engine.status();
+    if (!s.same(status.value) || s.playing || s.recording) _quiet = 0;
+    status.value = s;
+    if (++_quiet > 40) _ticker?.stop();
+  }
+
+  // --- actions -----------------------------------------------------------------
+
+  /// Runs a command and shows its error, if any. Returns null on error.
+  dynamic run(String op, [Json args = const {}]) {
+    try {
+      final r = engine.call(op, args);
+      poke();
+      return r;
+    } on EngineError catch (e) {
+      notice.value = e.message;
+      return null;
+    }
+  }
+
+  void edit(Json patch, {String? label}) => run('edit', {'patch': patch, 'label': ?label});
+
+  /// Marks the end of a drag, so the next one is its own undo step.
+  void settle() => run('settle');
+
+  void scan(List<String> folders) {
+    scanning = true;
+    sets = null;
+    strips.clear();
+    notifyListeners();
+    run('scan', {'folders': folders});
+  }
+
+  void closeProject() {
+    run('close');
+    model = null;
+    frames = null;
+    curves = null;
+    working = null;
+    cardGone = false;
+    thumbs.clear();
+    projects = List<Json>.from(engine.call('projects') as List);
+    notifyListeners();
+  }
+
+  void togglePlay() => run('play', {'on': !status.value.playing});
+  void seekPhoto(double f) => run('seek_photo', {'f': f});
+  void setRate(double v) => run('rate', {'v': v});
+
+  void toggleRecord() {
+    final on = !status.value.recording;
+    if (on && compare['mode'] != 'off') setCompare(const {'mode': 'off'});
+    run('record', {'on': on});
+  }
+
+  void setCompare(Json how) {
+    compare = how;
+    run('compare', {'how': how});
+    notifyListeners();
+  }
+
+  /// Looks somewhere else. Recorded while recording.
+  void look(double yaw, double pitch, double fov, [double roll = 0]) {
+    engine.look((yaw + 180) % 360 - 180, pitch.clamp(-90, 90), roll, fov.clamp(15, 140));
+    poke();
+  }
+
+  /// After looking around by hand. Without any move yet, this becomes the view.
+  void lookEnded() {
+    final (m, s) = (model, status.value);
+    if (m == null || s.recording) return;
+    if (m.takes.every((t) => !t.enabled) && m.keys.isEmpty) {
+      final now = engine.status();
+      edit({
+        'view': {'yaw': now.yaw, 'pitch': now.pitch, 'fov': now.fov},
+      }, label: 'view');
+      run('look', {'cam': null});
+    }
+  }
+
+  /// For changes that live only in the app, like the selected take.
+  void refreshScreens() => notifyListeners();
+
+  void stopLooking() => run('look', {'cam': null});
+
+  void decide(int photo, bool? keep) => edit({
+    'decisions': {'$photo': keep},
+  });
+
+  bool used(int i) {
+    final f = frames;
+    return f == null || i >= f.used.length || f.used[i];
+  }
+
+  void tool(String name, String doing, [Json args = const {}]) {
+    working = doing;
+    notifyListeners();
+    if (run('tool', {'name': name, ...args}) == null) {
+      // Started, or refused with a notice already shown.
+      if (notice.value != null) {
+        working = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  void startExport(List<String> presets, String folder) {
+    export.value = ExportState(running: true, items: presets.length);
+    try {
+      engine.call('export', {'presets': presets, 'folder': folder});
+    } on EngineError catch (e) {
+      export.value = ExportState(failed: [e.message]);
+    }
+  }
+
+  // --- small pictures ------------------------------------------------------------
+
+  late final thumbs = ThumbStore(() {
+    notifyListeners();
+  });
+
+  @override
+  void dispose() {
+    _sub.cancel();
+    _ticker?.dispose();
+    thumbs.clear();
+    super.dispose();
+  }
+}
+
+/// Film strip pictures, loaded when first asked for.
+class ThumbStore {
+  ThumbStore(this.arrived);
+  final VoidCallback arrived;
+  final _have = <String, ui.Image?>{};
+  bool _told = false;
+
+  ui.Image? operator [](String path) {
+    if (_have.containsKey(path)) {
+      final v = _have.remove(path);
+      _have[path] = v;
+      return v;
+    }
+    _have[path] = null;
+    _load(path);
+    return null;
+  }
+
+  Future<void> _load(String path) async {
+    try {
+      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes(), targetHeight: 64);
+      final image = (await codec.getNextFrame()).image;
+      codec.dispose();
+      if (!_have.containsKey(path)) return image.dispose();
+      _have[path] = image;
+      while (_have.length > 600) {
+        _have.remove(_have.keys.first)?.dispose();
+      }
+    } on Exception {
+      // Not written yet, or damaged. Asked for again later.
+      _have.remove(path);
+      return;
+    }
+    if (_told) return;
+    _told = true;
+    scheduleMicrotask(() {
+      _told = false;
+      arrived();
+    });
+  }
+
+  void clear() {
+    for (final i in _have.values) {
+      i?.dispose();
+    }
+    _have.clear();
+  }
+}

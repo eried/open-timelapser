@@ -1,4 +1,5 @@
 //! Direct3D 11 textures that both our Direct3D 12 renderer and Flutter can open.
+//! Flutter only takes blue-first pictures this way.
 
 use crate::render::Gpu;
 use anyhow::{Context, Result};
@@ -8,7 +9,7 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIResource};
 
 /// Three pictures taking turns, so the window never reads the one being drawn.
@@ -54,7 +55,7 @@ unsafe fn picture(gpu: &Gpu, d11: &ID3D11Device, d12: &windows::Win32::Graphics:
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
@@ -68,7 +69,7 @@ unsafe fn picture(gpu: &Gpu, d11: &ID3D11Device, d12: &windows::Win32::Graphics:
     let mut r: Option<ID3D12Resource> = None;
     d12.OpenSharedHandle(handle, &mut r)?;
     let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-    let (format, dimension) = (wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureDimension::D2);
+    let (format, dimension) = (wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureDimension::D2);
     // The D3D11 texture lives as long as its D3D12 twin does.
     let keep: wgpu::hal::DropCallback = Box::new(move || drop(t));
     let hal = wgpu::hal::dx12::Device::texture_from_raw(r.context("no shared texture")?, format, dimension, size, 1, 1, Some(keep));
@@ -145,7 +146,7 @@ mod tests {
                 })
                 .unwrap();
             let p = unsafe { outside(&gpu, h) };
-            assert!((p[0] as i32 - (i as f32 * 25.5) as i32).abs() <= 1 && p[2] == 255, "picture {i}: {p:?}");
+            assert!((p[2] as i32 - (i as f32 * 25.5) as i32).abs() <= 1 && p[0] == 255, "picture {i}: {p:?}");
         }
     }
 }

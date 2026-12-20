@@ -87,11 +87,12 @@ pub fn patch(a: &mut Value, b: Value) {
 }
 
 impl Studio {
-    /// `root` holds projects and copies. `photo` and `room` size the preview store.
-    pub fn new(root: PathBuf, gpu: Arc<Gpu>, out: Box<dyn Output>, photo: (u32, u32), room: u32, emit: Emit) -> Studio {
+    /// `root` holds projects and copies. The preview runs on `near`, exports on `gpu`.
+    /// `photo` and `room` size the preview store.
+    pub fn new(root: PathBuf, near: Arc<Gpu>, gpu: Arc<Gpu>, out: Box<dyn Output>, photo: (u32, u32), room: u32, emit: Emit) -> Studio {
         let late: Arc<Mutex<std::sync::Weak<Inner>>> = Default::default();
         let (l, e) = (late.clone(), emit.clone());
-        let viewer = Viewer::new(gpu.clone(), out, photo, room, move |n| match n {
+        let viewer = Viewer::new(near, out, photo, room, move |n| match n {
             Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
             Note::Recorded(s) => {
                 // Not on the preview thread, because adding the take talks to the viewer.

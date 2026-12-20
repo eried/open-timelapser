@@ -9,16 +9,31 @@ static FONT: &[u8] = include_bytes!("../assets/roboto-medium.ttf");
 pub fn lines(fx: &Effects, time_ms: i64) -> Vec<String> {
     let mut v = vec![];
     if fx.clock {
-        let m = time_ms.div_euclid(60_000);
-        v.push(format!("{:02}:{:02}", m.div_euclid(60).rem_euclid(24), m.rem_euclid(60)));
-        let (y, mo, d) = civil(time_ms.div_euclid(86_400_000));
-        const N: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-        v.push(format!("{d} {} {y}", N[mo as usize - 1]));
+        let (h, m) = hour(time_ms);
+        v.push(format!("{h:02}:{m:02}"));
+        v.push(day(time_ms));
     }
     if !fx.place.trim().is_empty() {
         v.push(fx.place.trim().to_string());
     }
     v
+}
+
+fn hour(time_ms: i64) -> (i64, i64) {
+    let m = time_ms.div_euclid(60_000);
+    (m.div_euclid(60).rem_euclid(24), m.rem_euclid(60))
+}
+
+fn day(time_ms: i64) -> String {
+    const N: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let (y, m, d) = civil(time_ms.div_euclid(86_400_000));
+    format!("{d} {} {y}", N[m as usize - 1])
+}
+
+/// A project name that also works as a file name.
+pub fn title(time_ms: i64) -> String {
+    let (h, m) = hour(time_ms);
+    format!("{}, {h:02}.{m:02}", day(time_ms))
 }
 
 fn civil(days: i64) -> (i64, u32, u32) {
@@ -133,6 +148,7 @@ mod tests {
         // 12 March 2026, 22:04.
         let t = 1_773_353_040_000;
         assert_eq!(lines(&fx, t), ["22:04", "12 March 2026", "Abisko"]);
+        assert_eq!(title(t), "12 March 2026, 22.04");
         assert_eq!(lines(&Effects::default(), t), Vec::<String>::new());
         assert_eq!(key(&Effects::default(), t, 10, 10), 0);
         assert_eq!(key(&fx, t, 10, 10), key(&fx, t + 30_000, 10, 10));

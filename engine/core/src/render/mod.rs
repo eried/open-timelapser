@@ -23,15 +23,34 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// The fastest one.
     pub fn new() -> Result<Arc<Gpu>> {
+        Self::on(None)
+    }
+
+    /// Names the graphics card, so the window and the engine can tell if they share one.
+    pub fn card(&self) -> i64 {
+        #[cfg(windows)]
+        if let Some(d) = unsafe { self.device.as_hal::<wgpu::hal::api::Dx12>() } {
+            let l = unsafe { d.raw_device().GetAdapterLuid() };
+            return (l.HighPart as i64) << 32 | l.LowPart as i64;
+        }
+        0
+    }
+
+    pub fn on(card: Option<i64>) -> Result<Arc<Gpu>> {
         let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY };
         let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
         d.backends = backends;
         let instance = wgpu::Instance::new(d);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
+        let adapter = match card {
+            None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            }))
+            .ok(),
+            Some(c) => pollster::block_on(instance.enumerate_adapters(backends)).into_iter().find(|a| card_of(a) == c),
+        }
         .context("No usable graphics processor was found.")?;
         let info = adapter.get_info();
         let have = adapter.limits();
@@ -106,6 +125,17 @@ impl Gpu {
     }
 }
 
+fn card_of(a: &wgpu::Adapter) -> i64 {
+    #[cfg(windows)]
+    if let Some(d) = unsafe { a.as_hal::<wgpu::hal::api::Dx12>() } {
+        if let Ok(i) = unsafe { d.as_raw().GetDesc1() } {
+            return (i.AdapterLuid.HighPart as i64) << 32 | i.AdapterLuid.LowPart as i64;
+        }
+    }
+    let _ = a;
+    0
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
@@ -149,6 +179,8 @@ pub fn extents(p: Projection, fov: f32, aspect: f32) -> [f32; 2] {
 /// The drawing programs and what they share.
 struct Pipes {
     main: wgpu::RenderPipeline,
+    /// The same for windows, which want blue first.
+    main_bgra: wgpu::RenderPipeline,
     lay: wgpu::RenderPipeline,
     luma: wgpu::RenderPipeline,
     chroma: wgpu::RenderPipeline,
@@ -213,6 +245,7 @@ impl Pipes {
         use wgpu::TextureFormat as F;
         Pipes {
             main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
+            main_bgra: pipe(&layout, &shader, "fs", F::Bgra8Unorm, None),
             lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
             luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
             chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
@@ -449,7 +482,8 @@ impl Renderer {
         let mut e = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-            r.set_pipeline(&self.gpu.pipes().main);
+            let all = self.gpu.pipes();
+            r.set_pipeline(if to.format() == wgpu::TextureFormat::Bgra8Unorm { &all.main_bgra } else { &all.main });
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..1);
         }
