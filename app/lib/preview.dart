@@ -147,6 +147,14 @@ class _PreviewState extends State<Preview> {
     );
   }
 
+  /// Buttons over the picture stay small, so a tall video keeps its view.
+  static final _small = FilledButton.styleFrom(
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    minimumSize: const Size(0, 32),
+    textStyle: const TextStyle(fontSize: 12.5),
+    visualDensity: VisualDensity.compact,
+  );
+
   /// Where a snapping spot is, as the engine places it.
   static Offset spotAt(String c, Size box) {
     final m = math.min(box.width, box.height) * 0.06;
@@ -273,15 +281,15 @@ class _PreviewState extends State<Preview> {
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton(onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
+                  FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
                   IconButton.filledTonal(
                     tooltip: 'Undo',
-                    style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
+                    style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow, minimumSize: const Size(32, 32), visualDensity: VisualDensity.compact),
                     onPressed: m.raw['undo'] == true ? () => s.run('undo') : null,
                     icon: const Icon(Icons.undo, size: 18),
                   ),
                   FilledButton.tonal(
-                    style: FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
+                    style: _small.merge(FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow)),
                     onPressed: s.stopLooking,
                     child: const Text('Back to the move'),
                   ),
