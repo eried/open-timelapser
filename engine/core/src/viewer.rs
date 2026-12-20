@@ -61,6 +61,13 @@ struct State {
     bench: Option<Vec<[f32; 2]>>,
 }
 
+/// A small copy of the picture for a phone, made only when asked for.
+#[derive(Default)]
+pub struct Tap {
+    pub want: bool,
+    pub picture: Option<crate::jpeg::Rgb>,
+}
+
 pub enum Note {
     /// A move was recorded.
     Recorded(Vec<Sample>),
@@ -68,6 +75,7 @@ pub enum Note {
 }
 
 pub struct Viewer {
+    pub tap: Arc<Mutex<Tap>>,
     link: Arc<(Mutex<State>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -90,8 +98,10 @@ impl Viewer {
         };
         let link = Arc::new((Mutex::new(st), Condvar::new()));
         let l = link.clone();
-        let thread = std::thread::Builder::new().name("preview".into()).spawn(move || Painter::new(gpu, out, l, size, room).run(&note)).unwrap();
-        Viewer { link, thread: Some(thread) }
+        let tap: Arc<Mutex<Tap>> = Default::default();
+        let t = tap.clone();
+        let thread = std::thread::Builder::new().name("preview".into()).spawn(move || Painter::new(gpu, out, l, size, room, t).run(&note)).unwrap();
+        Viewer { tap, link, thread: Some(thread) }
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -192,6 +202,10 @@ impl Viewer {
             s.dirty = true;
         })
     }
+    /// Draws again, for example because a phone wants to see it.
+    pub fn redraw(&self) {
+        self.with(|s| s.dirty = true)
+    }
     /// Starts measuring, or stops and returns drawing time and time between pictures in ms.
     pub fn bench(&self, on: bool) -> Vec<[f32; 2]> {
         self.with(|s| if on { s.bench.replace(vec![]) } else { s.bench.take() }).unwrap_or_default()
@@ -217,6 +231,8 @@ struct Painter {
     gpu: Arc<Gpu>,
     out: Box<dyn Output>,
     link: Arc<(Mutex<State>, Condvar)>,
+    tap: Arc<Mutex<Tap>>,
+    tapped: (Option<wgpu::Texture>, Instant),
     r: Renderer,
     /// Full-size photos, for a sharp picture while standing still.
     big: Option<Renderer>,
@@ -234,12 +250,14 @@ struct Painter {
 const IDLE: Duration = Duration::from_millis(180);
 
 impl Painter {
-    fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, link: Arc<(Mutex<State>, Condvar)>, size: (u32, u32), room: u32) -> Painter {
+    fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, link: Arc<(Mutex<State>, Condvar)>, size: (u32, u32), room: u32, tap: Arc<Mutex<Tap>>) -> Painter {
         Painter {
             r: Renderer::new(gpu.clone(), size, room),
             gpu,
             out,
             link,
+            tap,
+            tapped: (None, Instant::now()),
             big: None,
             small: None,
             uploads: Default::default(),
@@ -383,6 +401,20 @@ impl Painter {
                     r.draw(&s, to);
                 }) {
                     note(Note::Trouble(format!("{e:#}")));
+                }
+                // About 15 a second are enough for a phone.
+                if self.tap.lock().unwrap().want && (!playing || self.tapped.1.elapsed() > Duration::from_millis(60)) {
+                    let k = 640.0 / size.0.max(size.1) as f32;
+                    let small = (((size.0 as f32 * k).round() as u32 & !1).max(2), ((size.1 as f32 * k).round() as u32 & !1).max(2));
+                    let old = self.tapped.0.take().filter(|t| (t.width(), t.height()) == small);
+                    let t = old.unwrap_or_else(|| {
+                        self.gpu.texture(small.0, small.1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC)
+                    });
+                    r.draw(&s, &t);
+                    if let Ok(p) = r.read_rgb(&t) {
+                        *self.tap.lock().unwrap() = Tap { want: false, picture: Some(p) };
+                    }
+                    self.tapped = (Some(t), Instant::now());
                 }
             }
             let mut st = self.link.0.lock().unwrap();

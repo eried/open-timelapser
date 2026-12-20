@@ -266,3 +266,45 @@ fn nonsense_is_an_error_not_a_crash() {
     r.go(json!({"op": "record", "on": true}));
     assert!(!r.studio.viewer().status().playing);
 }
+
+#[test]
+fn a_phone_records_a_move() {
+    use tungstenite::Message;
+    let r = Rig::new(20);
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
+    let set = r.event("sets")["sets"][0]["id"].clone();
+    r.go(json!({"op": "open", "set": set}));
+    r.event("ready");
+    r.still();
+    let a = r.go(json!({"op": "remote", "on": true}));
+    assert!(a["qr"].as_array().unwrap().len() > 20);
+    let url = a["url"].as_str().unwrap();
+    let (host, key) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let (mut w, _) = tungstenite::connect(format!("ws://127.0.0.1:{}/ws/{key}", host.split_once(':').unwrap().1)).unwrap();
+    let mut say = |v: Value| w.send(Message::Text(v.to_string().into())).unwrap();
+    assert_eq!(r.event("remote")["linked"], true);
+    say(json!({"rate": 0.25}));
+    say(json!({"record": true}));
+    // Upright, turning right by 40 degrees.
+    for k in 0..=40 {
+        let (s, c) = (-(k as f32).to_radians() / 2.0).sin_cos();
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        say(json!({"q": [c * h, s * h, s * h, c * h]}));
+        r.run(0.02);
+    }
+    say(json!({"record": false}));
+    r.event("take");
+    let t = r.go(json!({"op": "project"}))["edit"]["takes"][0].clone();
+    assert!((t["speed"].as_f64().unwrap() - 0.25).abs() < 0.01, "{t}");
+    let c = r.go(json!({"op": "curves", "n": 200}))["yaw"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+    let turned = c[199] - c[0];
+    assert!((30.0..42.0).contains(&turned), "turned {turned}");
+    // The phone gets pictures.
+    let pic = (0..50).find_map(|_| match w.read() {
+        Ok(Message::Binary(b)) => Some(crate::jpeg::decode(&b).unwrap()),
+        _ => None,
+    });
+    assert!(pic.is_some_and(|p| p.w.max(p.h) == 640));
+    r.go(json!({"op": "remote", "on": false}));
+    while w.read().is_ok() {}
+}

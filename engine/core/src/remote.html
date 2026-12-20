@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>OpenTimelapser</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#171b22;color:#e9edf2;font:15px system-ui,sans-serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#pic{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative}
+#pic img{max-width:100%;max-height:100%;pointer-events:none}
+#note{position:absolute;left:24px;right:24px;text-align:center;color:#8d99aa}
+#bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:14px 18px 20px}
+button{background:#2b333f;color:inherit;border:0;border-radius:8px;min-height:48px;padding:0 16px;font:inherit}
+#rec{width:76px;height:76px;border-radius:50%;background:#ef6f61;border:5px solid #e9edf2}
+#rec.on{border-radius:22px}
+#speed{display:flex;align-items:center;gap:12px;padding:0 18px}
+input{flex:1;accent-color:#f3ae4b;height:40px}
+#v{width:52px;text-align:right;font-variant-numeric:tabular-nums}
+a{color:#f3ae4b;display:block;text-align:center;padding:10px}
+a[hidden]{display:none}
+#right{text-align:right}
+</style>
+<a id="app" hidden>Open in the app to steer by moving the phone</a>
+<div id="pic"><img id="img" alt=""><div id="note">Connecting</div></div>
+<div id="speed"><span>Speed</span><input id="rate" type="range" min="-2" max="2" step="0.01" value="0" aria-label="Playback speed"><span id="v">1.0x</span></div>
+<div id="bar"><div><button id="play">Play</button></div><button id="rec" aria-label="Record"></button><div id="right"><button id="mid">Recentre</button></div></div>
+<script>
+const $ = i => document.getElementById(i), key = "{KEY}";
+let ws, st = {}, held = false;
+const say = o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+const x = v => (v < 1 ? v.toFixed(2) : v.toFixed(1)) + "x";
+function link() {
+  ws = new WebSocket(`ws://${location.host}/ws/${key}`);
+  ws.binaryType = "blob";
+  ws.onmessage = e => {
+    if (typeof e.data !== "string") {
+      const u = URL.createObjectURL(e.data);
+      $("img").onload = () => { URL.revokeObjectURL(u); say({got: true}); };
+      $("img").src = u; $("note").textContent = "";
+      return;
+    }
+    st = JSON.parse(e.data);
+    $("rec").className = st.recording ? "on" : "";
+    $("rec").setAttribute("aria-label", st.recording ? "Stop" : "Record");
+    $("play").textContent = st.playing ? "Pause" : "Play";
+    if (!held) { $("rate").value = Math.log2(st.rate); $("v").textContent = x(st.rate); }
+    if (!st.open) $("note").textContent = "Open a timelapse on the computer.";
+  };
+  ws.onclose = () => { $("note").textContent = "Not connected. Trying again."; setTimeout(link, 1500); };
+}
+link();
+$("rec").onclick = () => say({record: !st.recording});
+$("play").onclick = () => say({play: !st.playing});
+$("mid").onclick = () => say({recentre: true});
+$("rate").oninput = e => { let v = +e.target.value; if (Math.abs(v) < .08) v = 0; $("v").textContent = x(2 ** v); say({rate: 2 ** v}); };
+$("rate").onpointerdown = () => held = true;
+$("rate").onpointerup = $("rate").onpointercancel = () => held = false;
+const at = new Map(), pic = $("pic");
+pic.onpointerdown = e => { pic.setPointerCapture(e.pointerId); at.set(e.pointerId, [e.clientX, e.clientY]); };
+pic.onpointerup = pic.onpointercancel = e => at.delete(e.pointerId);
+pic.onpointermove = e => {
+  const p = at.get(e.pointerId);
+  if (!p) return;
+  const n = [e.clientX, e.clientY], long = Math.max($("img").width, $("img").height) || 1;
+  if (at.size === 1) say({drag: [(n[0] - p[0]) / long, (n[1] - p[1]) / long]});
+  else {
+    const o = [...at].find(a => a[0] !== e.pointerId)[1], d = q => Math.hypot(q[0] - o[0], q[1] - o[1]);
+    if (d(p) > 10) say({zoom: d(n) / d(p)});
+  }
+  at.set(e.pointerId, n);
+};
+if (/Android/.test(navigator.userAgent)) {
+  $("app").hidden = false;
+  $("app").href = `intent://${location.host}/${key}#Intent;scheme=opentimelapser;package=org.opentimelapser.opentimelapser;end`;
+}
+</script>
+</html>

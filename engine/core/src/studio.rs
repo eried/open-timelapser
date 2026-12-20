@@ -6,6 +6,7 @@ use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
 use crate::project::{History, Key, Pace, Project, Sample, SpeedTrack, Take};
+use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
 use crate::timeline::{speed_at, Camera, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
@@ -59,6 +60,8 @@ struct Inner {
     open: Mutex<Option<Open>>,
     /// Held while a project is written, so a late save can't bring back a deleted one.
     saving: Mutex<()>,
+    remote: Mutex<Option<Remote>>,
+    steer: Mutex<Steer>,
     export: Mutex<Option<Arc<AtomicBool>>>,
     quit: AtomicBool,
 }
@@ -115,6 +118,8 @@ impl Studio {
             sets: Default::default(),
             open: Default::default(),
             saving: Default::default(),
+            remote: Default::default(),
+            steer: Default::default(),
             export: Default::default(),
             quit: AtomicBool::new(false),
         });
@@ -149,6 +154,9 @@ impl Drop for Studio {
         if let Some(c) = self.0.export.lock().unwrap().as_ref() {
             c.store(true, Ordering::Relaxed);
         }
+        // The phone link talks to us, so it ends first.
+        let r = self.0.remote.lock().unwrap().take();
+        drop(r);
         self.0.close();
         self.0.quit.store(true, Ordering::Relaxed);
     }
@@ -257,6 +265,18 @@ impl Inner {
                 if let Some(c) = self.export.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
                 }
+            }
+            "remote" if arg::<bool>(v, "on")? => {
+                let mut g = self.remote.lock().unwrap();
+                if g.is_none() {
+                    *g = Some(Remote::start(Arc::new(Link(Arc::downgrade(self))), self.viewer.tap.clone())?);
+                }
+                let r = g.as_ref().unwrap();
+                return Ok(json!({"url": r.url, "qr": r.qr()}));
+            }
+            "remote" => {
+                let r = self.remote.lock().unwrap().take();
+                drop(r);
             }
             "picture" => return self.picture(v),
             "tool" => self.tool(v)?,
@@ -738,6 +758,74 @@ impl Inner {
             me.emit(e);
         });
         Ok(())
+    }
+}
+
+/// The phone's side of the app. Does not keep the app alive.
+struct Link(std::sync::Weak<Inner>);
+
+impl Desk for Link {
+    fn said(&self, s: Said) {
+        let Some(i) = self.0.upgrade() else { return };
+        let v = &i.viewer;
+        if let Some(r) = s.rate {
+            v.rate(r);
+        }
+        if s.got == Some(true) && !v.status().playing {
+            // Standing still, the next picture comes only when something changes.
+            return;
+        }
+        let now = v.status();
+        let mut g = i.steer.lock().unwrap();
+        // Starts from what is on screen unless the view is already being steered.
+        if !now.looking {
+            g.from(now.cam);
+        }
+        if let Some(on) = s.play.filter(|on| !on || !now.recording) {
+            v.play(on);
+            // Playing shows the planned move, not where the phone points.
+            if on {
+                g.aim = false;
+                v.look(None);
+                return;
+            }
+        }
+        if let Some(on) = s.aim {
+            g.aim = on;
+            g.from(now.cam);
+        }
+        if s.recentre == Some(true) {
+            let home = i.with(|o| Ok(o.timeline()?.camera(now.photo)));
+            g.from(home.unwrap_or(now.cam));
+            g.aim = true;
+            v.look(Some(g.cam));
+        }
+        if let Some(on) = s.record {
+            // Recording follows the phone. Afterwards the take can be watched in peace.
+            g.aim = on;
+            if on {
+                g.from(now.cam);
+            }
+            v.record(on);
+            return;
+        }
+        if g.apply(&s) {
+            v.look(Some(g.cam));
+        }
+    }
+
+    fn told(&self) -> Told {
+        let none = Told { open: false, playing: false, recording: false, aim: false, rate: 1.0, t: 0.0, duration: 0.0 };
+        let Some(i) = self.0.upgrade() else { return none };
+        let s = i.viewer.status();
+        let aim = i.steer.lock().unwrap().aim;
+        Told { open: s.duration > 0.0, playing: s.playing, recording: s.recording, aim, rate: s.rate, t: s.t as f32, duration: s.duration as f32 }
+    }
+
+    fn linked(&self, on: bool) {
+        let Some(i) = self.0.upgrade() else { return };
+        i.viewer.redraw();
+        i.emit(json!({"event": "remote", "linked": on}));
     }
 }
 

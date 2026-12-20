@@ -13,6 +13,7 @@ pub mod mp4tags;
 pub mod overlay;
 pub mod present;
 pub mod project;
+pub mod remote;
 pub mod render;
 pub mod rot;
 pub mod studio;
