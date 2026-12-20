@@ -57,6 +57,8 @@ struct Inner {
     emit: Emit,
     sets: Mutex<Vec<SetInfo>>,
     open: Mutex<Option<Open>>,
+    /// Held while a project is written, so a late save can't bring back a deleted one.
+    saving: Mutex<()>,
     export: Mutex<Option<Arc<AtomicBool>>>,
     quit: AtomicBool,
 }
@@ -112,6 +114,7 @@ impl Studio {
             emit,
             sets: Default::default(),
             open: Default::default(),
+            saving: Default::default(),
             export: Default::default(),
             quit: AtomicBool::new(false),
         });
@@ -303,6 +306,7 @@ impl Inner {
         if self.lock().as_ref().is_some_and(|o| o.dir == dir) {
             self.close();
         }
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::remove_file(dir.join("project.json"))?;
         let _ = std::fs::remove_dir_all(dir.join("cache"));
         // Only goes when nothing else is in it.
@@ -311,6 +315,7 @@ impl Inner {
     }
 
     fn save(&self) {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let (p, at) = {
             let mut g = self.lock();
             let Some(o) = g.as_mut().filter(|o| o.unsaved) else { return };

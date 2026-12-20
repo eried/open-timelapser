@@ -349,12 +349,17 @@ impl Painter {
             }
             let s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
             let want_sharp = !playing && still.elapsed() >= IDLE;
-            self.request(&scene, &s, t, playing, rate, want_sharp);
+            let trail = s.trail.as_ref().map_or(vec![], |tr| self.r.trail_needs(tr));
+            // Long trails that start from nothing are drawn at once instead, with a pause.
+            let smooth = playing && trail.len() + 16 < self.r.photos.room() as usize;
+            self.request(&scene, &s, if smooth { &trail } else { &[] }, t, playing, rate, want_sharp);
             // Standing still waits for the right photos. Playing never waits.
             if !playing {
                 self.wait_for(&s);
             }
-            if let Some(tr) = &s.trail {
+            if let Some(tr) = s.trail.as_ref().filter(|_| smooth) {
+                self.r.draw_trail_from_here(tr);
+            } else if let Some(tr) = &s.trail {
                 let cache = scene.cache.clone();
                 let get = move |ids: &[usize]| {
                     use rayon::prelude::*;
@@ -424,9 +429,10 @@ impl Painter {
     }
 
     /// Starts loading what this picture and the next ones need.
-    fn request(&mut self, c: &Scene, s: &Shot, t: f64, playing: bool, rate: f32, full: bool) {
+    fn request(&mut self, c: &Scene, s: &Shot, trail: &[usize], t: f64, playing: bool, rate: f32, full: bool) {
         let room = self.r.photos.room() as usize;
         let mut ids = s.frames();
+        ids.extend(trail.iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>());
         let mut flows = s.flows();
         let ahead = if playing { 30 } else { 4 };
         for k in 1..ahead {

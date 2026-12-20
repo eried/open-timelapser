@@ -335,6 +335,27 @@ impl Renderer {
         self.overlay.0 = key;
     }
 
+    /// Photos this trail still has to be drawn from.
+    pub fn trail_needs(&self, t: &Trail) -> Vec<usize> {
+        if self.trail_key == t.key {
+            return vec![];
+        }
+        let done = |c: &[shot::TrailFrame]| c.len() >= t.block_len(c[0].index / BLOCK) && self.blocks.has(shot::hash(&c));
+        t.frames.chunk_by(|a, b| a.index / BLOCK == b.index / BLOCK).filter(|c| !done(c)).flatten().map(|f| f.index).collect()
+    }
+
+    /// Builds the star trail from photos that are already here. Without all of them, the
+    /// last one stays.
+    pub fn draw_trail_from_here(&mut self, t: &Trail) {
+        if self.trail_needs(t).iter().all(|i| self.photos.has(*i as u64)) {
+            // Stands in while the pool is lent out.
+            let none = Pool::new(&self.gpu, (1, 1), 1, wgpu::TextureFormat::Rgba8UnormSrgb, false);
+            let mut photos = std::mem::replace(&mut self.photos, none);
+            self.draw_trail(t, &mut photos, &|_| vec![]);
+            self.photos = photos;
+        }
+    }
+
     /// Builds the star trail picture. `get` loads photos that are not in `small` yet.
     pub fn draw_trail(&mut self, t: &Trail, small: &mut Pool, get: &(dyn Fn(&[usize]) -> Vec<(usize, Image)> + Sync)) {
         if t.frames.is_empty() || self.trail_key == t.key {
