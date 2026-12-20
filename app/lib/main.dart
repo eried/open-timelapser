@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
@@ -21,9 +22,32 @@ String libraryFolder() {
   return p.join(base, 'OpenTimelapser');
 }
 
+/// Choices kept between runs, such as the colours.
+File settingsFile() => File(p.join(libraryFolder(), 'settings.json'));
+
+void loadSettings() {
+  try {
+    final j = jsonDecode(settingsFile().readAsStringSync()) as Map;
+    palette.value = Palette.values.firstWhere((v) => v.name == j['colours'], orElse: () => Palette.night);
+  } on Object {
+    // None yet.
+  }
+}
+
+void saveSettings() {
+  try {
+    settingsFile()
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(jsonEncode({'colours': palette.value.name}));
+  } on Object {
+    // Kept for this run only.
+  }
+}
+
 /// Folders given on the command line are opened right away.
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  loadSettings();
   Engine? engine;
   String? trouble;
   try {
@@ -51,11 +75,30 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    palette.addListener(_recolour);
     if (!Platform.isAndroid) return;
     Phone.onLink(_link);
     Phone.firstLink().then((l) {
       if (l != null) _link(l);
     });
+  }
+
+  @override
+  void dispose() {
+    palette.removeListener(_recolour);
+    super.dispose();
+  }
+
+  /// Every widget reads its colours when built, so all of them are built again.
+  void _recolour() {
+    saveSettings();
+    setState(() {});
+    void mark(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(mark);
+    }
+
+    (context as Element).visitChildren(mark);
   }
 
   void _link(String text) {

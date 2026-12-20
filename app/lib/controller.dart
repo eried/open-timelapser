@@ -239,7 +239,7 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
                   child: Text(
                     _trouble ?? (_now.isEmpty ? 'Connecting' : 'Open a timelapse on the computer.'),
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: Tone.fog, fontSize: 15),
+                    style: TextStyle(color: Tone.fog, fontSize: 15),
                   ),
                 )
               : Image.memory(_pic!, gaplessPlayback: true, fit: BoxFit.contain, width: c.maxWidth, height: c.maxHeight, semanticLabel: 'Live picture'),
@@ -249,7 +249,7 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
     final rate = num_(_now['rate'], 1);
     final speed = Row(
       children: [
-        const Text('Speed', style: quiet),
+        Text('Speed', style: quiet),
         const SizedBox(width: 8),
         Expanded(child: SizedBox(height: 48, child: RateSlider(rate, (v) => _say({'rate': v})))),
         SizedBox(

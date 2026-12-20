@@ -6,23 +6,51 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Named after what they show: the night outside, and the things in it.
-abstract final class Tone {
-  static const dusk = Color(0xFF171B22); // window
-  static const slate = Color(0xFF1F252E); // panels
-  static const ridge = Color(0xFF2B333F); // raised, borders
-  static const fog = Color(0xFF8D99AA); // quiet text
-  static const snow = Color(0xFFE9EDF2); // text
-  static const lamp = Color(0xFFF3AE4B); // playhead, main action
-  static const aurora = Color(0xFF63CFA0); // light and sky
-  static const twilight = Color(0xFF91A4F2); // camera moves
-  static const brake = Color(0xFFEF6F61); // excluded, recording
+/// The app's colours: Night, or Day for bright rooms.
+enum Palette {
+  night([0xFF171B22, 0xFF1F252E, 0xFF2B333F, 0xFF8D99AA, 0xFFE9EDF2, 0xFFF3AE4B, 0xFF63CFA0, 0xFF91A4F2, 0xFFEF6F61]),
+  day([0xFFE9ECF1, 0xFFF8F9FB, 0xFFD3D9E1, 0xFF56606E, 0xFF161C26, 0xFFC0710A, 0xFF17805A, 0xFF4356BE, 0xFFC0392B]);
+
+  const Palette(this.c);
+  final List<int> c;
 }
 
+/// The colours chosen. Changing it redraws everything.
+final palette = ValueNotifier(Palette.night);
+
+/// Named after what they show: the night outside, and the things in it.
+abstract final class Tone {
+  static List<int> get _c => palette.value.c;
+  static Color get dusk => Color(_c[0]); // window
+  static Color get slate => Color(_c[1]); // panels
+  static Color get ridge => Color(_c[2]); // raised, borders
+  static Color get fog => Color(_c[3]); // quiet text
+  static Color get snow => Color(_c[4]); // text
+  static Color get lamp => Color(_c[5]); // playhead, main action
+  static Color get aurora => Color(_c[6]); // light and sky
+  static Color get twilight => Color(_c[7]); // camera moves
+  static Color get brake => Color(_c[8]); // excluded, recording
+  static bool get day => palette.value == Palette.day;
+}
+
+/// A button that switches between Night and Day colours.
+class PaletteButton extends StatelessWidget {
+  const PaletteButton({super.key});
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: Tone.day ? 'Night colours' : 'Day colours',
+    onPressed: () => palette.value = Tone.day ? Palette.night : Palette.day,
+    icon: Icon(Tone.day ? Icons.dark_mode_outlined : Icons.light_mode_outlined, size: 19),
+  );
+}
+
+/// Text on the main colour.
+Color get onLamp => Tone.day ? Colors.white : const Color(0xFF2A1C05);
+
 ThemeData appTheme() {
-  const scheme = ColorScheme.dark(
+  final scheme = (Tone.day ? ColorScheme.light : ColorScheme.dark)(
     primary: Tone.lamp,
-    onPrimary: Color(0xFF2A1C05),
+    onPrimary: onLamp,
     secondary: Tone.twilight,
     surface: Tone.slate,
     onSurface: Tone.snow,
@@ -32,27 +60,27 @@ ThemeData appTheme() {
   final base = ThemeData(colorScheme: scheme, scaffoldBackgroundColor: Tone.dusk, visualDensity: VisualDensity.compact);
   return base.copyWith(
     textTheme: base.textTheme.apply(bodyColor: Tone.snow, displayColor: Tone.snow),
-    dividerTheme: const DividerThemeData(color: Tone.ridge, space: 1),
+    dividerTheme: DividerThemeData(color: Tone.ridge, space: 1),
     switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A1C05) : Tone.snow),
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? onLamp : (Tone.day ? Colors.white : Tone.snow)),
       trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Tone.lamp : Tone.ridge),
       trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Tone.lamp : Tone.fog),
     ),
     tooltipTheme: const TooltipThemeData(waitDuration: Duration(milliseconds: 500)),
-    snackBarTheme: const SnackBarThemeData(
+    snackBarTheme: SnackBarThemeData(
       backgroundColor: Tone.ridge,
       contentTextStyle: TextStyle(color: Tone.snow),
       behavior: SnackBarBehavior.floating,
     ),
-    dialogTheme: const DialogThemeData(
+    dialogTheme: DialogThemeData(
       backgroundColor: Tone.slate,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10))),
     ),
   );
 }
 
-const digits = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
-const quiet = TextStyle(color: Tone.fog, fontSize: 12.5, height: 1.35);
+final digits = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+TextStyle get quiet => TextStyle(color: Tone.fog, fontSize: 12.5, height: 1.35);
 
 String clock(double seconds) {
   final s = seconds.isFinite ? seconds : 0.0;
@@ -155,7 +183,7 @@ class SpokenSlider extends StatefulWidget {
 }
 
 class _SpokenSliderState extends State<SpokenSlider> {
-  static const _inset = 10.0;
+  static final _inset = 10.0;
   bool _focused = false;
 
   double _snap(double v) {
@@ -333,10 +361,10 @@ class Quiet extends StatelessWidget {
 /// An icon button for scrolling lists. No tooltip, because its overlay breaks the
 /// accessibility tree on Windows when it scrolls away. Screen readers get the label.
 class ListIcon extends StatelessWidget {
-  const ListIcon(this.icon, this.label, this.onPressed, {super.key, this.color = Tone.fog});
+  const ListIcon(this.icon, this.label, this.onPressed, {super.key, this.color});
   final IconData icon;
   final String label;
-  final Color color;
+  final Color? color;
   final VoidCallback onPressed;
   @override
   Widget build(BuildContext context) => Semantics(
@@ -345,7 +373,7 @@ class ListIcon extends StatelessWidget {
     child: InkResponse(
       radius: 18,
       onTap: onPressed,
-      child: SizedBox.square(dimension: 32, child: Icon(icon, size: 17, color: color)),
+      child: SizedBox.square(dimension: 32, child: Icon(icon, size: 17, color: color ?? Tone.fog)),
     ),
   );
 }
@@ -359,7 +387,7 @@ class SmallButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = OutlinedButton.styleFrom(
       foregroundColor: Tone.snow,
-      side: const BorderSide(color: Tone.ridge),
+      side: BorderSide(color: Tone.ridge),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       textStyle: const TextStyle(fontSize: 12.5),

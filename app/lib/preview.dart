@@ -293,29 +293,37 @@ class _PreviewState extends State<Preview> {
           Positioned(
             left: 8,
             top: 8,
-            child: Material(
-              color: Tone.dusk.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(14),
-              child: Padding(
-                padding: const EdgeInsets.only(left: 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Comparing: ${switch (mode) {
-                        'split' => 'two photos',
-                        'difference' => 'difference',
-                        _ => 'before and after',
-                      }}',
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                    IconButton(
-                      tooltip: 'Stop comparing',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => s.setCompare(const {'mode': 'off'}),
-                      icon: const Icon(Icons.close, size: 16, color: Tone.lamp),
-                    ),
-                  ],
+            right: 8,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Material(
+                color: Tone.dusk.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(14),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    // Shrinks to its words, and never wider than the picture.
+                    children: [
+                      Flexible(
+                        child: Text(
+                          overflow: TextOverflow.ellipsis,
+                          'Comparing: ${switch (mode) {
+                            'split' => 'two photos',
+                            'difference' => 'difference',
+                            _ => 'before and after',
+                          }}',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Stop comparing',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => s.setCompare(const {'mode': 'off'}),
+                        icon: Icon(Icons.close, size: 16, color: Tone.lamp),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

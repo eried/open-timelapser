@@ -96,7 +96,7 @@ class _EditorState extends State<Editor> {
                       child: m.problem == null || m.duration > 0
                           ? Preview(s)
                           : Center(
-                              child: Text(m.problem!, style: const TextStyle(color: Tone.fog)),
+                              child: Text(m.problem!, style: TextStyle(color: Tone.fog)),
                             ),
                     ),
                   ),
@@ -170,7 +170,7 @@ class _EditorState extends State<Editor> {
                     isLabelVisible: (k == PanelKind.photos && s.model!.review.isNotEmpty) || (k == PanelKind.compare && comparing),
                     smallSize: 7,
                     backgroundColor: Tone.lamp,
-                    textColor: const Color(0xFF2A1C05),
+                    textColor: onLamp,
                     label: k == PanelKind.photos ? Text('${s.model!.review.length}') : null,
                     child: Container(
                       width: 40,
@@ -290,6 +290,7 @@ class _TopBar extends StatelessWidget {
               ],
             ),
           ),
+          if (!narrow) const PaletteButton(),
           IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: m.raw['undo'] == true ? () => s.run('undo') : null, icon: const Icon(Icons.undo, size: 19)),
           IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: m.raw['redo'] == true ? () => s.run('redo') : null, icon: const Icon(Icons.redo, size: 19)),
           const SizedBox(width: 8),
@@ -319,10 +320,10 @@ class _TopBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               child: Row(
                 children: [
-                  const Icon(Icons.crop, size: 16, color: Tone.fog),
+                  Icon(Icons.crop, size: 16, color: Tone.fog),
                   const SizedBox(width: 6),
                   Text(shape, style: const TextStyle(fontSize: 13)),
-                  const Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
+                  Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
                 ],
               ),
             ),
@@ -361,7 +362,7 @@ class Transport extends StatelessWidget {
               Text(narrow ? clock(st.t) : '${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
               if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
               if (!narrow) const Spacer(),
-              if (!narrow) const Text('Speed', style: quiet),
+              if (!narrow) Text('Speed', style: quiet),
               if (narrow) Expanded(child: RateSlider(st.rate, s.setRate)) else SizedBox(width: 190, child: RateSlider(st.rate, s.setRate)),
               SizedBox(width: 44, child: Text(times(st.rate), style: digits.copyWith(fontSize: 13))),
               // While recording, stopping is always at hand.

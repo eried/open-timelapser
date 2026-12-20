@@ -13,16 +13,16 @@ import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
 
-const _names = 76.0;
-const _ruler = 22.0;
-const _photos = 54.0;
-const _camera = 46.0;
-const _speed = 50.0;
-const _light = 54.0;
-const timelineHeight = _ruler + _photos + _camera + _speed + _light + 4;
+final _names = 76.0;
+final _ruler = 22.0;
+final _photos = 54.0;
+final _camera = 46.0;
+final _speed = 50.0;
+final _light = 54.0;
+final timelineHeight = _ruler + _photos + _camera + _speed + _light + 4;
 
 /// Speeds shown in the lane, as powers of two.
-const _low = -3.0, _high = 3.0;
+final _low = -3.0, _high = 3.0;
 
 enum _Grab { none, seek, from, to, point, pan, compare, trimFrom, trimTo, slide }
 
@@ -46,7 +46,7 @@ class TimelineViewState extends State<TimelineView> {
   double _grabbedAt = 0;
 
   /// The fewest photos across when zoomed in all the way.
-  static const closest = 2.0;
+  static final closest = 2.0;
 
   Session get s => widget.session;
 
@@ -82,7 +82,7 @@ class TimelineViewState extends State<TimelineView> {
   static double speedOf(double h, double y) => math.pow(2, _low + (1 - (y / h).clamp(0.0, 1.0)) * (_high - _low)).toDouble();
 
   bool get _speedOn => s.model?.speed['enabled'] == true;
-  static const _speedY = _ruler + _photos + _camera;
+  static final _speedY = _ruler + _photos + _camera;
 
   int _pointAt(Offset p) {
     if (!_speedOn || p.dy < _speedY || p.dy > _speedY + _speed) return -1;
@@ -376,7 +376,7 @@ class _Head extends CustomPainter {
     final c = st.recording ? Tone.brake : Tone.lamp;
     // The move being recorded grows in the Camera lane, with where it points.
     if (v.s.recFrom case final from? when st.recording) {
-      const top = _ruler + _photos + 4, h = _camera - 8;
+      final top = _ruler + _photos + 4, h = _camera - 8;
       final r = Rect.fromLTRB(v.xOf(from), top, math.max(x, v.xOf(from) + 2), top + h);
       canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(4)), Paint()..color = Tone.brake.withValues(alpha: 0.22));
       final path = Path();
@@ -401,7 +401,7 @@ class _Head extends CustomPainter {
       final flag = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(bx, 8), width: 15, height: 14), const Radius.circular(3));
       canvas.drawRRect(flag, Paint()..color = Tone.snow);
       (TextPainter(
-        text: const TextSpan(
+        text: TextSpan(
           text: 'B',
           style: TextStyle(color: Tone.dusk, fontSize: 10.5, fontWeight: FontWeight.w700),
         ),
@@ -431,7 +431,8 @@ class _Lanes extends CustomPainter {
   final TimelineViewState v;
 
   static final _text = <String, TextPainter>{};
-  void _write(Canvas c, String s, Offset at, {Color color = Tone.fog, double size = 10.5}) {
+  void _write(Canvas c, String s, Offset at, {Color? color, double size = 10.5}) {
+    color ??= Tone.fog;
     final t = _text.putIfAbsent('$s|${color.toARGB32()}|$size', () {
       if (_text.length > 400) _text.clear();
       return TextPainter(
@@ -506,8 +507,8 @@ class _Lanes extends CustomPainter {
   }
 
   void _strip(Canvas canvas, double w, Model m, Frames f, int first, int last) {
-    const top = _ruler + 2, h = _photos - 12;
-    const tw = h * 1.5;
+    final top = _ruler + 2, h = _photos - 12;
+    final tw = h * 1.5;
     final per = v._span / w * tw;
     // Steps of powers of two, so pictures stay put while zooming.
     var step = 1;
@@ -578,7 +579,7 @@ class _Lanes extends CustomPainter {
     if (c == null) return;
     final moved = m.takes.any((t) => t.enabled) || m.keys.isNotEmpty;
     if (!moved) {
-      _write(canvas, 'Still view. Press Record and drag the picture to film a move.', const Offset(10, _camera / 2 - 7));
+      _write(canvas, 'Still view. Press Record and drag the picture to film a move.', Offset(10, _camera / 2 - 7));
       return;
     }
     _curve(canvas, w, m, c.yaw, _camera, Tone.twilight);

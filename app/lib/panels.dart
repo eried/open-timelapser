@@ -89,7 +89,7 @@ class _PhotoRow extends StatelessWidget {
               width: 64,
               height: 32,
               fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => const SizedBox(width: 64, height: 32, child: ColoredBox(color: Tone.ridge)),
+              errorBuilder: (_, _, _) => SizedBox(width: 64, height: 32, child: ColoredBox(color: Tone.ridge)),
             ),
           ),
           const SizedBox(width: 10),
@@ -390,7 +390,7 @@ class _AreaPickerState extends State<AreaPicker> {
                   fit: BoxFit.fill,
                   gaplessPlayback: true,
                   cacheWidth: 640,
-                  errorBuilder: (_, _, _) => const ColoredBox(color: Tone.ridge),
+                  errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
                 ),
                 Positioned(
                   left: r.left * size.width,
@@ -486,7 +486,7 @@ class _Takes extends StatelessWidget {
                 style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
                 onPressed: s.toggleRecord,
                 icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
-                label: Text(st.recording ? 'Stop (R)' : 'Record a move (R)'),
+                label: Text(st.recording ? 'Stop$keyHint' : 'Record a move$keyHint'),
               ),
             ),
           ),
@@ -608,7 +608,7 @@ class _Keys extends StatelessWidget {
             onTap: () => s.seekPhoto(num_(k['f'])),
             child: Row(
               children: [
-                const Icon(Icons.diamond_outlined, size: 13, color: Tone.twilight),
+                Icon(Icons.diamond_outlined, size: 13, color: Tone.twilight),
                 const SizedBox(width: 8),
                 Expanded(child: Text('Photo ${num_(k['f']).round() + 1}', style: const TextStyle(fontSize: 13))),
                 Text('${num_(k['yaw']).round()}°, ${num_(k['pitch']).round()}°', style: quiet.merge(digits)),
@@ -628,6 +628,9 @@ class _Keys extends StatelessWidget {
     ],
   );
 }
+
+/// Keyboard letters are shown only where there is a keyboard.
+String get keyHint => Platform.isAndroid || Platform.isIOS ? '' : ' (R)';
 
 /// Whether the playhead sits on a keyframe.
 bool keyHere(Session s) {
@@ -1404,7 +1407,7 @@ class _CompareState extends State<_Compare> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Part('On the picture', [
+        Part('Compare', [
           Choice<String>(const {'off': 'Off', 'split': 'Two photos', 'difference': 'Difference', 'before': 'Before and after'}, mode, (v) {
             // Tall videos split above and below unless chosen otherwise.
             final down = how['down'] as bool? ?? num_(widget.m.view['aspect'], 1) < 1;

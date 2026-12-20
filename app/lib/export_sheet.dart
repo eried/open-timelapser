@@ -170,7 +170,7 @@ class _ExportSheetState extends State<ExportSheet> {
         for (final f in e.failed)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(f, style: const TextStyle(color: Tone.brake, fontSize: 13)),
+            child: Text(f, style: TextStyle(color: Tone.brake, fontSize: 13)),
           ),
         const SizedBox(height: 16),
         Row(
@@ -202,7 +202,7 @@ class _Done extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          const Icon(Icons.check_circle_outline, size: 18, color: Tone.aurora),
+          Icon(Icons.check_circle_outline, size: 18, color: Tone.aurora),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

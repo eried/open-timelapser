@@ -217,7 +217,7 @@ class _PhotoManagerState extends State<PhotoManager> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (img != null) RawImage(image: img, fit: BoxFit.cover) else const ColoredBox(color: Tone.ridge),
+                      if (img != null) RawImage(image: img, fit: BoxFit.cover) else ColoredBox(color: Tone.ridge),
                       if (!used) ColoredBox(color: Colors.black.withValues(alpha: 0.55)),
                       Positioned(
                         left: 0,
@@ -238,7 +238,7 @@ class _PhotoManagerState extends State<PhotoManager> {
                           right: 4,
                           top: 4,
                           child: Container(
-                            decoration: const BoxDecoration(color: Tone.dusk, shape: BoxShape.circle),
+                            decoration: BoxDecoration(color: Tone.dusk, shape: BoxShape.circle),
                             padding: const EdgeInsets.all(2),
                             child: Icon(state.icon, size: 15, color: state.color),
                           ),

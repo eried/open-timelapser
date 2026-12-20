@@ -1,0 +1,74 @@
+/// Pictures of every screen in Night and Day colours, for a person to look at.
+/// Runs only when OTL_SHOTS names a folder to write them to.
+library;
+
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/engine.dart';
+import 'package:opentimelapser/main.dart';
+import 'package:opentimelapser/panels.dart';
+import 'package:opentimelapser/style.dart';
+
+import 'fake.dart';
+
+void main() {
+  final dir = Platform.environment['OTL_SHOTS'];
+  if (dir == null) return;
+
+  setUpAll(() async {
+    final icons = File('${Platform.environment['FLUTTER_ROOT'] ?? r'D:\GitHub\flutter'}/bin/cache/artifacts/material_fonts/materialicons-regular.otf');
+    await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
+  });
+
+  Future<void> shoot(WidgetTester t, String name) async {
+    await t.pump(const Duration(milliseconds: 300));
+    final b = t.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
+    final img = await t.runAsync(() => b.toImage());
+    final png = await t.runAsync(() => img!.toByteData(format: ui.ImageByteFormat.png));
+    File('$dir/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+  }
+
+  for (final p in Palette.values) {
+    for (final (size, label) in const [(Size(1480, 940), 'desk'), (Size(412, 915), 'phone')]) {
+      testWidgets('${p.name} $label', (t) async {
+        palette.value = p;
+        addTearDown(() => palette.value = Palette.night);
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = size;
+        addTearDown(t.view.reset);
+        final e = FakeEngine();
+        e.edit['takes'] = <Json>[
+          {'id': 1, 'name': 'Take 1', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 20.0, 'to': 60.0, 'speed': 0.5},
+        ];
+        (e.edit['fx'] as Map)['clock'] = true;
+        (e.edit['fx'] as Map)['moon'] = true;
+        await t.pumpWidget(App(e));
+        await t.pump();
+        await shoot(t, '${p.name}-$label-home');
+        e.call('open', {'set': 'a'});
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        await shoot(t, '${p.name}-$label-photos');
+        for (final k in [PanelKind.move, PanelKind.speed, PanelKind.effects, PanelKind.compare]) {
+          final icon = find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon));
+          await t.ensureVisible(icon.last);
+          await t.tap(icon.last);
+          await t.pump(const Duration(milliseconds: 300));
+          if (k == PanelKind.compare) {
+            await t.tap(find.text('Two photos'));
+            await t.pump();
+          }
+          await shoot(t, '${p.name}-$label-${k.name}');
+        }
+        await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+        await shoot(t, '${p.name}-$label-manager');
+      });
+    }
+  }
+}

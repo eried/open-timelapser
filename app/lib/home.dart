@@ -75,9 +75,16 @@ class _HomeState extends State<Home> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(28, 40, 28, 28),
             children: [
-              const Text('OpenTimelapser', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w600)),
+              const Row(
+                children: [
+                  Expanded(
+                    child: Text('OpenTimelapser', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w600)),
+                  ),
+                  PaletteButton(),
+                ],
+              ),
               const SizedBox(height: 4),
-              const Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
+              Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
               const SizedBox(height: 20),
               Wrap(
                 spacing: 10,
@@ -150,9 +157,9 @@ class _Found extends StatelessWidget {
                                 File(strip[i]),
                                 fit: BoxFit.cover,
                                 gaplessPlayback: true,
-                                errorBuilder: (_, _, _) => const ColoredBox(color: Tone.ridge),
+                                errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
                               )
-                            : const ColoredBox(color: Tone.ridge),
+                            : ColoredBox(color: Tone.ridge),
                       ),
                   ],
                 ),
@@ -177,7 +184,7 @@ class _Found extends StatelessWidget {
                     ),
                     if (card) Text('Copies ${(num_(set['bytes']) / 1e9).toStringAsFixed(1)} GB to this computer', style: quiet),
                     const SizedBox(width: 14),
-                    const Icon(Icons.arrow_forward, size: 18, color: Tone.fog),
+                    Icon(Icons.arrow_forward, size: 18, color: Tone.fog),
                   ],
                 ),
               ),
@@ -229,7 +236,7 @@ class _Recent extends StatelessWidget {
               child: Image.file(
                 File(p['thumb'] as String),
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const ColoredBox(color: Tone.ridge),
+                errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
               ),
             ),
             Padding(
