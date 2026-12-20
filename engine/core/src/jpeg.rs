@@ -1,0 +1,256 @@
+//! JPEG decode, encode and resizing on plain byte buffers.
+
+use anyhow::{bail, Context, Result};
+use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+/// Tightly packed 8-bit RGB.
+#[derive(Clone)]
+pub struct Rgb {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u8>,
+}
+
+/// Fails on damaged or cut-off files instead of returning half a picture.
+pub fn decode(bytes: &[u8]) -> Result<Rgb> {
+    if !has_end(bytes) {
+        bail!("the photo is cut off");
+    }
+    let opt = DecoderOptions::new_fast()
+        .set_strict_mode(true)
+        .set_max_width(20000)
+        .set_max_height(20000)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opt);
+    let px = d.decode().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let (w, h) = d.dimensions().context("no size")?;
+    if px.len() != w * h * 3 {
+        bail!("the photo is incomplete");
+    }
+    Ok(Rgb { w, h, px })
+}
+
+/// Size of the working preview. Matches the one Insta360 X5 photos carry.
+pub const PREVIEW: (usize, usize) = (2560, 1280);
+
+/// The uncompressed 2560 x 1280 NV12 picture that Insta360 X5 photos store in their
+/// APP2 blocks, before the real image. Works on the first 5 MB of the file.
+pub fn embedded_preview(b: &[u8]) -> Option<Rgb> {
+    let (w, h) = PREVIEW;
+    let need = w * h * 3 / 2;
+    if b.len() < need || b[..2] != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut yuv = Vec::with_capacity(need);
+    let mut i = 2;
+    while yuv.len() < need {
+        let len = u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]) as usize;
+        match (*b.get(i)?, *b.get(i + 1)?) {
+            (0xFF, 0xE2) => yuv.extend_from_slice(b.get(i + 4..i + 2 + len)?),
+            (0xFF, 0xC0..=0xDF) => return None,
+            (0xFF, _) => {}
+            _ => return None,
+        }
+        i += 2 + len;
+    }
+    // A colour profile or HDR gain map also lives in APP2, but never fills exactly this size.
+    if yuv.len() != need || b.get(i + 1) == Some(&0xE2) {
+        return None;
+    }
+    let mut px = vec![0u8; w * h * 3];
+    let (luma, chroma) = yuv.split_at(w * h);
+    for y in 0..h {
+        let (l, c) = (&luma[y * w..], &chroma[y / 2 * w..]);
+        for (x, o) in px[y * w * 3..(y + 1) * w * 3].chunks_exact_mut(3).enumerate() {
+            let (l, u, v) = (l[x] as f32, c[x & !1] as f32 - 128.0, c[x | 1] as f32 - 128.0);
+            o[0] = (l + 1.402 * v) as u8;
+            o[1] = (l - 0.344 * u - 0.714 * v) as u8;
+            o[2] = (l + 1.772 * u) as u8;
+        }
+    }
+    Some(Rgb { w, h, px })
+}
+
+/// How much of the file `embedded_preview` needs.
+pub const EMBEDDED_HEAD: u64 = 5_000_000;
+
+/// The working preview of any photo, from the embedded picture when there is one.
+pub fn preview(b: &[u8]) -> Result<Rgb> {
+    if !has_end(b) {
+        bail!("the photo is cut off");
+    }
+    if let Some(p) = embedded_preview(b) {
+        return Ok(p);
+    }
+    let full = decode(b)?;
+    let w = PREVIEW.0.min(full.w);
+    let h = (full.h * w / full.w).max(1);
+    Ok(full.resize(w, h))
+}
+
+/// Cameras add data after the end marker, so look for the marker anywhere in the second half.
+fn has_end(b: &[u8]) -> bool {
+    b.len() > 4 && b[b.len() / 2..].windows(2).any(|w| w == [0xFF, 0xD9])
+}
+
+pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, quality).encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
+    Ok(out)
+}
+
+impl Rgb {
+    /// Averages 2 x 2 blocks.
+    pub fn half(&self) -> Rgb {
+        let (w, h) = (self.w / 2, self.h / 2);
+        let mut px = vec![0u8; w * h * 3];
+        for y in 0..h {
+            let a = &self.px[y * 2 * self.w * 3..];
+            let b = &self.px[(y * 2 + 1) * self.w * 3..];
+            for (x, o) in px[y * w * 3..(y + 1) * w * 3].chunks_exact_mut(3).enumerate() {
+                let i = x * 6;
+                for c in 0..3 {
+                    o[c] = ((a[i + c] as u32 + a[i + 3 + c] as u32 + b[i + c] as u32 + b[i + 3 + c] as u32 + 2) / 4) as u8;
+                }
+            }
+        }
+        Rgb { w, h, px }
+    }
+
+    /// Area average to any smaller size.
+    pub fn resize(&self, w: usize, h: usize) -> Rgb {
+        let mut px = vec![0u8; w * h * 3];
+        for y in 0..h {
+            let (y0, y1) = (y * self.h / h, ((y + 1) * self.h / h).max(y * self.h / h + 1));
+            for x in 0..w {
+                let (x0, x1) = (x * self.w / w, ((x + 1) * self.w / w).max(x * self.w / w + 1));
+                let mut s = [0u32; 3];
+                for yy in y0..y1 {
+                    for p in self.px[(yy * self.w + x0) * 3..(yy * self.w + x1) * 3].chunks_exact(3) {
+                        for c in 0..3 {
+                            s[c] += p[c] as u32;
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as u32;
+                for c in 0..3 {
+                    px[(y * w + x) * 3 + c] = ((s[c] + n / 2) / n) as u8;
+                }
+            }
+        }
+        Rgb { w, h, px }
+    }
+
+    pub fn gray(&self) -> Gray {
+        let px = self.px.chunks_exact(3).map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
+        Gray { w: self.w, h: self.h, px }
+    }
+}
+
+#[derive(Clone)]
+pub struct Gray {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<f32>,
+}
+
+impl Gray {
+    pub fn half(&self) -> Gray {
+        let (w, h) = (self.w / 2, self.h / 2);
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let (a, b) = (&self.px[y * 2 * self.w..], &self.px[(y * 2 + 1) * self.w..]);
+            px.extend((0..w).map(|x| (a[x * 2] + a[x * 2 + 1] + b[x * 2] + b[x * 2 + 1]) * 0.25));
+        }
+        Gray { w, h, px }
+    }
+
+    /// Box blur, repeated twice. Wraps left to right like a 360 picture does.
+    pub fn blur(&self, r: usize) -> Gray {
+        let mut a = self.clone();
+        for _ in 0..2 {
+            a = a.blur_rows(r).blur_cols(r);
+        }
+        a
+    }
+
+    fn blur_rows(&self, r: usize) -> Gray {
+        let (w, n) = (self.w, (2 * r + 1) as f32);
+        let mut px = vec![0.0; self.px.len()];
+        for (src, dst) in self.px.chunks_exact(w).zip(px.chunks_exact_mut(w)) {
+            let at = |i: isize| src[i.rem_euclid(w as isize) as usize];
+            let mut s: f32 = (-(r as isize)..=r as isize).map(at).sum();
+            for x in 0..w {
+                dst[x] = s / n;
+                s += at((x + r + 1) as isize) - at(x as isize - r as isize);
+            }
+        }
+        Gray { px, ..*self }
+    }
+
+    fn blur_cols(&self, r: usize) -> Gray {
+        let (w, h, n) = (self.w, self.h, (2 * r + 1) as f32);
+        let row = |y: isize| {
+            let y = y.clamp(0, h as isize - 1) as usize;
+            &self.px[y * w..(y + 1) * w]
+        };
+        let mut s = vec![0.0f32; w];
+        for y in -(r as isize)..=r as isize {
+            s.iter_mut().zip(row(y)).for_each(|(s, v)| *s += v);
+        }
+        let mut px = vec![0.0; self.px.len()];
+        for y in 0..h {
+            px[y * w..(y + 1) * w].iter_mut().zip(&s).for_each(|(o, s)| *o = s / n);
+            let (add, sub) = (row((y + r + 1) as isize), row(y as isize - r as isize));
+            for x in 0..w {
+                s[x] += add[x] - sub[x];
+            }
+        }
+        Gray { px, ..*self }
+    }
+
+    /// Bilinear sample. Wraps sideways, clamps at the poles.
+    #[inline]
+    pub fn at(&self, u: f32, v: f32) -> f32 {
+        let (fx, fy) = (u.floor(), v.floor());
+        let (ax, ay) = (u - fx, v - fy);
+        let x0 = (fx as isize).rem_euclid(self.w as isize) as usize;
+        let x1 = if x0 + 1 == self.w { 0 } else { x0 + 1 };
+        let y0 = (fy as isize).clamp(0, self.h as isize - 1) as usize;
+        let y1 = (fy as isize + 1).clamp(0, self.h as isize - 1) as usize;
+        let (a, b) = (&self.px[y0 * self.w..], &self.px[y1 * self.w..]);
+        (a[x0] * (1.0 - ax) + a[x1] * ax) * (1.0 - ay) + (b[x0] * (1.0 - ax) + b[x1] * ax) * ay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_off_jpeg_is_an_error_not_panic() {
+        let img: Vec<u8> = (0..256 * 128 * 3).map(|i| (i * 7 % 251) as u8).collect();
+        let j = encode(&img, 256, 128, 90).unwrap();
+        assert!(decode(&j).is_ok());
+        for cut in [0, 1, 10, 100, j.len() / 2, j.len() - 3] {
+            assert!(decode(&j[..cut]).is_err(), "cut at {cut}");
+        }
+        assert!(decode(&[0u8; 5000]).is_err());
+    }
+
+    #[test]
+    fn trailing_camera_data_is_fine() {
+        let mut j = encode(&vec![90; 64 * 32 * 3], 64, 32, 90).unwrap();
+        j.extend(vec![7u8; 300]);
+        assert!(decode(&j).is_ok());
+    }
+
+    #[test]
+    fn blur_keeps_the_mean_and_wraps() {
+        let mut g = Gray { w: 32, h: 16, px: vec![0.0; 512] };
+        g.px[8 * 32] = 100.0;
+        let b = g.blur(2);
+        assert!((b.px.iter().sum::<f32>() - 100.0).abs() < 0.1);
+        assert!(b.px[8 * 32 + 31] > 0.5);
+    }
+}
