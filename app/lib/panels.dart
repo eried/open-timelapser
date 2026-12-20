@@ -120,13 +120,7 @@ class _Review extends StatelessWidget {
         for (var i = m.from; i < math.min(m.to, f.used.length); i++)
           if (!f.used[i]) i,
     ];
-    Widget act(IconData icon, String tip, Color c, VoidCallback f) => IconButton(
-      tooltip: tip,
-      onPressed: f,
-      icon: Icon(icon, size: 18, color: c),
-      constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-      padding: EdgeInsets.zero,
-    );
+    Widget act(IconData icon, String tip, Color c, VoidCallback f) => ListIcon(icon, tip, f, color: c);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -585,11 +579,7 @@ class _Keys extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(child: Text('Photo ${num_(k['f']).round() + 1}', style: const TextStyle(fontSize: 13))),
                 Text('${num_(k['yaw']).round()}°, ${num_(k['pitch']).round()}°', style: quiet.merge(digits)),
-                IconButton(
-                  tooltip: 'Delete',
-                  onPressed: () => s.run('key_delete', {'f': k['f']}),
-                  icon: const Icon(Icons.close, size: 15, color: Tone.fog),
-                ),
+                ListIcon(Icons.close, 'Delete', () => s.run('key_delete', {'f': k['f']})),
               ],
             ),
           ),
@@ -789,12 +779,12 @@ class _Music extends StatelessWidget {
             Expanded(
               child: Text(song.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
             ),
-            IconButton(
-              tooltip: 'Remove the song',
-              onPressed: () => s.edit({
+            ListIcon(
+              Icons.close,
+              'Remove the song',
+              () => s.edit({
                 'music': {'path': null, 'beats': <double>[], 'offset': 0},
               }),
-              icon: const Icon(Icons.close, size: 16, color: Tone.fog),
             ),
           ],
         ),
@@ -906,12 +896,12 @@ class _Look extends StatelessWidget {
                 Expanded(
                   child: Text(lut.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
                 ),
-                IconButton(
-                  tooltip: 'Remove',
-                  onPressed: () => s.edit({
+                ListIcon(
+                  Icons.close,
+                  'Remove',
+                  () => s.edit({
                     'look': {'lut': null},
                   }),
-                  icon: const Icon(Icons.close, size: 16, color: Tone.fog),
                 ),
               ],
             ),
@@ -1109,7 +1099,8 @@ class _CompareState extends State<_Compare> {
           Part('Graphs', [
             Graph([(f.sky, Tone.aurora, 'Sky'), (f.ground, Tone.fog, 'Ground'), (f.luma, Tone.snow, 'Whole photo')], s: s, title: 'Brightness'),
             Graph([(f.yaw, Tone.twilight, 'Sideways'), (f.pitch, Tone.aurora, 'Up and down'), (f.roll, Tone.lamp, 'Rotation')], s: s, title: 'Movement in degrees'),
-            Graph([(f.match, Tone.twilight, 'Match'), (f.sharp, Tone.lamp, 'Sharpness')], s: s, title: 'Match and sharpness'),
+            Graph([(f.match, Tone.twilight, 'Match')], s: s, title: 'How well photos line up'),
+            Graph([(f.sharp, Tone.lamp, 'Sharpness')], s: s, title: 'Sharpness'),
           ]),
         ],
       ],

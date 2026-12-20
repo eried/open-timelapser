@@ -1,6 +1,9 @@
 /// Colours, type and the few controls shared by all panels.
 library;
 
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Named after what they show: the night outside, and the things in it.
@@ -30,13 +33,10 @@ ThemeData appTheme() {
   return base.copyWith(
     textTheme: base.textTheme.apply(bodyColor: Tone.snow, displayColor: Tone.snow),
     dividerTheme: const DividerThemeData(color: Tone.ridge, space: 1),
-    sliderTheme: base.sliderTheme.copyWith(
-      trackHeight: 3,
-      activeTrackColor: Tone.lamp,
-      inactiveTrackColor: Tone.ridge,
-      thumbColor: Tone.snow,
-      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A1C05) : Tone.snow),
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Tone.lamp : Tone.ridge),
+      trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Tone.lamp : Tone.fog),
     ),
     tooltipTheme: const TooltipThemeData(waitDuration: Duration(milliseconds: 500)),
     snackBarTheme: const SnackBarThemeData(
@@ -44,7 +44,10 @@ ThemeData appTheme() {
       contentTextStyle: TextStyle(color: Tone.snow),
       behavior: SnackBarBehavior.floating,
     ),
-    dialogTheme: const DialogThemeData(backgroundColor: Tone.slate),
+    dialogTheme: const DialogThemeData(
+      backgroundColor: Tone.slate,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10))),
+    ),
   );
 }
 
@@ -121,19 +124,126 @@ class Dial extends StatelessWidget {
       ),
       SizedBox(
         height: 26,
-        child: Slider(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: SpokenSlider(
+          label: label,
           value: value.clamp(min, max),
           min: min,
           max: max,
           divisions: divisions,
           onChanged: onChanged,
-          onChangeEnd: (_) => onEnd?.call(),
-          semanticFormatterCallback: show,
+          onEnd: onEnd,
+          show: show ?? (v) => '${(v * 100).round()}%',
         ),
       ),
     ],
   );
+}
+
+/// A slider that fills from zero, works with arrow keys and describes itself to screen
+/// readers. Flutter's own keeps an overlay open that breaks the accessibility tree on
+/// Windows.
+class SpokenSlider extends StatefulWidget {
+  const SpokenSlider({super.key, required this.label, required this.value, required this.min, required this.max, required this.show, this.onChanged, this.onEnd, this.divisions});
+  final String label;
+  final double value, min, max;
+  final int? divisions;
+  final String Function(double) show;
+  final ValueChanged<double>? onChanged;
+  final VoidCallback? onEnd;
+  @override
+  State<SpokenSlider> createState() => _SpokenSliderState();
+}
+
+class _SpokenSliderState extends State<SpokenSlider> {
+  static const _inset = 10.0;
+  bool _focused = false;
+
+  double _snap(double v) {
+    final w = widget;
+    if (w.divisions case final n?) v = w.min + ((v - w.min) / (w.max - w.min) * n).round() / n * (w.max - w.min);
+    return v.clamp(w.min, w.max);
+  }
+
+  void _go(double x, double width) => widget.onChanged!(_snap(widget.min + ((x - _inset) / math.max(1, width - 2 * _inset)).clamp(0.0, 1.0) * (widget.max - widget.min)));
+
+  void _step(int by) {
+    widget.onChanged!(_next(by));
+    widget.onEnd?.call();
+  }
+
+  double _next(int by) => _snap(widget.value + by * (widget.max - widget.min) / (widget.divisions ?? 50));
+
+  @override
+  Widget build(BuildContext context) {
+    final w = widget;
+    final on = w.onChanged != null;
+    return Semantics(
+      slider: true,
+      enabled: on,
+      label: w.label,
+      value: w.show(w.value),
+      increasedValue: w.show(_next(1)),
+      decreasedValue: w.show(_next(-1)),
+      onIncrease: on ? () => _step(1) : null,
+      onDecrease: on ? () => _step(-1) : null,
+      child: Focus(
+        canRequestFocus: on,
+        onFocusChange: (v) => setState(() => _focused = v),
+        onKeyEvent: (_, e) {
+          final by = switch (e.logicalKey) {
+            LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowUp => 1,
+            LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowDown => -1,
+            _ => 0,
+          };
+          if (by == 0 || e is KeyUpEvent || !on) return KeyEventResult.ignored;
+          _step(by);
+          return KeyEventResult.handled;
+        },
+        child: LayoutBuilder(
+          builder: (context, c) => GestureDetector(
+            excludeFromSemantics: true,
+            behavior: HitTestBehavior.opaque,
+            onTapUp: on
+                ? (d) {
+                    _go(d.localPosition.dx, c.maxWidth);
+                    w.onEnd?.call();
+                  }
+                : null,
+            onHorizontalDragStart: on ? (d) => _go(d.localPosition.dx, c.maxWidth) : null,
+            onHorizontalDragUpdate: on ? (d) => _go(d.localPosition.dx, c.maxWidth) : null,
+            onHorizontalDragEnd: on ? (_) => w.onEnd?.call() : null,
+            child: CustomPaint(
+              size: Size(c.maxWidth, 26),
+              painter: _Track((w.value - w.min) / (w.max - w.min), w.min < 0 && w.max > 0 ? -w.min / (w.max - w.min) : 0, _focused, _inset),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Track extends CustomPainter {
+  _Track(this.at, this.zero, this.focused, this.inset);
+  final double at, zero, inset;
+  final bool focused;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = size.height / 2;
+    double x(double v) => inset + v.clamp(0.0, 1.0) * (size.width - 2 * inset);
+    final pen = Paint()
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(x(0), y), Offset(x(1), y), pen..color = Tone.ridge);
+    canvas.drawLine(Offset(x(zero), y), Offset(x(at), y), pen..color = Tone.lamp);
+    if (zero > 0) canvas.drawRect(Rect.fromCenter(center: Offset(x(zero), y), width: 2, height: 9), Paint()..color = Tone.fog);
+    if (focused) canvas.drawCircle(Offset(x(at), y), 10, Paint()..color = Tone.lamp.withValues(alpha: 0.35));
+    canvas.drawCircle(Offset(x(at), y), 6, Paint()..color = Tone.snow);
+  }
+
+  @override
+  bool shouldRepaint(_Track o) => at != o.at || zero != o.zero || focused != o.focused;
 }
 
 class Toggle extends StatelessWidget {
@@ -217,6 +327,26 @@ class Quiet extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Text(text, style: quiet),
+  );
+}
+
+/// An icon button for scrolling lists. No tooltip, because its overlay breaks the
+/// accessibility tree on Windows when it scrolls away. Screen readers get the label.
+class ListIcon extends StatelessWidget {
+  const ListIcon(this.icon, this.label, this.onPressed, {super.key, this.color = Tone.fog});
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onPressed;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    child: InkResponse(
+      radius: 18,
+      onTap: onPressed,
+      child: SizedBox.square(dimension: 32, child: Icon(icon, size: 17, color: color)),
+    ),
   );
 }
 

@@ -132,33 +132,30 @@ class _EditorState extends State<Editor> {
   Widget _rail(Axis axis) {
     final items = [
       for (final k in PanelKind.values)
-        Tooltip(
-          message: k.label,
-          child: Semantics(
-            button: true,
-            selected: k == _panel,
-            label: k.label,
-            excludeSemantics: true,
-            child: InkWell(
-              onTap: () => setState(() => _panel = _panel == k ? null : k),
-              child: Container(
-                width: 68,
-                height: 52,
-                decoration: BoxDecoration(color: k == _panel ? Tone.slate : null),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Badge(
-                      isLabelVisible: k == PanelKind.photos && s.model!.review.isNotEmpty,
-                      backgroundColor: Tone.lamp,
-                      textColor: const Color(0xFF2A1C05),
-                      label: Text('${s.model!.review.length}'),
-                      child: Icon(k.icon, size: 19, color: k == _panel ? Tone.lamp : Tone.fog),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(k.label, style: TextStyle(fontSize: 11, color: k == _panel ? Tone.snow : Tone.fog)),
-                  ],
-                ),
+        Semantics(
+          button: true,
+          selected: k == _panel,
+          label: k.label,
+          excludeSemantics: true,
+          child: InkWell(
+            onTap: () => setState(() => _panel = _panel == k ? null : k),
+            child: Container(
+              width: 68,
+              height: 52,
+              decoration: BoxDecoration(color: k == _panel ? Tone.slate : null),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Badge(
+                    isLabelVisible: k == PanelKind.photos && s.model!.review.isNotEmpty,
+                    backgroundColor: Tone.lamp,
+                    textColor: const Color(0xFF2A1C05),
+                    label: Text('${s.model!.review.length}'),
+                    child: Icon(k.icon, size: 19, color: k == _panel ? Tone.lamp : Tone.fog),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(k.label, style: TextStyle(fontSize: 11, color: k == _panel ? Tone.snow : Tone.fog)),
+                ],
               ),
             ),
           ),
@@ -333,11 +330,14 @@ class Transport extends StatelessWidget {
               SizedBox(width: narrow ? 120 : 190, child: RateSlider(st.rate, s.setRate)),
               SizedBox(width: 44, child: Text(times(st.rate), style: digits.copyWith(fontSize: 13))),
               const SizedBox(width: 8),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
-                onPressed: s.toggleRecord,
-                icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
-                label: Text(st.recording ? 'Stop' : 'Record'),
+              SizedBox(
+                width: 116,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
+                  onPressed: s.toggleRecord,
+                  icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
+                  label: Text(st.recording ? 'Stop' : 'Record'),
+                ),
               ),
             ],
           ),
@@ -354,9 +354,13 @@ class RateSlider extends StatelessWidget {
   final ValueChanged<double> onChanged;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: 'Playback speed, also while recording',
-    child: Slider(min: -2, max: 2, value: log2(rate).clamp(-2, 2), semanticFormatterCallback: (v) => times(exp2(v)), onChanged: (v) => onChanged(v.abs() < 0.07 ? 1 : exp2(v))),
+  Widget build(BuildContext context) => SpokenSlider(
+    label: 'Playback speed, also while recording',
+    min: -2,
+    max: 2,
+    value: log2(rate).clamp(-2, 2),
+    show: (v) => times(exp2(v)),
+    onChanged: (v) => onChanged(v.abs() < 0.07 ? 1 : exp2(v)),
   );
 }
 

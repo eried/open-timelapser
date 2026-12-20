@@ -5,6 +5,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'bench.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
@@ -31,14 +32,14 @@ void main(List<String> args) {
   } on ArgumentError {
     trouble = 'The engine file is missing. Install the app again.';
   }
-  runApp(App(engine, trouble: trouble, folders: args.where((a) => Directory(a).existsSync()).toList()));
+  runApp(App(engine, trouble: trouble, args: args));
 }
 
 class App extends StatelessWidget {
-  const App(this.engine, {super.key, this.trouble, this.folders = const []});
+  const App(this.engine, {super.key, this.trouble, this.args = const []});
   final Engine? engine;
   final String? trouble;
-  final List<String> folders;
+  final List<String> args;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -53,15 +54,15 @@ class App extends StatelessWidget {
                 child: Text('OpenTimelapser could not start. ${trouble ?? ''}', textAlign: TextAlign.center),
               ),
             )
-          : Shell(engine!, folders),
+          : Shell(engine!, args),
     ),
   );
 }
 
 class Shell extends StatefulWidget {
-  const Shell(this.engine, this.folders, {super.key});
+  const Shell(this.engine, this.args, {super.key});
   final Engine engine;
-  final List<String> folders;
+  final List<String> args;
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -80,7 +81,9 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
     _life;
-    if (widget.folders.isNotEmpty) scheduleMicrotask(() => _session.scan(widget.folders));
+    final folders = widget.args.where((a) => Directory(a).existsSync()).toList();
+    if (folders.isNotEmpty) scheduleMicrotask(() => _session.scan(folders));
+    if (widget.args.contains('--bench')) scheduleMicrotask(() => bench(_session));
   }
 
   @override

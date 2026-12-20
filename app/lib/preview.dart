@@ -183,6 +183,8 @@ class _PreviewState extends State<Preview> {
             child: Center(
               child: Wrap(
                 spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
                 children: [
                   FilledButton(onPressed: () => s.run('key_here'), child: const Text('Keep this framing here')),
                   FilledButton.tonal(
