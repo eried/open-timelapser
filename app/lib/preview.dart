@@ -401,7 +401,8 @@ class _ArrangerState extends State<_Arranger> {
       ),
       Positioned(
         left: r.left,
-        top: r.top - 18,
+        // Below the box when there is no room above it.
+        top: r.top < 20 ? r.bottom + 3 : r.top - 18,
         child: IgnorePointer(
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),

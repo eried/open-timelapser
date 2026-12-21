@@ -97,14 +97,13 @@ void main() {
     expect(find.text('No timelapses here'), findsOneWidget);
   });
 
-  testWidgets('review: keep one, leave one out', (t) async {
+  testWidgets('photos panel counts, without repeating the photos', (t) async {
     await start(t);
     expect(find.text('2 to review'), findsOneWidget);
-    expect(find.text('Brighter than its neighbours by 30%'), findsNWidgets(2));
-    await t.tap(find.bySemanticsLabel('Keep').first);
-    await t.tap(find.bySemanticsLabel('Leave out').last);
-    expect(e.edit['decisions'], {'20': true, '40': false});
-    expect(find.text('Black photo'), findsOneWidget);
+    expect(find.text('1 left out'), findsOneWidget);
+    expect(find.text('Brighter than its neighbours by 30%'), findsNothing);
+    await t.tap(find.text('Keep all'));
+    expect(e.edit['decisions'], {'20': true, '40': true});
   });
 
   testWidgets('X leaves out the photo under the playhead', (t) async {
@@ -127,7 +126,7 @@ void main() {
 
   testWidgets('typing a place does not trigger shortcuts', (t) async {
     await start(t);
-    await panel(t, PanelKind.effects);
+    await panel(t, PanelKind.overlay);
     await t.tap(find.byType(TextField));
     await t.pump();
     await t.sendKeyEvent(LogicalKeyboardKey.keyX);
@@ -180,9 +179,9 @@ void main() {
 
   testWidgets('photo sections open the manager on their photos', (t) async {
     await start(t);
-    await t.tap(find.widgetWithText(SmallButton, 'Open').first);
+    await t.tap(find.text('2 to review'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Open beside the picture. Click to close.'), findsOneWidget);
+    expect(find.text('Open beside the picture'), findsOneWidget);
     expect(find.textContaining('These stay in until you decide. Click to see one'), findsOneWidget);
   });
 
@@ -262,7 +261,7 @@ void main() {
     await start(t);
     await t.sendKeyEvent(LogicalKeyboardKey.keyM);
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Open beside the picture. Click to close.'), findsOneWidget);
+    expect(find.text('Open beside the picture'), findsOneWidget);
     await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 1,')));
     await t.pump();
     await t.tap(find.text('Leave out'));
@@ -290,7 +289,7 @@ void main() {
 
   testWidgets('clock: formats, font, handles on the picture', (t) async {
     await start(t);
-    await panel(t, PanelKind.effects);
+    await panel(t, PanelKind.overlay);
     await t.ensureVisible(find.text('Clock'));
     await t.tap(find.text('Clock'));
     await t.pump();

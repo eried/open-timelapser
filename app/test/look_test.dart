@@ -55,7 +55,7 @@ void main() {
         await t.pump();
         await t.pump(const Duration(seconds: 1));
         await shoot(t, '${p.name}-$label-photos');
-        for (final k in [PanelKind.move, PanelKind.speed, PanelKind.effects, PanelKind.compare]) {
+        for (final k in [PanelKind.move, PanelKind.speed, PanelKind.effects, PanelKind.overlay, PanelKind.compare]) {
           final icon = find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon));
           await t.ensureVisible(icon.last);
           await t.tap(icon.last);

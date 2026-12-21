@@ -20,6 +20,7 @@ enum PanelKind {
   speed('Timing', Icons.schedule_outlined),
   look('Look', Icons.palette_outlined),
   effects('Effects', Icons.auto_awesome_outlined),
+  overlay('Overlay', Icons.layers_outlined),
   compare('Compare', Icons.vertical_split_outlined);
 
   const PanelKind(this.label, this.icon);
@@ -47,6 +48,7 @@ class SidePanel extends StatelessWidget {
           PanelKind.speed => [_Pace(s, m), _Speed(s, m), _Music(s, m)],
           PanelKind.look => [_Look(s, m)],
           PanelKind.effects => [_Effects(s, m)],
+          PanelKind.overlay => [_Overlay(s, m)],
           PanelKind.compare => [_Compare(s, m)],
         },
       ),
@@ -68,46 +70,6 @@ String reasonOf(Json v) {
   return a > 0.01 && (v['reason'] == 'brighter' || v['reason'] == 'darker') ? '$r by ${(a * 100).round()}%' : r;
 }
 
-class _PhotoRow extends StatelessWidget {
-  const _PhotoRow(this.s, this.i, this.text, this.actions);
-  final Session s;
-  final int i;
-  final String text;
-  final List<Widget> actions;
-  @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: () => s.seekPhoto(i.toDouble()),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: Image.file(
-              File(s.model!.thumb(i)),
-              width: 64,
-              height: 32,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => SizedBox(width: 64, height: 32, child: ColoredBox(color: Tone.ridge)),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Photo ${i + 1}', style: const TextStyle(fontSize: 12.5)),
-                Text(text, style: quiet.copyWith(fontSize: 11.5)),
-              ],
-            ),
-          ),
-          ...actions,
-        ],
-      ),
-    ),
-  );
-}
-
 class _Review extends StatelessWidget {
   const _Review(this.s, this.m);
   final Session s;
@@ -121,26 +83,31 @@ class _Review extends StatelessWidget {
         for (var i = m.from; i < math.min(m.to, f.used.length); i++)
           if (!f.used[i]) i,
     ];
-    Widget act(IconData icon, String tip, Color c, VoidCallback f) => ListIcon(icon, tip, f, color: c);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _ManagerTile(s),
-        Part(m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review', trailing: m.review.isEmpty ? null : _seeAll(s, 'review'), [
-          Quiet(m.review.isEmpty ? 'Photos that look odd next to their neighbours show up here.' : 'These stay in until you decide.'),
-          for (final i in m.review.take(40))
-            _PhotoRow(s, i, reasonOf(f!.verdicts[i]), [
-              act(Icons.check, 'Keep', Tone.aurora, () => s.decide(i, true)),
-              act(Icons.close, 'Leave out', Tone.brake, () => s.decide(i, false)),
-            ]),
-          if (m.review.length > 40) Quiet('And ${m.review.length - 40} more.'),
+        // The photos themselves are in the manager; here only how many, and what counts as odd.
+        Part('Photos', [
+          _Count(
+            m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review',
+            m.review.isEmpty ? 'Odd photos would show up here.' : 'They stay in until you decide.',
+            Icons.help_outline,
+            m.review.isEmpty ? null : () => s.showManager(true, show: 'review'),
+          ),
+          _Count(
+            out.isEmpty ? 'None left out' : '${out.length} left out',
+            'Press X to leave out or bring back the photo under the playhead.',
+            Icons.block,
+            out.isEmpty ? null : () => s.showManager(true, show: 'out'),
+          ),
           if (m.review.length > 1)
             Padding(
-              padding: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.only(top: 4, bottom: 6),
               child: Wrap(
                 spacing: 8,
                 children: [
-                  SmallButton('Leave all out', () => s.run('exclude_review')),
+                  SmallButton('Leave all to review out', () => s.run('exclude_review')),
                   SmallButton(
                     'Keep all',
                     () => s.edit({
@@ -161,19 +128,42 @@ class _Review extends StatelessWidget {
           ),
         ]),
         const Divider(),
-        Part(out.isEmpty ? 'No photos left out' : '${out.length} left out', trailing: out.isEmpty ? null : _seeAll(s, 'out'), [
-          const Quiet('Press X to leave out or bring back the photo under the playhead.'),
-          for (final i in out.take(60))
-            _PhotoRow(s, i, m.decisions['$i'] == false ? 'Left out by you' : reasonOf(f!.verdicts[i]), [
-              if (f!.verdicts[i]['reason'] != 'unreadable')
-                act(Icons.undo, 'Bring back', Tone.fog, () => s.decide(i, m.decisions['$i'] == false && f.verdicts[i]['state'] != 'out' ? null : true)),
-            ]),
-          if (out.length > 60) Quiet('And ${out.length - 60} more.'),
-        ]),
-        const Divider(),
       ],
     );
   }
+}
+
+/// A count that opens the photo manager on those photos.
+class _Count extends StatelessWidget {
+  const _Count(this.title, this.note, this.icon, this.onTap);
+  final String title, note;
+  final IconData icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    borderRadius: BorderRadius.circular(6),
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: onTap == null ? Tone.fog : Tone.lamp),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                Text(note, style: TextStyle(fontSize: 12, color: Tone.fog)),
+              ],
+            ),
+          ),
+          if (onTap != null) Icon(Icons.chevron_right, size: 18, color: Tone.fog),
+        ],
+      ),
+    ),
+  );
 }
 
 class _Section extends StatelessWidget {
@@ -1014,34 +1004,14 @@ class _Look extends StatelessWidget {
   }
 }
 
-class _Effects extends StatefulWidget {
+class _Effects extends StatelessWidget {
   const _Effects(this.s, this.m);
   final Session s;
   final Model m;
-  @override
-  State<_Effects> createState() => _EffectsState();
-}
-
-class _EffectsState extends State<_Effects> {
-  late final _place = TextEditingController(text: widget.m.fx['place'] as String);
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.s.arranging.value = true);
-  }
-
-  @override
-  void dispose() {
-    _place.dispose();
-    final s = widget.s;
-    WidgetsBinding.instance.addPostFrameCallback((_) => s.arranging.value = false);
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final (s, fx) = (widget.s, widget.m.fx);
+    final fx = m.fx;
     void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
     final trails = num_(fx['star_trails']);
     return Column(
@@ -1077,8 +1047,45 @@ class _EffectsState extends State<_Effects> {
             note: 'Hides what is only there for a moment, below the horizon',
           ),
         ]),
-        if (widget.m.is360) ...[const Divider(), _Mount(s, fx)],
-        const Divider(),
+        if (m.is360) ...[const Divider(), _Mount(s, fx)],
+      ],
+    );
+  }
+}
+
+/// The clock, the place and the moon, drawn on the picture.
+class _Overlay extends StatefulWidget {
+  const _Overlay(this.s, this.m);
+  final Session s;
+  final Model m;
+  @override
+  State<_Overlay> createState() => _OverlayState();
+}
+
+class _OverlayState extends State<_Overlay> {
+  late final _place = TextEditingController(text: widget.m.fx['place'] as String);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.s.arranging.value = true);
+  }
+
+  @override
+  void dispose() {
+    _place.dispose();
+    final s = widget.s;
+    WidgetsBinding.instance.addPostFrameCallback((_) => s.arranging.value = false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (s, fx) = (widget.s, widget.m.fx);
+    void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Part('On the picture', [
           Toggle('Clock', fx['clock'] as bool, (v) => set({'clock': v}), note: 'The time the camera wrote in each photo'),
           if (fx['clock'] == true) _Clock(s, fx),
@@ -1102,7 +1109,7 @@ class _EffectsState extends State<_Effects> {
               onEnd: s.settle,
             ),
           ],
-          if (fx['clock'] == true || fx['moon'] == true) const Quiet('While this panel is open, drag the handles on the picture. They snap to the corners and middles.'),
+          if (fx['clock'] == true || fx['moon'] == true) const Quiet('While this panel is open, drag the boxes on the picture to move them, and their corner to resize.'),
           const SizedBox(height: 6),
           TextField(
             controller: _place,
@@ -1693,9 +1700,6 @@ class _GraphPainter extends CustomPainter {
   bool shouldRepaint(_GraphPainter o) => o.lines.first.$1 != lines.first.$1;
 }
 
-/// Opens these photos in the photo manager.
-Widget _seeAll(Session s, String show) => SmallButton('Open', () => s.showManager(true, show: show), icon: Icons.grid_view);
-
 /// Opens every photo in a grid beside the picture. Quiet, like the rest of the panel.
 class _ManagerTile extends StatelessWidget {
   const _ManagerTile(this.s);
@@ -1727,7 +1731,12 @@ class _ManagerTile extends StatelessWidget {
                     children: [
                       Text('Photo manager', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 2),
-                      Text(open ? 'Open beside the picture. Click to close.' : 'Every photo, pick which to use', style: TextStyle(fontSize: 12, color: Tone.fog)),
+                      Text(
+                        open ? 'Open beside the picture' : 'Every photo, pick which to use',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: Tone.fog),
+                      ),
                     ],
                   ),
                 ),
