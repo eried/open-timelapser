@@ -66,6 +66,9 @@ class Model {
   int get count => set['count'] as int;
   bool get is360 => set['is_360'] as bool;
   bool get busy => raw['busy'] as bool;
+
+  /// Whether AI in-betweens can be made here.
+  bool get ai => raw['ai'] == true;
   int get ready => raw['ready'] as int;
   String? get problem => raw['problem'] as String?;
   double get duration => num_(raw['duration']);
@@ -130,9 +133,19 @@ class Curves {
   final Float32List yaw, pitch, fov, speed;
 }
 
+/// AI pictures being made in the background.
+class AiState {
+  const AiState({this.running = false, this.done = 0, this.total = 0});
+  final bool running;
+  final int done, total;
+}
+
 class ExportState {
-  const ExportState({this.running = false, this.progress = 0, this.left = 0, this.item = 1, this.items = 1, this.done = const [], this.failed = const [], this.cancelled = false});
+  const ExportState({this.running = false, this.progress = 0, this.left = 0, this.item = 1, this.items = 1, this.done = const [], this.failed = const [], this.cancelled = false, this.note});
   final bool running, cancelled;
+
+  /// What is being done before the video, if anything.
+  final String? note;
   final double progress, left;
   final int item, items;
   final List<Json> done;
@@ -163,6 +176,7 @@ class Session extends ChangeNotifier {
   final notice = ValueNotifier<String?>(null);
   final status = ValueNotifier(const Status());
   final export = ValueNotifier(const ExportState());
+  final ai = ValueNotifier(const AiState());
 
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
@@ -231,6 +245,17 @@ class Session extends ChangeNotifier {
         pad.value = e['name'] as String?;
       case 'export':
         _exportEvent(e);
+      case 'ai':
+        switch (e['state']) {
+          case 'running':
+            ai.value = AiState(running: true, done: e['done'] as int, total: e['total'] as int);
+          case 'failed':
+            final why = (e['message'] as String).trim();
+            notice.value = 'AI in-betweens could not be made. $why${why.endsWith('.') ? '' : '.'} Motion is shown instead.';
+          default:
+            ai.value = const AiState();
+            _read();
+        }
     }
     notifyListeners();
     poke();
@@ -238,7 +263,7 @@ class Session extends ChangeNotifier {
 
   void _exportEvent(Json e) {
     final o = export.value;
-    ExportState next({bool running = true, double progress = 0, double left = 0, List<Json>? done, List<String>? failed, bool cancelled = false}) => ExportState(
+    ExportState next({bool running = true, double progress = 0, double left = 0, List<Json>? done, List<String>? failed, bool cancelled = false, String? note}) => ExportState(
       running: running,
       progress: progress,
       left: left,
@@ -247,8 +272,10 @@ class Session extends ChangeNotifier {
       done: done ?? o.done,
       failed: failed ?? o.failed,
       cancelled: cancelled || o.cancelled,
+      note: note,
     );
     export.value = switch (e['state']) {
+      'preparing' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), note: 'Making AI in-betweens, ${e['done']} of ${e['total']}'),
       'running' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), left: num_(e['left'])),
       'done' => next(progress: 1, done: [...o.done, e['report'] as Json]),
       'failed' => next(failed: [...o.failed, e['message'] as String]),

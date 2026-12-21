@@ -234,21 +234,45 @@ class _Section extends StatelessWidget {
   ]);
 }
 
+/// AI pictures being made, with a way to stop. Nothing when idle.
+class AiProgress extends StatelessWidget {
+  const AiProgress(this.s, {super.key});
+  final Session s;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<AiState>(
+    valueListenable: s.ai,
+    builder: (context, a, _) => !a.running
+        ? const SizedBox.shrink()
+        : Row(
+            children: [
+              Flexible(child: Quiet('Making AI in-betweens, ${a.done} of ${a.total}')),
+              const SizedBox(width: 8),
+              TextButton(onPressed: () => s.run('ai_stop'), child: const Text('Stop')),
+            ],
+          ),
+  );
+}
+
 class _Gaps extends StatelessWidget {
   const _Gaps(this.s, this.m);
   final Session s;
   final Model m;
   @override
   Widget build(BuildContext context) {
-    final auto = m.raw['gap_auto'] == 'motion' ? 'Motion' : 'Blend';
+    final auto = m.ai ? 'AI' : (m.raw['gap_auto'] == 'motion' ? 'Motion' : 'Blend');
     final closed = m.raw['closed_gaps'] as int? ?? 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Divider(),
         Part('Missing photos', [
-          Choice<String?>({null: 'Auto ($auto)', 'blend': 'Blend', 'motion': 'Motion'}, m.edit['gap'] as String?, (v) => s.edit({'gap': v})),
-          const Quiet('The default for every gap. Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.'),
+          Choice<String?>({null: 'Auto ($auto)', 'blend': 'Blend', 'motion': 'Motion', if (m.ai) 'ai': 'AI'}, m.edit['gap'] as String?, (v) => s.edit({'gap': v})),
+          Quiet(
+            m.ai
+                ? 'The default for every gap. AI makes new pictures from the photos before and after; Motion shows until they are ready.'
+                : 'The default for every gap. Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.',
+          ),
+          AiProgress(s),
           if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} skipped, so time jumps there.'),
           SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.checklist),
         ]),

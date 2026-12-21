@@ -75,10 +75,11 @@ pub fn rife(tool: PathBuf) -> Maker {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000);
         }
-        let r = c.output().context("The AI in-betweener could not start.")?;
+        let r = c.output().context("The in-betweener could not start.")?;
         if !out.is_file() {
             let why = String::from_utf8_lossy(&r.stderr);
-            bail!("The AI in-between could not be made. {}", why.lines().last().unwrap_or("").trim());
+            let why = why.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("It made no picture.");
+            bail!("{why}");
         }
         Ok(())
     })
@@ -94,7 +95,7 @@ pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize) -> Result<()> 
     let part = full.with_extension("part.jpg");
     let _ = std::fs::remove_file(&part);
     maker(fa, fb, t, &part)?;
-    let p = jpeg::preview(&std::fs::read(&part)?).context("The AI in-between could not be read.")?;
+    let p = jpeg::preview(&std::fs::read(&part)?).context("Its picture could not be read.")?;
     let prev = file(cache, i, false);
     std::fs::write(prev.with_extension("part"), jpeg::encode(&p.px, p.w, p.h, 92)?)?;
     std::fs::rename(&part, &full)?;

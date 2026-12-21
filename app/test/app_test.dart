@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/histogram.dart';
 import 'package:opentimelapser/main.dart';
+import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
 import 'package:opentimelapser/preview.dart';
 import 'package:opentimelapser/session.dart' show num_;
@@ -412,6 +413,45 @@ void main() {
     expect(find.text('Photo manager'), findsOneWidget);
   });
 
+  testWidgets('missing photos offer AI when the engine has it', (t) async {
+    await start(t);
+    await t.ensureVisible(find.text('Missing photos'));
+    expect(find.text('Auto (Blend)'), findsOneWidget);
+    expect(find.text('AI'), findsNothing);
+    e.ai = true;
+    e.emit({'event': 'edited'});
+    await t.pump();
+    expect(find.text('Auto (AI)'), findsOneWidget);
+    await t.tap(find.text('AI'));
+    await t.pump();
+    expect(e.edit['gap'], 'ai');
+    // Each gap can be AI too.
+    await t.tap(find.text('Choose per gap'));
+    await t.pumpAndSettle();
+    expect(find.text('Photos 51 to 52 missing, filled'), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(PhotoManager), matching: find.text('AI')));
+    await t.pump();
+    expect((e.edit['gaps'] as Map)['50'], 'ai');
+  });
+
+  testWidgets('AI progress shows and can be stopped; a failure says what happens', (t) async {
+    e.ai = true;
+    await start(t);
+    await t.ensureVisible(find.text('Missing photos'));
+    e.emit({'event': 'ai', 'state': 'running', 'done': 1, 'total': 4});
+    await t.pump();
+    expect(find.text('Making AI in-betweens, 1 of 4'), findsOneWidget);
+    await t.tap(find.text('Stop'));
+    await t.pump();
+    expect(e.made('ai_stop'), isNotEmpty);
+    e.emit({'event': 'ai', 'state': 'idle', 'done': 1});
+    await t.pump();
+    expect(find.textContaining('Making AI'), findsNothing);
+    e.emit({'event': 'ai', 'state': 'failed', 'message': 'No Vulkan device.'});
+    await t.pump();
+    expect(find.textContaining('AI in-betweens could not be made. No Vulkan device. Motion is shown instead.'), findsOneWidget);
+  });
+
   testWidgets('clock: formats, font, handles on the picture', (t) async {
     await start(t);
     await panel(t, PanelKind.overlay);
@@ -624,6 +664,9 @@ void main() {
       {'preset': 'vertical', 'w': 2160, 'h': 3840, 'name': '9-16'},
       'full360',
     ]);
+    e.emit({'event': 'export', 'state': 'preparing', 'done': 3, 'total': 8});
+    await t.pump();
+    expect(find.text('Making AI in-betweens, 3 of 8'), findsOneWidget);
     e.emit({'event': 'export', 'state': 'running', 'item': 1, 'items': 2, 'done': 30, 'total': 100, 'left': 12.0});
     await t.pump();
     expect(find.textContaining('Video 1 of 2. 30% done, about 12 s left'), findsOneWidget);

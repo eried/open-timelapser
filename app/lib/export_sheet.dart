@@ -159,8 +159,9 @@ class _ExportSheetState extends State<ExportSheet> {
           LinearProgressIndicator(value: e.progress, minHeight: 6, borderRadius: BorderRadius.circular(3)),
           const SizedBox(height: 8),
           Text(
-            '${e.items > 1 ? 'Video ${e.item} of ${e.items}. ' : ''}${(e.progress * 100).round()}% done'
-            '${left > 0 ? ', about ${left < 60 ? '$left s' : '${(left / 60).ceil()} min'} left' : ''}',
+            e.note ??
+                '${e.items > 1 ? 'Video ${e.item} of ${e.items}. ' : ''}${(e.progress * 100).round()}% done'
+                    '${left > 0 ? ', about ${left < 60 ? '$left s' : '${(left / 60).ceil()} min'} left' : ''}',
             style: quiet.merge(digits),
           ),
         ],
