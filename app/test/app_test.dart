@@ -41,7 +41,7 @@ void main() {
       'sets': [FakeEngine.set(card: true)],
     });
     await t.pump();
-    expect(find.text('1 timelapse found'), findsOneWidget);
+    expect(find.text('1 new timelapse found'), findsOneWidget);
     expect(find.textContaining('100 photos over 16 min, one every 10 s'), findsOneWidget);
     expect(find.textContaining('1.5 GB on the card'), findsOneWidget);
     await t.tap(find.text('2 April 2026, 22:31'));
@@ -72,6 +72,22 @@ void main() {
     await t.tap(find.widgetWithText(FilledButton, 'Open'));
     await t.pumpAndSettle();
     expect(e.made('open').single, {'op': 'open', 'set': 'a', 'copy': false});
+  });
+
+  testWidgets('a timelapse opened before shows under Recent only', (t) async {
+    e.projects = [
+      {...FakeEngine.set(), 'name': 'Night one', 'thumb': 'nowhere.jpg', 'strip': <String>[]},
+    ];
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': [FakeEngine.set(card: true)],
+    });
+    await t.pump();
+    expect(find.text('Nothing new here'), findsOneWidget);
+    expect(find.text('One you opened before is under Recent.'), findsOneWidget);
+    expect(find.text('Night one'), findsOneWidget);
+    expect(find.textContaining('on the card'), findsNothing);
   });
 
   testWidgets('an empty folder says what to try', (t) async {

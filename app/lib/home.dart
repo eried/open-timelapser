@@ -66,6 +66,16 @@ class _HomeState extends State<Home> {
     if (d != null) s.scan([d]);
   }
 
+  /// The sets not opened before, and how many were.
+  (List<Json>, int) _split(List<Json> all) {
+    final ids = {for (final p in s.projects) p['id']};
+    final found = [
+      for (final f in all)
+        if (!ids.contains(f['id'])) f,
+    ];
+    return (found, all.length - found.length);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -102,21 +112,29 @@ class _HomeState extends State<Home> {
                 ],
               ),
               if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
-              if (s.sets case final found?) ...[
-                const SizedBox(height: 30),
-                Text(
-                  found.isEmpty ? 'No timelapses here' : '${found.length} ${found.length == 1 ? 'timelapse' : 'timelapses'} found',
-                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                ),
-                if (found.isEmpty) const Quiet('A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'),
-                const SizedBox(height: 8),
-                for (final f in found) _Found(s, f),
+              if (s.sets case final all?) ...[
+                // A timelapse opened before is under Recent, with its edit, not here again.
+                for (final (found, known) in [_split(all)]) ...[
+                  const SizedBox(height: 30),
+                  Text(
+                    all.isEmpty
+                        ? 'No timelapses here'
+                        : found.isEmpty
+                        ? 'Nothing new here'
+                        : '${found.length} new ${found.length == 1 ? 'timelapse' : 'timelapses'} found',
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                  ),
+                  if (all.isEmpty) const Quiet('A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'),
+                  if (known > 0) Quiet(known == 1 ? 'One you opened before is under Recent.' : '$known you opened before are under Recent.'),
+                  const SizedBox(height: 8),
+                  for (final f in found) _Found(s, f),
+                ],
               ],
               if (s.projects.isNotEmpty) ...[
                 const SizedBox(height: 34),
                 const Text('Recent', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 10),
-                Wrap(spacing: 14, runSpacing: 14, children: [for (final p in s.projects) _Recent(s, p)]),
+                for (final p in s.projects) _Recent(s, p),
               ],
             ],
           ),
@@ -221,51 +239,71 @@ class _Recent extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 238,
-    child: Material(
-      color: Tone.slate,
-      borderRadius: BorderRadius.circular(7),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => s.run('open', {'project': p['id']}),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 2,
-              child: Image.file(
-                File(p['thumb'] as String),
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
+  Widget build(BuildContext context) {
+    final strip = [for (final f in (p['strip'] as List?) ?? const []) f as String];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Material(
+        color: Tone.slate,
+        borderRadius: BorderRadius.circular(7),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => s.run('open', {'project': p['id']}),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: 84,
+                child: strip.isEmpty
+                    ? Image.file(
+                        File(p['thumb'] as String),
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                        errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final f in strip)
+                            Expanded(
+                              child: Image.file(
+                                File(f),
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
+                              ),
+                            ),
+                        ],
+                      ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          p['name'] as String,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text('${thousands(p['count'] as int)} photos, ${dayOf(p).split(',').first}', style: quiet, overflow: TextOverflow.ellipsis),
-                      ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p['name'] as String,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text('${thousands(p['count'] as int)} photos over ${lengthOfNight(p)}, ${dayOf(p).split(',').first}.', style: quiet, overflow: TextOverflow.ellipsis),
+                        ],
+                      ),
                     ),
-                  ),
-                  ListIcon(Icons.close, 'Remove project', () => _delete(context)),
-                ],
+                    ListIcon(Icons.close, 'Remove project', () => _delete(context)),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// How photos on a card are brought in, remembered for next time: copy, move or direct.

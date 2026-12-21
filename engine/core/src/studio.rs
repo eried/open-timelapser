@@ -330,7 +330,16 @@ impl Inner {
                 let mut m = set_model(&p.set);
                 m["name"] = p.name.clone().into();
                 m["id"] = e.file_name().to_string_lossy().into();
-                m["thumb"] = ingest::thumb_path(&e.path().join("cache"), p.set.files.len() / 2).to_string_lossy().into();
+                let cache = e.path().join("cache");
+                let n = p.set.files.len();
+                m["thumb"] = ingest::thumb_path(&cache, n / 2).to_string_lossy().into();
+                // Eight small pictures across the night, from the previews already made.
+                m["strip"] = (0..8)
+                    .map(|k| ingest::thumb_path(&cache, k * n.saturating_sub(1) / 7))
+                    .filter(|t| t.exists())
+                    .map(|t| t.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .into();
                 Some((std::fs::metadata(f).ok()?.modified().ok()?, m))
             })
             .collect();

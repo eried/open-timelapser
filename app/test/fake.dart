@@ -9,6 +9,7 @@ class FakeEngine implements Engine {
   final _events = StreamController<Json>.broadcast(sync: true);
   Status now = const Status(duration: 3.3, photo: 10, fov: 80);
   bool opened = false;
+  List<Json> projects = [];
   String? fail;
 
   static const n = 100;
@@ -75,7 +76,7 @@ class FakeEngine implements Engine {
     List<double> flat(double v) => List.filled(n, v);
     switch (op) {
       case 'projects':
-        return <dynamic>[];
+        return projects;
       case 'open':
         opened = true;
         emit({'event': 'opened'});
