@@ -226,6 +226,15 @@ fn preview_plays_records_and_replays_the_move() {
     let t = &m["edit"]["takes"][0];
     assert!(t["use_speed"] == false && (t["speed"].as_f64().unwrap() - 2.0).abs() < 1e-3, "{t}");
     assert!((m["duration"].as_f64().unwrap() - 3.0).abs() < 1e-3, "the recorded speed stays off");
+    assert!(t["join"] == "replace" && t["strength"] == 1.0, "{t}");
+    // Mixing starts half way; the strength can then be set, within 0 to 1.
+    r.go(json!({"op": "take", "id": 1, "join": "mix"}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["takes"][0]["strength"], 0.5);
+    r.go(json!({"op": "take", "id": 1, "strength": 3.0}));
+    let t = &r.go(json!({"op": "project"}))["edit"]["takes"][0];
+    assert!(t["join"] == "mix" && t["strength"] == 1.0, "{t}");
+    r.go(json!({"op": "undo"}));
+    r.go(json!({"op": "undo"}));
     r.go(json!({"op": "take", "id": 1, "use_speed": true, "smoothing": 0.0}));
     r.go(json!({"op": "seek", "t": 0.0}));
     r.still();

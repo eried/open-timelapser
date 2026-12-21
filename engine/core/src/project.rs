@@ -157,6 +157,29 @@ pub struct Take {
     /// Changes made afterwards. The recording itself stays as it was.
     #[serde(default)]
     pub adjust: Adjust,
+    /// How it joins the moves below it where they overlap.
+    #[serde(default)]
+    pub join: Join,
+    /// How much of it counts when mixed or added, 0 to 1.
+    #[serde(default = "full")]
+    pub strength: f32,
+}
+
+fn full() -> f32 {
+    1.0
+}
+
+/// How a move joins the moves below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Join {
+    /// Takes over, easing in and out at its ends.
+    #[default]
+    Replace,
+    /// Lands part way between itself and what is below.
+    Mix,
+    /// Adds its turning, counted from where it starts, to what is below.
+    Add,
 }
 
 /// Changes to a recorded move.
@@ -556,6 +579,7 @@ impl Project {
             soft(&mut j.pitch, -90.0, 90.0);
             soft(&mut j.zoom, -3.0, 6.0);
             j.amount = fix(j.amount, 0.0, 2.0, 1.0);
+            t.strength = fix(t.strength, 0.0, 1.0, 1.0);
         }
         self.fx.star_trails = self.fx.star_trails.min(512);
         self.fx.passing_reach = self.fx.passing_reach.clamp(2, 7);

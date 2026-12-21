@@ -593,7 +593,7 @@ impl Inner {
     fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
         let id: u32 = arg(v, "id")?;
         // Dragging the smoothing slider is one step for undo.
-        let label = if v.get("smoothing").is_some() || v.get("adjust").is_some() { format!("take {id}") } else { String::new() };
+        let label = if v.get("smoothing").is_some() || v.get("adjust").is_some() || v.get("strength").is_some() { format!("take {id}") } else { String::new() };
         self.edit(&label, |p| {
             let t = p.takes.iter_mut().find(|t| t.id == id).context("no such take")?;
             if v.get("name").is_some() {
@@ -604,6 +604,14 @@ impl Inner {
             }
             if v.get("use_speed").is_some() {
                 t.use_speed = arg(v, "use_speed")?;
+            }
+            if v.get("join").is_some() {
+                t.join = arg(v, "join")?;
+                // Half way is the useful start for a mix; an added move counts fully.
+                t.strength = if t.join == crate::project::Join::Mix { 0.5 } else { 1.0 };
+            }
+            if v.get("strength").is_some() {
+                t.strength = arg::<f32>(v, "strength")?.clamp(0.0, 1.0);
             }
             if v.get("smoothing").is_some() {
                 t.smoothing = arg::<f32>(v, "smoothing")?.clamp(0.0, 240.0);
@@ -631,7 +639,7 @@ impl Inner {
         let r = self.edit("", |p| {
             let id = p.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
             let name = name.unwrap_or_else(|| format!("Take {id}"));
-            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default() });
+            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
             Ok(())
         });
         match r {
@@ -687,7 +695,7 @@ impl Inner {
                 let (from, to) = t.span().unwrap_or_default();
                 let at = |s: Option<&Sample>| s.map_or(0.0, |s| s.f);
                 json!({
-                    "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed,
+                    "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed, "join": t.join, "strength": t.strength,
                     "from": from, "to": to, "adjust": t.adjust, "length": at(t.samples.last()) - at(t.samples.first()),
                     "speed": t.samples.iter().map(|s| s.rate).sum::<f32>() / t.samples.len().max(1) as f32,
                 })

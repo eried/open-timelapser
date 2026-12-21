@@ -26,9 +26,15 @@ class Take {
       to = num_(j['to']),
       speed = num_(j['speed'], 1),
       adjust = (j['adjust'] as Json?) ?? const {},
+      join = (j['join'] as String?) ?? 'replace',
+      strength = num_(j['strength'], 1),
       length = num_(j['length']);
   final int id;
   final String name;
+
+  /// How it joins the moves below: replace, mix or add.
+  final String join;
+  final double strength;
   final bool enabled, useSpeed;
   final double smoothing, from, to, speed;
 

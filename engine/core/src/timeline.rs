@@ -4,7 +4,7 @@
 use crate::align::WEAK;
 use crate::analyze::{judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
-use crate::project::{AlignMode, Blend, GapChoice, Pace, Project, Sample};
+use crate::project::{AlignMode, Blend, GapChoice, Join, Pace, Project, Sample};
 use std::collections::BTreeMap;
 use crate::rot::Pose;
 use anyhow::{bail, Result};
@@ -72,6 +72,8 @@ pub struct Timeline {
     gap_each: BTreeMap<u32, GapChoice>,
     blend: Blend,
     segments: Vec<Segment>,
+    /// Moves mixed or added on top of the ones that take over, lowest first.
+    overs: Vec<Over>,
     ease: f32,
     base: Camera,
     keys: Vec<crate::project::Key>,
@@ -81,6 +83,16 @@ struct Segment {
     from: f32,
     to: f32,
     path: Vec<Sample>,
+}
+
+struct Over {
+    from: f32,
+    to: f32,
+    path: Vec<Sample>,
+    join: Join,
+    strength: f32,
+    /// Spans of moves higher up that take over, and so hide this one.
+    above: Vec<(f32, f32)>,
 }
 
 impl Timeline {
@@ -117,6 +129,7 @@ impl Timeline {
             poses: corrections(p, a, n),
             gains: if p.light.preset == crate::analyze::LightPreset::Off { vec![[1.0; 3]; n] } else { crate::analyze::gains_with(&a.stats[..n], &calm, &p.light.recipe(), p.light.strength) },
             segments: segments(p),
+            overs: overs(p),
             verdicts,
             used,
             slots,
@@ -247,8 +260,33 @@ impl Timeline {
         c
     }
 
-    /// The framing before hand corrections: the take in charge, or the default view.
+    /// The framing before hand corrections: the takes, or the default view.
     pub fn without_keys(&self, f: f32) -> Camera {
+        let mut c = self.under(f);
+        for o in &self.overs {
+            let hidden = o.above.iter().map(|&(a, b)| presence(a, b, f, self.ease)).fold(0.0, f32::max);
+            let w = presence(o.from, o.to, f, self.ease) * o.strength * (1.0 - hidden);
+            if w <= 0.0 {
+                continue;
+            }
+            let s = sample(&o.path, f);
+            match o.join {
+                Join::Mix => c = mix(c, Camera { yaw: s.yaw, pitch: s.pitch, roll: s.roll, fov: s.fov, warmth: c.warmth }, w),
+                Join::Add => {
+                    let s0 = sample(&o.path, o.from);
+                    c.yaw += (s.yaw - s0.yaw) * w;
+                    c.pitch = (c.pitch + (s.pitch - s0.pitch) * w).clamp(-90.0, 90.0);
+                    c.roll += (s.roll - s0.roll) * w;
+                    c.fov = (c.fov * (s.fov / s0.fov.max(0.1)).powf(w)).clamp(2.0, 170.0);
+                }
+                Join::Replace => {}
+            }
+        }
+        c
+    }
+
+    /// The move in charge among those that take over, or the default view.
+    fn under(&self, f: f32) -> Camera {
         if self.segments.is_empty() {
             return self.base;
         }
@@ -266,6 +304,18 @@ impl Timeline {
         }
         here
     }
+}
+
+/// How much a move counts at a photo: fully inside, easing to nothing at its ends.
+fn presence(from: f32, to: f32, f: f32, ease: f32) -> f32 {
+    if f < from || f > to {
+        return 0.0;
+    }
+    let e = ease.min((to - from) * 0.5);
+    if e <= 0.0 {
+        return 1.0;
+    }
+    smooth((f - from) / e) * smooth((to - f) / e)
 }
 
 fn smooth(x: f32) -> f32 {
@@ -454,19 +504,37 @@ pub fn smoothed(v: &[Sample], width: f32) -> Vec<Sample> {
         .collect()
 }
 
-/// Splits the timeline between takes. Where takes overlap the later one in the list wins.
-/// Gaps between takes are shared: each side holds its framing up to the middle.
-fn segments(p: &Project) -> Vec<Segment> {
-    let takes: Vec<(f32, f32, Vec<Sample>)> = p
-        .takes
+/// Enabled takes that have something left: how each joins, its span and its smoothed path.
+fn live(p: &Project) -> Vec<(Join, f32, f32, f32, Vec<Sample>)> {
+    p.takes
         .iter()
         .filter(|t| t.enabled)
         .filter_map(|t| {
             let path = t.path();
             let (a, b) = t.span()?;
-            (path.len() > 1).then(|| (a, b, smoothed(&path, t.smoothing)))
+            (path.len() > 1).then(|| (t.join, t.strength, a, b, smoothed(&path, t.smoothing)))
         })
-        .collect();
+        .collect()
+}
+
+/// Moves that mix or add, each with the moves above it that take over.
+fn overs(p: &Project) -> Vec<Over> {
+    let all = live(p);
+    let mut out = Vec::new();
+    for (i, (join, strength, from, to, path)) in all.iter().enumerate() {
+        if *join == Join::Replace || *strength <= 0.0 {
+            continue;
+        }
+        let above = all[i + 1..].iter().filter(|u| u.0 == Join::Replace).map(|u| (u.2, u.3)).collect();
+        out.push(Over { from: *from, to: *to, path: path.clone(), join: *join, strength: *strength, above });
+    }
+    out
+}
+
+/// Splits the timeline between the takes that take over. Where they overlap the later one wins.
+/// Gaps between takes are shared: each side holds its framing up to the middle.
+fn segments(p: &Project) -> Vec<Segment> {
+    let takes: Vec<(f32, f32, Vec<Sample>)> = live(p).into_iter().filter(|t| t.0 == Join::Replace).map(|t| (t.2, t.3, t.4)).collect();
     let mut cuts: Vec<f32> = takes.iter().flat_map(|t| [t.0, t.1]).collect();
     cuts.sort_by(f32::total_cmp);
     cuts.dedup();
@@ -582,7 +650,51 @@ pub(crate) mod tests {
                 Sample { f, yaw: yaw(f), pitch: 0.0, roll: 0.0, fov: 80.0, rate }
             })
             .collect();
-        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default() }
+        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Join::Replace, strength: 1.0 }
+    }
+
+    fn biggest_step(t: &Timeline) -> f32 {
+        (0..990).map(|i| (t.camera(i as f32 / 10.0).yaw - t.camera((i + 1) as f32 / 10.0).yaw).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_mixed_move_lands_between_and_eases_at_its_ends() {
+        let (mut p, a) = project(100);
+        p.takes = vec![take(1, 0.0, 99.0, |_| 10.0, 1.0), take(2, 40.0, 60.0, |_| 50.0, 1.0)];
+        (p.takes[1].join, p.takes[1].strength) = (Join::Mix, 0.5);
+        let t = Timeline::build(&p, &a).unwrap();
+        assert_eq!((t.camera(20.0).yaw, t.camera(80.0).yaw), (10.0, 10.0));
+        assert!((t.camera(50.0).yaw - 30.0).abs() < 0.01, "{}", t.camera(50.0).yaw);
+        assert!(biggest_step(&t) < 1.0, "no jumps at its ends");
+    }
+
+    #[test]
+    fn an_added_move_turns_on_top_from_nothing_and_a_move_above_hides_it() {
+        let (mut p, a) = project(100);
+        // A slow pan below, a quick look around on top.
+        p.takes = vec![take(1, 0.0, 99.0, |f| f * 0.5, 1.0), take(2, 40.0, 60.0, |f| 100.0 + (f - 40.0) * 2.0, 1.0)];
+        p.takes[1].join = Join::Add;
+        p.ease = 0.0;
+        let t = Timeline::build(&p, &a).unwrap();
+        assert!((t.camera(40.0).yaw - 20.0).abs() < 0.01, "starts from nothing: {}", t.camera(40.0).yaw);
+        assert!((t.camera(55.0).yaw - 57.5).abs() < 0.01, "{}", t.camera(55.0).yaw);
+        assert!((t.camera(70.0).yaw - 35.0).abs() < 0.01);
+        p.ease = 12.0;
+        assert!(biggest_step(&Timeline::build(&p, &a).unwrap()) < 1.0, "eases out at its end");
+        // A move above that takes over hides both, once it is fully in.
+        p.ease = 4.0;
+        p.takes.push(take(3, 45.0, 55.0, |_| 0.0, 1.0));
+        assert!(Timeline::build(&p, &a).unwrap().camera(50.0).yaw.abs() < 0.01);
+    }
+
+    #[test]
+    fn a_mixed_move_alone_mixes_with_the_default_view() {
+        let (mut p, a) = project(100);
+        p.view.yaw = 0.0;
+        p.takes = vec![take(1, 20.0, 80.0, |_| 40.0, 1.0)];
+        (p.takes[0].join, p.takes[0].strength) = (Join::Mix, 0.25);
+        let t = Timeline::build(&p, &a).unwrap();
+        assert!((t.camera(50.0).yaw - 10.0).abs() < 0.01 && t.camera(5.0).yaw.abs() < 0.01);
     }
 
     #[test]

@@ -525,11 +525,11 @@ class _Takes extends StatelessWidget {
             builder: (context, pad, _) {
               final line = takes.isEmpty
                   ? 'Press Record and drag the picture while it plays${pad == null ? ', or use a game controller' : ', or use the $pad'}.'
-                  : 'Drag the ends of a move in its lane to trim it.${takes.length > 1 ? ' Where moves overlap, the upper one is used.' : ''}';
+                  : 'Drag the ends of a move in its lane to trim it.${takes.length > 1 ? ' Where moves overlap, each says how it joins the ones below.' : ''}';
               return pad == null ? Quiet(line) : Tooltip(message: padGuide.map((g) => '${g.$1}: ${g.$2}').join('\n'), child: Quiet(line));
             },
           ),
-          for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id)),
+          for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id), stacked: takes.length > 1),
           if (takes.where((t) => t.enabled).length > 1)
             Dial(
               label: 'Ease from one move to the next',
@@ -550,10 +550,19 @@ class _Takes extends StatelessWidget {
 }
 
 class _TakeCard extends StatelessWidget {
-  const _TakeCard(this.s, this.t, {required this.front, required this.open});
+  const _TakeCard(this.s, this.t, {required this.front, required this.open, required this.stacked});
   final Session s;
   final Take t;
-  final bool front, open;
+
+  /// Whether there are other moves it could overlap.
+  final bool front, open, stacked;
+
+  static const _joins = {'replace': 'Replace', 'mix': 'Mix', 'add': 'Add on top'};
+  static const _joinNotes = {
+    'replace': 'Takes over where it overlaps, easing in and out at its ends.',
+    'mix': 'Lands between itself and the moves below.',
+    'add': 'Adds its turning to the moves below, from nothing at its start.',
+  };
 
   void _set(Json v) => s.run('take', {'id': t.id, ...v});
 
@@ -596,6 +605,23 @@ class _TakeCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (stacked) ...[
+                  const SizedBox(height: 4),
+                  Text('Over the moves below', style: quiet),
+                  const SizedBox(height: 4),
+                  Choice<String>(_joins, t.join, (v) => _set({'join': v})),
+                  Quiet(_joinNotes[t.join] ?? ''),
+                  if (t.join != 'replace')
+                    Dial(
+                      label: 'Strength',
+                      value: t.strength,
+                      max: 1,
+                      reset: t.join == 'mix' ? 0.5 : 1,
+                      show: (v) => '${(v * 100).round()}%',
+                      onChanged: (v) => _set({'strength': v}),
+                      onEnd: s.settle,
+                    ),
+                ],
                 Dial(
                   label: 'Smoothing',
                   value: t.smoothing,

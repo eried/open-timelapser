@@ -457,6 +457,26 @@ void main() {
     expect(e.made('take').single, {'op': 'take', 'id': 7, 'use_speed': true});
   });
 
+  testWidgets('overlapping moves: each says how it joins the ones below', (t) async {
+    final takes = e.edit['takes'] as List;
+    takes.add({'id': 1, 'name': 'Pan', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 0.0, 'to': 90.0, 'speed': 1.0});
+    takes.add({'id': 2, 'name': 'Look', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 30.0, 'to': 50.0, 'speed': 1.0, 'join': 'add', 'strength': 1.0});
+    await start(t);
+    await panel(t, PanelKind.move);
+    // The upper move is open: added on top, with its strength.
+    expect(find.text('Adds its turning to the moves below, from nothing at its start.'), findsOneWidget);
+    expect(find.text('Strength'), findsOneWidget);
+    await t.tap(find.text('Mix'));
+    expect(e.made('take').single, {'op': 'take', 'id': 2, 'join': 'mix'});
+  });
+
+  testWidgets('a single move has no join choice', (t) async {
+    (e.edit['takes'] as List).add({'id': 1, 'name': 'Pan', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 0.0, 'to': 90.0, 'speed': 1.0});
+    await start(t);
+    await panel(t, PanelKind.move);
+    expect(find.text('Over the moves below'), findsNothing);
+  });
+
   Offset lane(WidgetTester t, double photo, double y) {
     final r = t.getRect(find.byType(TimelineView));
     final w = r.width - 76;
