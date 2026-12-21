@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'editor.dart' show shapeOf;
+import 'editor.dart' show shapeOf, shapes;
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
@@ -29,8 +29,11 @@ class ExportSheet extends StatefulWidget {
 
 class _ExportSheetState extends State<ExportSheet> {
   static int _short = 1080;
-  static bool _also360 = false;
   static String? _folder;
+
+  /// Shapes to save, besides the one chosen at the top, which starts on.
+  static final _extra = <String>{};
+  final _off = <String>{};
   Session get s => widget.s;
 
   @override
@@ -62,7 +65,7 @@ class _ExportSheetState extends State<ExportSheet> {
     ),
   );
 
-  /// The video's size for a short side, keeping the shape chosen at the top.
+  /// The video's size for a short side, in a shape from the top bar.
   static (int, int) sizeFor(String shape, double aspect, int short) {
     int even(double v) => (v / 2).round() * 2;
     if (shape == 'Tiny planet') return (short, short);
@@ -74,42 +77,54 @@ class _ExportSheetState extends State<ExportSheet> {
   Widget _choose(BuildContext context) {
     final m = s.model;
     if (m == null) return const SizedBox();
-    final shape = shapeOf(m.view);
-    final full = shape == 'Full 360';
-    final aspect = num_(m.view['aspect'], 9 / 16);
-    final (w, h) = sizeFor(shape, aspect, _short);
-    final items = <Object>[
-      if (full) 'full360' else {'preset': shape == 'Tiny planet' ? 'planet' : 'vertical', 'w': w, 'h': h},
-      if (!full && _also360 && m.is360) 'full360',
+    final current = shapeOf(m.view);
+    // Wide lens comes only with its own framing; the whole 360 only from 360 photos.
+    final offered = [
+      for (final k in shapes.keys)
+        if (k == current || (k != 'Wide lens' && (k != 'Full 360' || m.is360))) k,
     ];
+    final picked = [
+      for (final k in offered)
+        if ((k == current || _extra.contains(k)) && !_off.contains(k)) k,
+    ];
+    void toggle(String k) => setState(() {
+      final on = picked.contains(k);
+      if (on && picked.length == 1) return;
+      if (k == current) {
+        on ? _off.add(k) : _off.remove(k);
+      } else {
+        on ? _extra.remove(k) : _extra.add(k);
+      }
+    });
+    Object item(String k) {
+      if (k == 'Full 360') return 'full360';
+      final aspect = k == current ? num_(m.view['aspect'], 9 / 16) : shapes[k]!.$2;
+      final (w, h) = sizeFor(k, aspect, _short);
+      // The chosen shape keeps its lens; another flat shape is a plain picture.
+      final preset = k == 'Tiny planet' ? 'planet' : (k == current ? 'vertical' : 'flat');
+      return {'preset': preset, 'w': w, 'h': h};
+    }
+
+    final items = [for (final k in picked) item(k)];
+    final sized = picked.any((k) => k != 'Full 360');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text('Export', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-        Quiet('$shape, ${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}. The shape is the one chosen at the top.'),
-        const SizedBox(height: 14),
-        if (full)
-          const Quiet('Full 360 at the photos\' own size, steady and clean, for reframing later in another app.')
-        else ...[
+        Quiet('${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}.'),
+        const SizedBox(height: 12),
+        const Text('Shapes', style: TextStyle(fontSize: 13)),
+        const SizedBox(height: 6),
+        Picks<String>({for (final k in offered) k: k}, picked.toSet(), toggle),
+        if (sized) ...[
+          const SizedBox(height: 14),
           const Text('Size', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
           Choice<int>(_shorts, _short, (v) => setState(() => _short = v)),
-          const SizedBox(height: 4),
-          Quiet('$w x $h${w * h > 2560 * 1440 ? ', saved as HEVC' : ''}.'),
-          if (m.is360) ...[
-            const SizedBox(height: 6),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              dense: true,
-              value: _also360,
-              onChanged: (v) => setState(() => _also360 = v!),
-              title: const Text('Also the whole 360, unframed', style: TextStyle(fontSize: 14)),
-              subtitle: Text('Steadied and cleaned, without framing or camera moves. To reframe in DJI Studio or another app.', style: quiet),
-            ),
-          ],
         ],
+        if (picked.contains('Full 360') && m.is360)
+          const Quiet('The whole 360 keeps the photos\' own size, steadied and cleaned, for reframing in DJI Studio or another app.'),
         const SizedBox(height: 8),
         Row(
           children: [

@@ -216,8 +216,11 @@ class _Row extends StatelessWidget {
 
 /// A number typed exactly. Applied on Enter or when leaving the field.
 class NumberField extends StatefulWidget {
-  const NumberField({super.key, required this.label, required this.value, required this.digits, required this.onDone, this.suffix, this.signed = false});
+  const NumberField({super.key, required this.label, required this.value, required this.digits, required this.onDone, this.suffix, this.signed = false, this.presets = const {}});
   final String label;
+
+  /// Values offered in a menu at the end of the field, with their names.
+  final Map<double, String> presets;
   final double value;
   final int digits;
   final String? suffix;
@@ -270,7 +273,20 @@ class _NumberFieldState extends State<NumberField> {
     style: const TextStyle(fontSize: 14),
     keyboardType: TextInputType.numberWithOptions(decimal: true, signed: widget.signed),
     inputFormatters: [FilteringTextInputFormatter.allow(widget.signed ? RegExp(r'[-0-9.,]') : RegExp(r'[0-9.,]'))],
-    decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), suffixText: widget.suffix, semanticCounterText: widget.label),
+    decoration: InputDecoration(
+      isDense: true,
+      border: const OutlineInputBorder(),
+      suffixText: widget.suffix,
+      semanticCounterText: widget.label,
+      suffixIcon: widget.presets.isEmpty
+          ? null
+          : PopupMenuButton<double>(
+              tooltip: 'Choose a ${widget.label.toLowerCase()}',
+              icon: const Icon(Icons.arrow_drop_down),
+              onSelected: widget.onDone,
+              itemBuilder: (_) => [for (final e in widget.presets.entries) PopupMenuItem(value: e.key, child: Text(e.value))],
+            ),
+    ),
     onSubmitted: (_) => _apply(),
   );
 }

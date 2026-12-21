@@ -96,15 +96,25 @@ class _ControllerHomeState extends State<ControllerHome> {
           const SizedBox(height: 28),
           const Quiet('Or type the address shown under the code.'),
           const SizedBox(height: 8),
-          TextField(
-            controller: _text,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            decoration: InputDecoration(labelText: 'Address', border: const OutlineInputBorder(), errorText: _wrong, errorMaxLines: 3),
-            onSubmitted: (_) => _go(),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: InputDecoration(labelText: 'Address', border: const OutlineInputBorder(), errorText: _wrong, errorMaxLines: 3),
+                  onSubmitted: (_) => _go(),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: FilledButton(onPressed: _go, child: const Text('Connect')),
+              ),
+            ],
           ),
-          const SizedBox(height: 14),
-          FilledButton(onPressed: _go, child: const Text('Connect')),
         ],
       ),
     ),
@@ -289,7 +299,20 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
     );
     final controls = Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [speed, const SizedBox(height: 6), buttons]),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (open)
+            Text(
+              _aim || _recording ? 'Turn the phone to look around. Drag to fine tune.' : 'Drag to look around, or press Follow phone and turn it.',
+              textAlign: TextAlign.center,
+              style: quiet,
+            ),
+          speed,
+          const SizedBox(height: 6),
+          buttons,
+        ],
+      ),
     );
     return Scaffold(
       body: SafeArea(

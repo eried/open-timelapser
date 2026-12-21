@@ -10,6 +10,7 @@ import 'package:opentimelapser/preview.dart';
 import 'package:opentimelapser/session.dart' show num_;
 import 'package:opentimelapser/style.dart';
 import 'package:opentimelapser/timeline.dart';
+import 'package:opentimelapser/timing_editor.dart' show NumberField;
 
 import 'fake.dart';
 
@@ -337,15 +338,15 @@ void main() {
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);
-    expect(find.text('Game controllers work too.'), findsOneWidget);
+    expect(find.text('Press Record and drag the picture while it plays, or use a game controller.'), findsOneWidget);
     e.emit({'event': 'pad', 'name': 'Xbox Controller'});
     await t.pump();
-    expect(find.text('Xbox Controller'), findsOneWidget);
-    expect(find.text('A: Record or stop'), findsOneWidget);
+    expect(find.text('Press Record and drag the picture while it plays, or use the Xbox Controller.'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Tooltip && (w.message ?? '').contains('A: Record or stop')), findsWidgets);
     expect(find.byIcon(Icons.sports_esports), findsOneWidget);
     e.emit({'event': 'pad', 'name': null});
     await t.pump();
-    expect(find.text('Xbox Controller'), findsNothing);
+    expect(find.textContaining('Xbox Controller'), findsNothing);
   });
 
   testWidgets('zoom buttons grey out at their limits', (t) async {
@@ -503,6 +504,25 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('a number field offers its presets in a menu, as on the phone', (t) async {
+    double? got;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 160,
+            child: NumberField(label: 'Length in seconds', value: 12, digits: 1, suffix: 's', presets: {15: '15 seconds', 30: '30 seconds'}, onDone: (v) => got = v),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.byTooltip('Choose a length in seconds'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('30 seconds').last);
+    await t.pumpAndSettle();
+    expect(got, 30);
+  });
+
   testWidgets('length buttons set the length', (t) async {
     await start(t);
     await panel(t, PanelKind.speed);
@@ -556,21 +576,26 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('export: the chosen shape at a chosen size, plus the 360, progress, result', (t) async {
+  testWidgets('export: the chosen shape and others at one size, plus the 360, progress, result', (t) async {
     await start(t);
     await t.tap(find.text('Export'));
     await t.pumpAndSettle();
     expect(find.textContaining('wait for review'), findsNothing);
-    expect(find.textContaining('9:16,'), findsOneWidget);
+    Finder pick(String k) => find.descendant(of: find.byType(Picks<String>), matching: find.text(k));
+    // The chosen shape starts on, and the last one can't be turned off.
+    await t.tap(pick('9:16'));
+    await t.pump();
+    expect(find.text('Export video'), findsOneWidget);
     await t.tap(find.text('4K'));
+    await t.tap(pick('16:9'));
+    await t.tap(pick('Full 360'));
     await t.pump();
-    expect(find.textContaining('2160 x 3840'), findsOneWidget);
-    await t.tap(find.text('Also the whole 360, unframed'));
-    await t.pump();
-    await t.tap(find.text('Export 2 videos'));
+    expect(find.textContaining('own size'), findsOneWidget);
+    await t.tap(find.text('Export 3 videos'));
     await t.pump();
     expect(e.made('export').single['presets'], [
       {'preset': 'vertical', 'w': 2160, 'h': 3840},
+      {'preset': 'flat', 'w': 3840, 'h': 2160},
       'full360',
     ]);
     e.emit({'event': 'export', 'state': 'running', 'item': 1, 'items': 2, 'done': 30, 'total': 100, 'left': 12.0});

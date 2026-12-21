@@ -519,24 +519,16 @@ class _Takes extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          if (takes.isEmpty) const Quiet('Press Record and drag the picture while it plays.'),
-          if (takes.isNotEmpty) const Quiet('Drag the ends of a move in its lane to trim it.'),
+          // One line of help. A connected controller's buttons are in its tooltip.
           ValueListenableBuilder(
             valueListenable: s.pad,
-            builder: (context, name, _) => name == null
-                ? const Quiet('Game controllers work too.')
-                : Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(name, style: const TextStyle(fontSize: 13)),
-                        for (final (k, v) in padGuide) Quiet('$k: $v'),
-                      ],
-                    ),
-                  ),
+            builder: (context, pad, _) {
+              final line = takes.isEmpty
+                  ? 'Press Record and drag the picture while it plays${pad == null ? ', or use a game controller' : ', or use the $pad'}.'
+                  : 'Drag the ends of a move in its lane to trim it.${takes.length > 1 ? ' Where moves overlap, the upper one is used.' : ''}';
+              return pad == null ? Quiet(line) : Tooltip(message: padGuide.map((g) => '${g.$1}: ${g.$2}').join('\n'), child: Quiet(line));
+            },
           ),
-          if (takes.length > 1) const Quiet('Where moves overlap, the top one wins.'),
           for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id)),
           if (takes.where((t) => t.enabled).length > 1)
             Dial(
@@ -780,20 +772,34 @@ class _Pace extends StatelessWidget {
   const _Pace(this.s, this.m);
   final Session s;
   final Model m;
+  static const _lengths = [7, 15, 30, 60, 90];
+  static bool get phone => Platform.isAndroid || Platform.isIOS;
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Part('Length of the video', [
+        // On a computer the usual lengths are one click away; a phone has them in the field's menu.
+        if (!phone) ...[
+          Choice<int>(
+            {for (final v in _lengths) v: '$v s'},
+            _lengths.firstWhere((v) => (m.duration - v).abs() < 0.05, orElse: () => 0),
+            (v) => s.edit({
+              'pace': {'length': v},
+            }),
+          ),
+          const SizedBox(height: 8),
+        ],
         Row(
           children: [
             SizedBox(
-              width: 104,
+              width: phone ? 140 : 104,
               child: NumberField(
                 label: 'Length in seconds',
                 value: m.duration,
                 digits: 1,
                 suffix: 's',
+                presets: phone ? {for (final v in _lengths) v.toDouble(): '$v seconds'} : {},
                 // The engine keeps it sensible: between half a photo and 240 photos a second.
                 onDone: (v) => s.edit({
                   'pace': {'length': v.clamp(0.2, 3600.0)},
@@ -803,14 +809,6 @@ class _Pace extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(child: Text('${m.rate.toStringAsFixed(1)} photos a second', style: TextStyle(fontSize: 13, color: Tone.fog).merge(digits))),
           ],
-        ),
-        const SizedBox(height: 8),
-        Choice<int>(
-          {for (final v in const [7, 15, 30, 60, 90]) v: '$v s'},
-          const [7, 15, 30, 60, 90].firstWhere((v) => (m.duration - v).abs() < 0.05, orElse: () => 0),
-          (v) => s.edit({
-            'pace': {'length': v},
-          }),
         ),
         Dial(
           label: 'Photos per second',

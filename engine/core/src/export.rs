@@ -49,6 +49,8 @@ impl Preset {
         match self {
             Preset::Planet => p.view.projection = Projection::Planet,
             Preset::Full360 => p.view.projection = Projection::Full,
+            // Another shape next to the chosen one is always a plain picture.
+            Preset::Flat | Preset::Flat4k => p.view.projection = Projection::Flat,
             _ if matches!(p.view.projection, Projection::Full) => p.view.projection = Projection::Flat,
             _ => {}
         }
@@ -348,6 +350,21 @@ mod tests {
     use crate::rot::Pose;
     use crate::synth::{frame, Scene};
     use std::process::Command;
+
+    #[test]
+    fn flat_is_always_plain_and_vertical_keeps_the_chosen_lens() {
+        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: vec![], interval_s: 10.0, is_360: true };
+        for from in [Projection::Wide, Projection::Planet, Projection::Full, Projection::Flat] {
+            let mut p = Project::new(set.clone());
+            p.view.projection = from;
+            Preset::Flat.apply(&mut p);
+            assert_eq!(p.view.projection, Projection::Flat);
+        }
+        let mut p = Project::new(set);
+        p.view.projection = Projection::Wide;
+        Preset::Vertical.apply(&mut p);
+        assert_eq!(p.view.projection, Projection::Wide);
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,
