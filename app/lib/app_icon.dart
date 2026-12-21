@@ -26,25 +26,53 @@ void paintAppIcon(Canvas c, double size, {bool tile = true, double art = 1}) {
     ..strokeWidth = w
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
-  // A slideshow: the photo playing, its neighbours waiting on each side.
-  const dim = Color(0xFF7A5A2A);
-  final side = Paint()
-    ..color = dim
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 2.5;
-  for (final x in [10.0, 64.0]) {
-    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, 32, 22, 32), const Radius.circular(3)), side);
+  // A night deck: slides going back in time up and to the left, each a night
+  // scene, fading as they go; the newest in front with mountains and stars.
+  const shades = [_amber, Color(0xFFB9843D), Color(0xFF7A5A2A), Color(0xFF4A3A20)];
+  const fade = [1.0, .7, .45, .3];
+  for (final i in [3, 2, 1, 0]) {
+    final x = 34.0 - 6 * i, y = 38.0 - 6 * i;
+    const w = 44.0, h = 34.0;
+    final slide = RRect.fromRectAndRadius(Rect.fromLTWH(x, y, w, h), const Radius.circular(4));
+    c.drawRRect(slide, Paint()..color = iconBackground);
+    c.save();
+    c.clipRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x + 2, y + 2, w - 4, h - 4), const Radius.circular(2)));
+    final scene = Paint()..color = shades[i].withValues(alpha: fade[i]);
+    if (i == 0) {
+      c.drawPath(
+        Path()
+          ..moveTo(x, y + h * .78)
+          ..relativeLineTo(w * .25, -h * .24)
+          ..relativeLineTo(w * .17, h * .12)
+          ..relativeLineTo(w * .22, -h * .26)
+          ..relativeLineTo(w * .36, h * .32)
+          ..lineTo(x + w, y + h)
+          ..lineTo(x, y + h)
+          ..close(),
+        scene,
+      );
+      for (final (sx, sy, r) in [(.28, .24, 1.6), (.55, .16, 1.2), (.74, .3, 1.4)]) {
+        c.drawCircle(Offset(x + w * sx, y + h * sy), r, scene);
+      }
+    } else {
+      c.drawPath(
+        Path()
+          ..moveTo(x, y + 26)
+          ..relativeLineTo(11, -8)
+          ..relativeLineTo(7, 5)
+          ..relativeLineTo(10, -9)
+          ..relativeLineTo(16, 12)
+          ..lineTo(x + w, y + h)
+          ..lineTo(x, y + h)
+          ..close(),
+        scene,
+      );
+    }
+    c.restore();
+    c.drawRRect(slide, i == 0 ? pen(3.5) : (Paint()
+      ..color = shades[i]
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = i > 1 ? 2 : 2.5));
   }
-  final front = RRect.fromRectAndRadius(const Rect.fromLTWH(28, 24, 40, 48), const Radius.circular(4));
-  c.drawRRect(front, Paint()..color = iconBackground);
-  c.drawRRect(front, pen(3.5));
-  c.drawPath(
-    Path()
-      ..moveTo(42, 38)
-      ..lineTo(58, 48)
-      ..lineTo(42, 58)
-      ..close(),
-    Paint()..color = _amber,
-  );
   c.restore();
 }
