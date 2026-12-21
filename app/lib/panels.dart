@@ -93,18 +93,25 @@ class _Review extends StatelessWidget {
         _ManagerTile(s),
         // The photos themselves are in the manager; here only how many, and what counts as odd.
         Part('Photos', [
-          _Count(
-            m.review.isEmpty ? 'All good' : '${m.review.length} to review',
-            m.review.isEmpty ? 'Nothing odd found.' : 'Brightness jumps, or hard to line up.',
-            m.review.isEmpty ? Icons.check_circle_outline : Icons.help_outline,
-            m.review.isEmpty || showing('review') ? null : () => s.showManager(true, show: 'review'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _Count(
+                m.review.isEmpty ? 'All good' : '${m.review.length} to review',
+                m.review.isEmpty ? 'Nothing odd found' : 'Brightness jumps, or hard to line up',
+                m.review.isEmpty ? Icons.check_circle_outline : Icons.help_outline,
+                m.review.isEmpty || showing('review') ? null : () => s.showManager(true, show: 'review'),
+              ),
+              _Count(
+                out.isEmpty ? 'None left out' : '${out.length} left out',
+                'Black or damaged, or left out by you (X)',
+                Icons.block,
+                out.isEmpty || showing('out') ? null : () => s.showManager(true, show: 'out'),
+              ),
+            ],
           ),
-          _Count(
-            out.isEmpty ? 'None left out' : '${out.length} left out',
-            'Black or damaged, or left out by you (X).',
-            Icons.block,
-            out.isEmpty || showing('out') ? null : () => s.showManager(true, show: 'out'),
-          ),
+          const SizedBox(height: 4),
           if (m.review.length > 1)
             Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 6),
@@ -137,7 +144,7 @@ class _Review extends StatelessWidget {
   }
 }
 
-/// A count that opens the photo manager on those photos.
+/// A count that opens the photo manager on those photos, as wide as its words.
 class _Count extends StatelessWidget {
   const _Count(this.title, this.note, this.icon, this.onTap);
   final String title, note;
@@ -145,26 +152,29 @@ class _Count extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    borderRadius: BorderRadius.circular(6),
-    onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: onTap == null ? Tone.fog : Tone.lamp),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                Text(note, style: TextStyle(fontSize: 12, color: Tone.fog)),
-              ],
-            ),
+  Widget build(BuildContext context) => Tooltip(
+    message: note,
+    child: Material(
+      color: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: BorderSide(color: Tone.ridge),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(10, 7, onTap == null ? 12 : 6, 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: onTap == null ? Tone.fog : Tone.lamp),
+              const SizedBox(width: 7),
+              Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              if (onTap != null) Icon(Icons.chevron_right, size: 16, color: Tone.fog),
+            ],
           ),
-          if (onTap != null) Icon(Icons.chevron_right, size: 18, color: Tone.fog),
-        ],
+        ),
       ),
     ),
   );
@@ -1842,7 +1852,7 @@ class _GraphPainter extends CustomPainter {
   bool shouldRepaint(_GraphPainter o) => o.lines.first.$1 != lines.first.$1;
 }
 
-/// Opens every photo in a grid beside the picture. Quiet, like the rest of the panel.
+/// Opens every photo in a grid beside the picture. A button as wide as its words.
 class _ManagerTile extends StatelessWidget {
   const _ManagerTile(this.s);
   final Session s;
@@ -1852,38 +1862,31 @@ class _ManagerTile extends StatelessWidget {
     final open = s.managerOpen;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-      child: Material(
-        color: open ? Tone.ridge : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(7),
-          side: BorderSide(color: Tone.ridge),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => s.showManager(!open),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-            child: Row(
-              children: [
-                Icon(open ? Icons.grid_view_rounded : Icons.grid_view, size: 20, color: Tone.lamp),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Photo manager', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Every photo, pick which to use',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: Tone.fog),
-                      ),
-                    ],
-                  ),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Tooltip(
+          message: open ? 'Close the photo manager' : 'Every photo, pick which to use',
+          child: Material(
+            color: open ? Tone.ridge : Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+              side: BorderSide(color: Tone.ridge),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => s.showManager(!open),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(open ? Icons.grid_view_rounded : Icons.grid_view, size: 17, color: Tone.lamp),
+                    const SizedBox(width: 8),
+                    const Text('Photo manager', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    if (keyHint.isNotEmpty) ...[const SizedBox(width: 10), const _Key('M')],
+                  ],
                 ),
-                if (keyHint.isNotEmpty) const _Key('M'),
-              ],
+              ),
             ),
           ),
         ),
