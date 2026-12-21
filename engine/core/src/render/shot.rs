@@ -79,6 +79,17 @@ pub struct Trail {
     /// Usable photos in each group of 16.
     lens: Vec<usize>,
     pub key: u64,
+    /// A photo's share of the trail is this to the power of its age in photos. 1 never fades.
+    pub fade: f32,
+    /// The newest photo the trail is seen from.
+    pub end: usize,
+    /// Brightness range of lights that trail, and the radius in trail pixels of the ring a
+    /// light must stand out from (0: anything bright trails).
+    pub filter: [f32; 3],
+    /// Only above the horizon.
+    pub sky: bool,
+    /// How bright, with the fade in at the start.
+    pub strength: f32,
 }
 impl Trail {
     pub(super) fn block_len(&self, b: usize) -> usize {
@@ -163,11 +174,17 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
     }
 
     let trail = (p.fx.star_trails > 0).then(|| {
-        let end = (f.floor() as usize).min(tl.used.len() - 1);
-        let start = (end + 1).saturating_sub(p.fx.star_trails as usize).max(p.section[0] as usize);
-        let frames: Vec<TrailFrame> = (start..=end).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: turn(i), gain: gain(i) }).collect();
+        let fx = &p.fx;
+        let n = fx.star_trails as usize;
+        let first = p.section[0] as usize;
+        let end = (f.floor() as usize).min(tl.used.len() - 1).max(first);
+        // A comet keeps the last photos and fades them; a growing trail builds from the start, then holds.
+        let (start, last, fade) = if fx.trail_growing { (first, end.min(first + n - 1), 1.0) } else { ((end + 1).saturating_sub(n).max(first), end, 0.03f32.powf(1.0 / n as f32)) };
+        let frames: Vec<TrailFrame> = (start..=last).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: turn(i), gain: gain(i) }).collect();
         let lens = tl.used.chunks(super::BLOCK).map(|c| c.iter().filter(|u| **u).count()).collect();
-        Trail { key: hash(&frames), frames, lens }
+        let filter = [fx.trail_bright[0], fx.trail_bright[1], if fx.trail_size >= 1.0 { 0.0 } else { 1.0 + 15.0 * fx.trail_size }];
+        let ease = if fx.trail_ease == 0 { 1.0 } else { ((f - first as f32 + 1.0) / fx.trail_ease as f32).clamp(0.0, 1.0) };
+        Trail { key: hash(&(&frames, fade, filter, if fade < 1.0 { end } else { 0 })), frames, lens, fade, end, filter, sky: fx.trail_sky, strength: fx.trail_boost * ease }
     });
 
     let projection = p.view.projection;

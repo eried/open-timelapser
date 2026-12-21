@@ -1173,6 +1173,103 @@ class _Look extends StatelessWidget {
   }
 }
 
+/// Star trails: how they build, which lights leave them, and where.
+class _Stars extends StatelessWidget {
+  const _Stars(this.s, this.fx, this.set);
+  final Session s;
+  final Json fx;
+  final void Function(Json v, [String? label]) set;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = num_(fx['star_trails']).round();
+    final growing = fx['trail_growing'] == true;
+    final mode = n == 0 ? 'off' : (growing ? 'growing' : 'comet');
+    final bright = ((fx['trail_bright'] as List?) ?? const [0.0, 1.0]).map((v) => num_(v).toDouble()).toList();
+    Widget dial(
+      String label,
+      String key,
+      double value, {
+      double min = 0,
+      double max = 1,
+      double? reset,
+      int? divisions,
+      String Function(double)? show,
+      Json Function(double)? patch,
+    }) => Dial(
+      label: label,
+      value: value,
+      min: min,
+      max: max,
+      reset: reset,
+      divisions: divisions,
+      show: show,
+      onChanged: (v) => set(patch?.call(v) ?? {key: v}, 'trails'),
+      onEnd: s.settle,
+    );
+    return Part('Stars', [
+      Choice<String>(
+        key: const ValueKey('trail-mode'),
+        const {'off': 'Off', 'comet': 'Comet', 'growing': 'Growing'},
+        mode,
+        (v) => set({'star_trails': v == 'off' ? 0 : (n == 0 ? 40 : n), 'trail_growing': v == 'growing'}),
+      ),
+      if (n > 0) ...[
+        Quiet(growing ? 'Trails keep building from the start, then hold.' : 'Each star leaves a tail that fades behind it.'),
+        dial(
+          'Length',
+          'star_trails',
+          n.toDouble(),
+          min: 2,
+          max: 500,
+          reset: 40,
+          show: (v) => growing ? 'Builds over ${v.round()} photos' : '${v.round()} photos long',
+          patch: (v) => {'star_trails': v.round()},
+        ),
+        dial(
+          'Dimmest light',
+          'trail_bright',
+          bright[0],
+          reset: 0,
+          show: (v) => v <= 0 ? 'Any' : '${(v * 100).round()}%',
+          patch: (v) => {
+            'trail_bright': [v, bright[1] < v ? v : bright[1]],
+          },
+        ),
+        dial(
+          'Brightest light',
+          'trail_bright',
+          bright[1],
+          reset: 1,
+          show: (v) => v >= 1 ? 'Any' : '${(v * 100).round()}%',
+          patch: (v) => {
+            'trail_bright': [bright[0] > v ? v : bright[0], v],
+          },
+        ),
+        dial(
+          'Star size',
+          'trail_size',
+          num_(fx['trail_size'], 1).toDouble(),
+          reset: 1,
+          show: (v) => v >= 1 ? 'Anything' : (v < 0.1 ? 'Small points' : 'Up to ${(2 + 30 * v).round()} px'),
+        ),
+        const Quiet('Smaller keeps the aurora and clouds as they are; Anything lets them pile up too.'),
+        Choice<bool>(const {true: 'Sky only', false: 'Everywhere'}, fx['trail_sky'] != false, (v) => set({'trail_sky': v})),
+        dial('Trail brightness', 'trail_boost', num_(fx['trail_boost'], 1).toDouble(), min: 0.5, max: 3, reset: 1, show: (v) => '${(v * 100).round()}%'),
+        dial(
+          'Fade in',
+          'trail_ease',
+          num_(fx['trail_ease']).toDouble(),
+          max: 200,
+          reset: 0,
+          show: (v) => v < 1 ? 'Off' : 'Over ${v.round()} photos',
+          patch: (v) => {'trail_ease': v.round()},
+        ),
+      ],
+    ]);
+  }
+}
+
 class _Effects extends StatelessWidget {
   const _Effects(this.s, this.m);
   final Session s;
@@ -1182,21 +1279,10 @@ class _Effects extends StatelessWidget {
   Widget build(BuildContext context) {
     final fx = m.fx;
     void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
-    final trails = num_(fx['star_trails']);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Part('Stars', [
-          Dial(
-            label: 'Star trails building up',
-            value: trails,
-            max: 240,
-            reset: 0,
-            show: (v) => v < 1 ? 'Off' : '${v.round()} photos long',
-            onChanged: (v) => set({'star_trails': v.round()}, 'trails'),
-            onEnd: s.settle,
-          ),
-        ]),
+        _Stars(s, fx, set),
         const Divider(),
         Part('Clean up', [
           Dial(

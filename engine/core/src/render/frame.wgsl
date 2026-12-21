@@ -10,6 +10,7 @@ struct Params {
   fx0: vec4f,              // covered angle below, trail on, cleanup width, smallest passing change (0: off)
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
   fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
+  fx3: vec4f,              // trail only above the horizon (1), trail brightness
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -276,8 +277,9 @@ fn look(linear: vec3f) -> vec3f {
   }
   c = cleaned(s, c);
   if (P.fx0.y > 0.0) {
-    let t = textureSampleLevel(trail, smp, to_uv(s.d), 0.0).rgb;
-    c = mix(c, max(c, t), smoothstep(0.0, 0.05, s.d.y));
+    let t = textureSampleLevel(trail, smp, to_uv(s.d), 0.0).rgb * P.fx3.y;
+    let here = select(1.0, smoothstep(0.0, 0.05, s.d.y), P.fx3.x > 0.5);
+    c = mix(c, max(c, t), here);
   }
   var o = look(c);
   if (P.fx2.y == 2.0 && q < 1.0) {
@@ -300,10 +302,30 @@ fn look(linear: vec3f) -> vec3f {
   return vec4f(o + n / 255.0, 1.0);
 }
 
-// Lays one photo onto the star trail picture. The blend state keeps the brighter value.
+fn trail_spot(px: vec2f) -> Spot {
+  let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
+  return Spot(from_uv(px / P.size.xy), from_uv((px + vec2f(1.0, 0.0)) / P.size.xy), from_uv((px + vec2f(0.0, down)) / P.size.xy), 0.0);
+}
+
+// Lays one photo onto the star trail picture, faded by gain.w. The blend state keeps the
+// brighter value. With fx0.w on, only lights with a brightness between fx0.x and fx0.y are
+// kept, and with fx0.z above 0 only those brighter than the ring that far around them.
 @fragment fn fs_trail(in: V) -> @location(0) vec4f {
   let px = in.pos.xy;
-  let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
-  let s = Spot(from_uv(px / P.size.xy), from_uv((px + vec2f(1.0, 0.0)) / P.size.xy), from_uv((px + vec2f(0.0, down)) / P.size.xy), 0.0);
-  return vec4f(tap(in.inst, s, 0.0), 1.0);
+  let c = tap(in.inst, trail_spot(px), 0.0);
+  var keep = 1.0;
+  if (P.fx0.w > 0.5) {
+    let b = luma(encode(c));
+    if (P.fx0.x > 0.0) { keep *= smoothstep(P.fx0.x - 0.04, P.fx0.x + 0.04, b); }
+    if (P.fx0.y < 1.0) { keep *= 1.0 - smoothstep(P.fx0.y - 0.04, P.fx0.y + 0.04, b); }
+    if (P.fx0.z > 0.0 && keep > 0.0) {
+      var ring = 0.0;
+      for (var k = 0; k < 8; k++) {
+        let a = f32(k) * PI * 0.25;
+        ring += luma(encode(tap(in.inst, trail_spot(px + vec2f(cos(a), sin(a)) * P.fx0.z), 0.0)));
+      }
+      keep *= smoothstep(0.04, 0.12, b - ring / 8.0);
+    }
+  }
+  return vec4f(c * keep * L[in.inst].gain.w, 1.0);
 }

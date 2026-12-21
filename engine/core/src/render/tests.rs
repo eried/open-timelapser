@@ -228,7 +228,8 @@ fn star_trails_keep_every_star_and_the_window_moves() {
         let last = t as usize;
         for i in 0..48 {
             let (x, y) = star(i);
-            let lit = at(&o, x + 3, y + 3)[0] > 200;
+            // Comets fade to a few percent at the end of the tail.
+            let lit = at(&o, x + 3, y + 3)[0] > 30;
             assert_eq!(lit, i <= last && i + 40 > last, "star {i} at {t}");
         }
     }
@@ -342,4 +343,109 @@ fn level_tilts_the_world() {
     assert!((m[0][0] - 1.0).abs() < 1e-5);
     let d = dir_of(0.0, 0.0, 4, 2);
     assert!((apply(&IDENT, d)[1] - d[1]).abs() < 1e-6);
+}
+
+/// Draws photo `i` of a moving-lights set: each light is (x of photo 0, step per photo, y, half size, value).
+fn lights(w: u32, h: u32, i: usize, ls: &[(usize, usize, usize, usize, u8)]) -> Image {
+    let mut p = flat(w, h, [10; 3]);
+    for &(x0, step, y, r, v) in ls {
+        let x = x0 + i * step;
+        for yy in y - r..y + r {
+            for xx in x - r..x + r {
+                let k = (yy * w as usize + xx) * 4;
+                p[k..k + 3].fill(v);
+            }
+        }
+    }
+    Image { w, h, px: p }
+}
+
+/// The picture at photo `t` with these effects, from photos drawn by `photo`.
+fn trail_at(n: usize, fx: Effects, t: f64, photo: impl Fn(usize) -> Image + Sync + Send + Clone + 'static) -> Rgb {
+    let (w, h) = (2560u32, 1280u32);
+    let get = move |ids: &[usize]| ids.iter().map(|&i| (i, photo(i))).collect::<Vec<_>>();
+    let (mut p, a) = star_set(n);
+    p.view.projection = Projection::Full;
+    p.blend = Blend::Hold;
+    p.pace = Pace::Rate(1.0);
+    p.fx = fx;
+    let tl = Timeline::build(&p, &a).unwrap();
+    let g = gpu();
+    let mut r = Renderer::new(g.clone(), (w, h), 4);
+    let mut small = Pool::new(&g, (w, h), 20, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+    let s = shot(&p, &tl, &a, t, None, Compare::Off);
+    r.photos.load(&g, &s.frames(), &get);
+    r.draw_trail(s.trail.as_ref().unwrap(), &mut small, &get);
+    draw(&mut r, &s, w, h)
+}
+
+#[test]
+fn comet_trails_fade_behind_each_star() {
+    let star = |i: usize| (300 + i * 30, 300);
+    let o = trail_at(48, Effects { star_trails: 40, ..Default::default() }, 44.5, |i| lights(2560, 1280, i, &[(300, 30, 300, 3, 250)]));
+    let v = |i: usize| at(&o, star(i).0, star(i).1)[0] as i32;
+    let bg = at(&o, 200, 200)[0] as i32;
+    // Newer is brighter, all the way down the tail, through cached blocks and loose photos alike.
+    assert!(v(44) > 230, "{}", v(44));
+    for (a, b) in [(44, 40), (40, 32), (32, 31), (31, 20), (20, 10)] {
+        assert!(v(a) >= v(b), "{a}: {} < {b}: {}", v(a), v(b));
+    }
+    assert!(v(40) > v(20) + 60 && v(20) > v(10) + 15, "{} {} {}", v(40), v(20), v(10));
+    // Smooth where a cached block meets loose photos.
+    assert!((v(32) - v(31)).abs() < 15, "{} {}", v(32), v(31));
+    // The end of the tail is nearly gone, and before it nothing.
+    assert!(v(5) < bg + 60, "{} {bg}", v(5));
+    assert!(v(3) <= bg + 3, "{} {bg}", v(3));
+}
+
+#[test]
+fn growing_trails_build_then_hold() {
+    let star = |i: usize| (300 + i * 30, 300);
+    let fx = Effects { star_trails: 20, trail_growing: true, ..Default::default() };
+    let photo = |i: usize| lights(2560, 1280, i, &[(300, 30, 300, 3, 250)]);
+    let o = trail_at(48, fx.clone(), 10.5, photo);
+    assert!((0..=10).all(|i| at(&o, star(i).0, star(i).1)[0] > 230));
+    let o = trail_at(48, fx, 30.5, photo);
+    for i in 0..30 {
+        assert_eq!(at(&o, star(i).0, star(i).1)[0] > 230, i < 20, "star {i}");
+    }
+}
+
+#[test]
+fn small_points_trail_but_glows_do_not() {
+    // A star and a big glow, both moving.
+    let ls = [(300, 30, 300, 3, 250), (300, 40, 500, 60, 200)];
+    let photo = move |i: usize| lights(2560, 1280, i, &ls);
+    let (star, glow) = (|i: usize| (300 + i * 30, 300), |i: usize| (300 + i * 40, 500));
+    let small = Effects { star_trails: 30, trail_size: 0.2, ..Default::default() };
+    let o = trail_at(30, small, 25.5, photo);
+    assert!(at(&o, star(20).0, star(20).1)[0] > 150, "star {:?}", at(&o, star(20).0, star(20).1));
+    assert!(at(&o, glow(18).0, glow(18).1)[0] < 40, "glow {:?}", at(&o, glow(18).0, glow(18).1));
+    let any = Effects { star_trails: 30, ..Default::default() };
+    let o = trail_at(30, any, 25.5, photo);
+    assert!(at(&o, glow(18).0, glow(18).1)[0] > 100, "glow {:?}", at(&o, glow(18).0, glow(18).1));
+}
+
+#[test]
+fn brightness_range_and_sky_choose_what_trails() {
+    // A bright star, a dim star, and a bright light below the horizon.
+    let ls = [(300, 30, 300, 3, 250), (300, 30, 400, 3, 90), (300, 30, 900, 3, 250)];
+    let photo = move |i: usize| lights(2560, 1280, i, &ls);
+    let x = 300 + 14 * 30;
+    let lit = |o: &Rgb, y: usize| at(o, x, y)[0] > 60;
+    let o = trail_at(20, Effects { star_trails: 15, trail_bright: [0.6, 1.0], ..Default::default() }, 15.5, photo);
+    assert!(lit(&o, 300) && !lit(&o, 400) && !lit(&o, 900));
+    let o = trail_at(20, Effects { star_trails: 15, trail_sky: false, ..Default::default() }, 15.5, photo);
+    assert!(lit(&o, 300) && lit(&o, 400) && lit(&o, 900));
+    // Brighter trails, and trails that fade in at the start.
+    let v = |fx: Effects| at(&trail_at(20, fx, 15.5, photo), x, 400)[0];
+    let plain = v(Effects { star_trails: 15, ..Default::default() });
+    assert!(v(Effects { star_trails: 15, trail_boost: 2.0, ..Default::default() }) > plain + 20, "{plain}");
+    assert!(v(Effects { star_trails: 15, trail_ease: 40, ..Default::default() }) + 20 < plain, "{plain}");
+}
+
+#[test]
+fn old_projects_keep_their_star_trails() {
+    let fx: Effects = serde_json::from_str(r#"{"star_trails": 40}"#).unwrap();
+    assert_eq!((fx.star_trails, fx.trail_growing, fx.trail_bright, fx.trail_size, fx.trail_sky, fx.trail_boost, fx.trail_ease), (40, false, [0.0, 1.0], 1.0, true, 1.0, 0));
 }

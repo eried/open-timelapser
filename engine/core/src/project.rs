@@ -304,11 +304,27 @@ pub struct Look {
     pub lut_amount: f32,
 }
 
+/// Most photos in a star trail.
+pub const MAX_TRAIL: u32 = 500;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
-    /// Frames of star trail kept. 0 is off.
+    /// Photos in the star trail: how long a comet's tail is, or how many photos a growing
+    /// trail builds over before it holds. 0 is off.
     pub star_trails: u32,
+    /// Trails keep building from the start instead of fading behind each star.
+    pub trail_growing: bool,
+    /// Lights whose brightness (0 to 1) is in this range leave trails.
+    pub trail_bright: [f32; 2],
+    /// 1 lets anything bright trail; less only lets small points trail, not glows like an aurora.
+    pub trail_size: f32,
+    /// Trails only above the horizon.
+    pub trail_sky: bool,
+    /// How bright the trails are, 1 as they were photographed.
+    pub trail_boost: f32,
+    /// Photos over which the trails fade in at the start.
+    pub trail_ease: u32,
     /// Neighbours averaged on each side. 0 is off.
     pub denoise: u32,
     /// Removes things that are only there briefly, below the horizon.
@@ -358,6 +374,12 @@ impl Default for Effects {
     fn default() -> Self {
         Effects {
             star_trails: 0,
+            trail_growing: false,
+            trail_bright: [0.0, 1.0],
+            trail_size: 1.0,
+            trail_sky: true,
+            trail_boost: 1.0,
+            trail_ease: 0,
             denoise: 0,
             remove_passing: false,
             passing_reach: 3,
@@ -604,7 +626,13 @@ impl Project {
             j.amount = fix(j.amount, 0.0, 2.0, 1.0);
             t.strength = fix(t.strength, 0.0, 1.0, 1.0);
         }
-        self.fx.star_trails = self.fx.star_trails.min(512);
+        self.fx.star_trails = self.fx.star_trails.min(MAX_TRAIL);
+        let [lo, hi] = self.fx.trail_bright;
+        let (lo, hi) = (fix(lo, 0.0, 1.0, 0.0), fix(hi, 0.0, 1.0, 1.0));
+        self.fx.trail_bright = [lo.min(hi), lo.max(hi)];
+        self.fx.trail_size = fix(self.fx.trail_size, 0.0, 1.0, 1.0);
+        self.fx.trail_boost = fix(self.fx.trail_boost, 0.5, 3.0, 1.0);
+        self.fx.trail_ease = self.fx.trail_ease.min(MAX_TRAIL);
         self.fx.passing_reach = self.fx.passing_reach.clamp(2, 7);
         self.fx.passing_sensitivity = fix(self.fx.passing_sensitivity, 0.0, 1.0, 0.5);
         self.fx.denoise = self.fx.denoise.min(6);

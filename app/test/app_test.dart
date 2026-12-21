@@ -579,6 +579,34 @@ void main() {
     expect(find.textContaining('vkCreateInstance failed -9'), findsOneWidget);
   });
 
+  testWidgets('star trails: comet or growing, and which lights trail', (t) async {
+    await start(t);
+    await panel(t, PanelKind.effects);
+    Map fx() => e.edit['fx'] as Map;
+    expect(find.text('Length'), findsNothing);
+    await t.tap(find.text('Comet'));
+    await t.pumpAndSettle();
+    expect((fx()['star_trails'], fx()['trail_growing']), (40, false));
+    for (final n in ['Length', 'Dimmest light', 'Brightest light', 'Star size', 'Sky only', 'Everywhere', 'Trail brightness', 'Fade in']) {
+      expect(find.text(n), findsOneWidget, reason: n);
+    }
+    expect(find.text('Anything'), findsOneWidget);
+    await t.tap(find.text('Growing'));
+    await t.pumpAndSettle();
+    expect((fx()['star_trails'], fx()['trail_growing']), (40, true));
+    expect(find.text('Builds over 40 photos'), findsOneWidget);
+    await t.tap(find.descendant(of: find.byKey(const ValueKey('trail-mode')), matching: find.text('Off')));
+    await t.pumpAndSettle();
+    expect(fx()['star_trails'], 0);
+    expect(find.text('Length'), findsNothing);
+    await t.tap(find.text('Comet'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Everywhere'));
+    await t.tap(find.text('Everywhere'));
+    await t.pumpAndSettle();
+    expect(fx()['trail_sky'], false);
+  });
+
   testWidgets('clock: formats, font, handles on the picture', (t) async {
     await start(t);
     await panel(t, PanelKind.overlay);
