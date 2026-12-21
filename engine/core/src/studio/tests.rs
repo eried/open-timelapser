@@ -472,14 +472,18 @@ fn stop_ends_making() {
 
 #[test]
 fn export_makes_missing_pictures_first() {
-    let r = ai_rig(20, slow(30));
-    r.go(json!({"op": "ai_stop"}));
+    let r = ai_rig(20, slow(150));
     r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}, "pace": {"length": 1.0}}}));
+    // Stopped in the background after the first, so the export has one left to make.
+    r.wait("making", |v| v["event"] == "ai" && v["state"] == "running");
+    r.go(json!({"op": "ai_stop"}));
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert_eq!(made_files(&r), 1);
     let out = r.dir.path().join("out");
     r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
     let done = r.wait("finished export", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
     assert_eq!(done["state"], "done", "{done}");
     let prep: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["event"] == "export" && v["state"] == "preparing").cloned().collect();
-    assert!(prep.iter().any(|v| v["total"] == 2), "{prep:?}");
+    assert!(prep.iter().any(|v| v["total"] == 1), "{prep:?}");
     assert_eq!(made_files(&r), 2);
 }
