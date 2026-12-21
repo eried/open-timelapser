@@ -129,6 +129,26 @@ fn from_ground(g: vec2f) -> vec3f {
   let r2 = dot(g, g);
   return vec3f(2.0 * g.x, r2 - 1.0, 2.0 * g.y) / (r2 + 1.0);
 }
+// The covered area filled smoothly from its edge: each point mixes the colours just outside
+// the edge, the nearer ones counting more, so nothing is mirrored and the middle has no point.
+fn soft_fill(k: vec3f) -> vec3f {
+  let p = ground_xy(k);
+  var acc = vec3f(0.0);
+  var sum = 0.0;
+  for (var i = 0u; i < 24u; i++) {
+    let th = f32(i) * (2.0 * PI / 24.0);
+    let dir = vec2f(cos(th), sin(th));
+    let b = dir * tan(0.5 * min(cover_reach(vec3f(dir.x, -1.0, dir.y)) * 1.12, 2.8));
+    let st = 0.03 * (1.0 + length(b));
+    let sp = Spot(from_camera(from_ground(b)), from_camera(from_ground(b + vec2f(st, 0.0))), from_camera(from_ground(b + vec2f(0.0, st))), 1.5);
+    let e = p - b;
+    let w = 1.0 / (dot(e, e) + 1e-4);
+    acc += w * mixed(sp, 0u);
+    sum += w;
+  }
+  return acc / sum;
+}
+
 fn patch_source(d: vec3f, cell: vec2f) -> vec3f {
   let h = hash3(cell);
   let th = h.x * 6.2831853;
@@ -261,6 +281,11 @@ fn look(linear: vec3f) -> vec3f {
     s.bias = select(5.0 * (1.0 - smoothstep(0.0, 1.0, q)), 9.0 * (1.0 - smoothstep(0.75, 1.0, q)), P.fx2.y == 1.0 || P.fx2.y == 3.0);
   }
   var c = without_passing(s, mixed(s, 0u));
+  // Ground keeps its mirrored ground towards the edge; Soft and Soft dark are smooth throughout.
+  if (q < 1.0 && (P.fx2.y == 0.0 || P.fx2.y == 1.0 || P.fx2.y == 3.0)) {
+    let keep = select(smoothstep(0.88, 1.0, q), smoothstep(0.35, 0.85, q), P.fx2.y == 0.0);
+    c = mix(soft_fill(k0), c, keep);
+  }
   if (SMART && P.fx2.y == 4.0 && q < 1.0) {
     let u = ground_xy(k0) / patch_cell() - 0.5;
     let b = floor(u);

@@ -449,3 +449,31 @@ fn old_projects_keep_their_star_trails() {
     let fx: Effects = serde_json::from_str(r#"{"star_trails": 40}"#).unwrap();
     assert_eq!((fx.star_trails, fx.trail_growing, fx.trail_bright, fx.trail_size, fx.trail_sky, fx.trail_boost, fx.trail_ease), (40, false, [0.0, 1.0], 1.0, true, 1.0, 0));
 }
+
+#[test]
+fn soft_and_ground_fills_have_no_point_in_the_middle() {
+    // Red ground on one side, blue on the other, the mount white below 14 degrees.
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    let mut px = flat(1024, 512, [90, 80, 70]);
+    for y in 380..512 {
+        for x in 0..1024 {
+            let c: [u8; 3] = if y >= 472 { [255; 3] } else if x < 512 { [200, 30, 30] } else { [30, 30, 200] };
+            px[(y * 1024 + x) * 4..][..3].copy_from_slice(&c);
+        }
+    }
+    r.photos.put(&gpu(), 0, &px, &[]);
+    for fill in [0.0, 1.0] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        s.cover = 14.0;
+        s.cover_shape = [1.0, 0.0, fill, 0.0, 0.0];
+        let o = draw(&mut r, &s, 1024, 512);
+        // Just around straight down, both sides are the same mix of red and blue.
+        let (a, b) = (at(&o, 256, 511), at(&o, 768, 511));
+        let d = (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).max().unwrap();
+        assert!(d < 40, "fill {fill}: {a:?} {b:?}");
+        assert!(a[0] > 60 && a[2] > 60, "fill {fill}: a mix, not one side: {a:?}");
+        // Near the edge it is the ground just outside, and the mount is gone.
+        let e = at(&o, 256, 474);
+        assert!(e[0] > e[2] + 60 && e[1] < 120, "fill {fill}: {e:?}");
+    }
+}

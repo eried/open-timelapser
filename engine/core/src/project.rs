@@ -422,13 +422,13 @@ pub enum Mount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fill {
-    /// The ground around it, mirrored in.
+    /// The ground around it, mirrored in near the edge and soft in the middle.
     Ground,
-    /// A soft blur of the colours around it.
+    /// Filled smoothly from the colours just around it (shown as Soft).
     Blur,
     /// A dark disc.
     Dark,
-    /// Blurred, then darkened towards the middle.
+    /// Soft, then darkened towards the middle.
     BlurDark,
     /// Patches of the ground around it, scattered over the hole so no mirror shows.
     Smart,
