@@ -510,7 +510,8 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.descendant(of: find.byType(PhotoManager), matching: find.text('Compare')));
     await t.pumpAndSettle();
-    expect(e.made('gap_look').single, containsPair('at', 50));
+    // In the shape of the video: 9:16 here.
+    expect(e.made('gap_look').single, allOf(containsPair('at', 50), containsPair('w', 270), containsPair('h', 480)));
     final x = find.byType(GapExplorer);
     for (final n in ['Fade', 'Motion', 'AI']) {
       expect(find.descendant(of: x, matching: find.text(n)), findsOneWidget);

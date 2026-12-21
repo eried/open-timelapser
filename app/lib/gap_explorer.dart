@@ -39,13 +39,21 @@ class _GapExplorerState extends State<GapExplorer> {
   Future<void> _look() async {
     setState(() => _looking = true);
     try {
-      final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': 480, 'h': 270}) as Json;
+      final a = _aspect;
+      final (w, h) = a >= 1 ? (480, (480 / a).round()) : ((480 * a).round(), 480);
+      final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': w, 'h': h}) as Json;
       _files = Map<String, String>.from(r['files'] as Map);
       _problem = null;
     } on EngineError catch (e) {
       _problem = e.message;
     }
     if (mounted) setState(() => _looking = false);
+  }
+
+  /// Width over height of the video being made.
+  double get _aspect {
+    final v = widget.s.model?.edit['view'] as Map?;
+    return v?['projection'] == 'full' ? 2 : ((v?['aspect'] as num?)?.toDouble() ?? 16 / 9);
   }
 
   void _use(String how) {
@@ -58,7 +66,10 @@ class _GapExplorerState extends State<GapExplorer> {
   @override
   Widget build(BuildContext context) {
     final (a, n) = ((widget.gap['at'] as int) + 1, widget.gap['len'] as int);
-    final ways = [for (final k in _names.keys) if (_files.containsKey(k) || (_files.isEmpty && k != 'ai')) k];
+    final ways = [
+      for (final k in _names.keys)
+        if (_files.containsKey(k) || (_files.isEmpty && k != 'ai')) k,
+    ];
     return Dialog(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1080),
@@ -75,13 +86,14 @@ class _GapExplorerState extends State<GapExplorer> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final k in ways) ...[
-                    if (k != ways.first) const SizedBox(width: 12),
-                    Expanded(child: _pick(k)),
-                  ],
+                  for (final k in ways) ...[if (k != ways.first) const SizedBox(width: 12), Expanded(child: _pick(k))],
                 ],
               ),
-              if (_problem != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13))),
+              if (_problem != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13)),
+                ),
               const SizedBox(height: 10),
               Row(
                 children: [
@@ -112,17 +124,20 @@ class _GapExplorerState extends State<GapExplorer> {
       children: [
         Text(inUse ? '${_names[k]}  (in use)' : _names[k]!, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ColoredBox(color: Tone.ridge),
-                if (f != null) Image.file(File(f), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox.shrink()),
-                if (_looking) const Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
-              ],
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: AspectRatio(
+            aspectRatio: _aspect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ColoredBox(color: Tone.ridge),
+                  if (f != null) Image.file(File(f), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox.shrink()),
+                  if (_looking) const Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+                ],
+              ),
             ),
           ),
         ),
