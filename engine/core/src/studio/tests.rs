@@ -311,6 +311,12 @@ fn every_edit_works_while_playing() {
         let p = r.go(json!({"op": "picture", "kind": kind, "at": 0.0}));
         assert!(Path::new(p["file"].as_str().unwrap()).exists());
     }
+    // Turning the sky strip reads no photos again, so it keeps up with a slider.
+    let begun = Instant::now();
+    let a = r.go(json!({"op": "picture", "kind": "sky", "at": 90.0}));
+    let b = r.go(json!({"op": "picture", "kind": "sky", "at": -1.0}));
+    assert!(begun.elapsed() < Duration::from_millis(400), "{:?}", begun.elapsed());
+    assert_ne!(a["file"], b["file"]);
     assert_eq!(r.go(json!({"op": "curves", "n": 50}))["yaw"].as_array().unwrap().len(), 50);
 }
 

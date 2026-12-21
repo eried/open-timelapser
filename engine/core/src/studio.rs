@@ -62,6 +62,8 @@ struct Inner {
     saving: Mutex<()>,
     remote: Mutex<Option<Remote>>,
     steer: Mutex<Steer>,
+    /// The sky of every photo, kept for the sky strip.
+    dome: Mutex<Option<(u64, Arc<tools::SkyDome>)>>,
     export: Mutex<Option<Arc<AtomicBool>>>,
     quit: AtomicBool,
 }
@@ -120,6 +122,7 @@ impl Studio {
             saving: Default::default(),
             remote: Default::default(),
             steer: Default::default(),
+            dome: Default::default(),
             export: Default::default(),
             quit: AtomicBool::new(false),
         });
@@ -812,11 +815,30 @@ impl Inner {
         let at = v.get("at").and_then(Value::as_f64).unwrap_or(0.0) as f32;
         let (tl, cache, section) = self.with(|o| Ok((o.timeline()?.clone(), o.dir.join("cache"), o.history.now.section)))?;
         let p = match kind.as_str() {
-            "sky" => tools::sky_strip(&cache, &tl, section, at)?,
+            "sky" => {
+                // The photos are read once; turning the direction is then quick.
+                let key = crate::render::shot::hash(&(&cache, section, &tl.used, &tl.poses));
+                let mut g = self.dome.lock().unwrap();
+                if g.as_ref().is_none_or(|(k, _)| *k != key) {
+                    *g = Some((key, Arc::new(tools::sky_dome(&cache, &tl, section)?)));
+                }
+                let d = g.as_ref().unwrap().1.clone();
+                drop(g);
+                tools::sky_from(&d, at)
+            }
             "slice" => tools::time_slice(&cache, &tl, section, at)?,
             _ => bail!("unknown picture {kind}"),
         };
         let f = cache.join(format!("{kind}-{:x}.jpg", crate::render::shot::hash(&(at.to_bits(), section, &tl.used, &tl.poses))));
+        // Only the newest of each kind is kept, so turning a slider leaves no pile behind.
+        if let Ok(d) = std::fs::read_dir(&cache) {
+            for e in d.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(&format!("{kind}-")) && n.ends_with(".jpg") && e.path() != f {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         std::fs::write(&f, crate::jpeg::encode(&p.px, p.w, p.h, 90)?)?;
         Ok(json!({"file": f, "w": p.w, "h": p.h}))
     }

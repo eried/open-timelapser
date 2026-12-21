@@ -58,28 +58,92 @@ fn lay(cache: &Path, cols: &[usize], h: usize, name: fn(&Path, usize) -> PathBuf
     Rgb { w: cols.len(), h, px }
 }
 
+/// Rows of the sky strip, from straight up to just below the horizon.
+const SKY_H: usize = 220;
+/// Directions kept for every photo, so any direction is drawn without reading photos again.
+pub const DOME_D: usize = 48;
+
+/// The sky of every photo in the strip, read once: `DOME_D` lines from the horizon to
+/// straight up, all around. Any direction is then made from memory.
+pub struct SkyDome {
+    cols: Vec<usize>,
+    /// Per photo, DOME_D lines of SKY_H pixels.
+    lines: std::collections::HashMap<usize, Vec<[u8; 3]>>,
+}
+
+pub fn sky_dome(cache: &Path, tl: &Timeline, section: [u32; 2]) -> Result<SkyDome> {
+    let cols = columns(tl, section)?;
+    let mut unique = cols.clone();
+    unique.dedup();
+    let lines = unique
+        .par_iter()
+        .map(|&i| {
+            let px = match std::fs::read(ingest::thumb_path(cache, i)).ok().and_then(|b| jpeg::decode(&b).ok()) {
+                Some(p) => {
+                    let m = tl.poses[i].mat();
+                    let step = 360.0 / DOME_D as f32;
+                    (0..DOME_D)
+                        .flat_map(|d| {
+                            let (p, m) = (&p, &m);
+                            (0..SKY_H).map(move |y| {
+                                let lat = (90.0 - 95.0 * y as f32 / (SKY_H - 1) as f32).to_radians();
+                                // Three samples across the line's width, so nothing between lines is missed.
+                                let mut s = [0f32; 3];
+                                for k in [-1.0, 0.0, 1.0] {
+                                    let lon = (d as f32 * step + k * step / 3.0).to_radians();
+                                    let c = pick(p, apply(m, [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]));
+                                    (0..3).for_each(|j| s[j] += c[j] as f32 / 3.0);
+                                }
+                                s.map(|v| v as u8)
+                            })
+                        })
+                        .collect()
+                }
+                None => vec![[0; 3]; DOME_D * SKY_H],
+            };
+            (i, px)
+        })
+        .collect();
+    Ok(SkyDome { cols, lines })
+}
+
 /// The night from left to right, the sky from straight up to the horizon. With a
 /// direction (0 to 360, or -1 for all around) it follows one part of the sky.
-pub fn sky_strip(cache: &Path, tl: &Timeline, section: [u32; 2], at: f32) -> Result<Rgb> {
-    const H: usize = 220;
-    let cols = columns(tl, section)?;
-    Ok(lay(cache, &cols, H, ingest::thumb_path, |i, p, _| {
-        let m = tl.poses[i].mat();
-        (0..H)
-            .map(|y| {
-                let lat = (90.0 - 95.0 * y as f32 / (H - 1) as f32).to_radians();
-                let step = if at < 0.0 { 360 / 24 } else { 2 };
-                let n = if at < 0.0 { 24 } else { 9 };
-                let mut s = [0f32; 3];
-                for k in 0..n {
-                    let lon = if at < 0.0 { (k * step) as f32 } else { at + (k as f32 - 4.0) * step as f32 }.to_radians();
-                    let c = pick(p, apply(&m, [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]));
-                    (0..3).for_each(|j| s[j] += c[j] as f32 / n as f32);
-                }
-                s.map(|v| v as u8)
+pub fn sky_from(d: &SkyDome, at: f32) -> Rgb {
+    let step = 360.0 / DOME_D as f32;
+    // Lines near the direction, weighed by how near: about 16 degrees of sky, as before.
+    let weights: Vec<(usize, f32)> = if at < 0.0 {
+        (0..DOME_D).map(|k| (k, 1.0 / DOME_D as f32)).collect()
+    } else {
+        let w: Vec<(usize, f32)> = (0..DOME_D)
+            .filter_map(|k| {
+                let off = ((k as f32 * step - at + 540.0).rem_euclid(360.0) - 180.0).abs();
+                (off < 10.0).then_some((k, 1.0 - off / 10.0))
             })
-            .collect()
-    }))
+            .collect();
+        let sum: f32 = w.iter().map(|x| x.1).sum::<f32>().max(1e-6);
+        w.into_iter().map(|(k, v)| (k, v / sum)).collect()
+    };
+    let w = d.cols.len();
+    let mut px = vec![0u8; w * SKY_H * 3];
+    for (x, i) in d.cols.iter().enumerate() {
+        let l = &d.lines[i];
+        for y in 0..SKY_H {
+            let mut s = [0f32; 3];
+            for &(k, wt) in &weights {
+                let c = l[k * SKY_H + y];
+                (0..3).for_each(|j| s[j] += c[j] as f32 * wt);
+            }
+            let o = (y * w + x) * 3;
+            px[o..o + 3].copy_from_slice(&s.map(|v| v.round().min(255.0) as u8));
+        }
+    }
+    Rgb { w, h: SKY_H, px }
+}
+
+/// The sky strip in one go, for when it is needed once.
+pub fn sky_strip(cache: &Path, tl: &Timeline, section: [u32; 2], at: f32) -> Result<Rgb> {
+    Ok(sky_from(&sky_dome(cache, tl, section)?, at))
 }
 
 /// One picture in which every column comes from a later photo.

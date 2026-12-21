@@ -1434,6 +1434,10 @@ class _CompareState extends State<_Compare> {
 
   Session get s => widget.s;
 
+  /// A direction asked for while a picture was being made, done next.
+  double? _next;
+  bool _turning = false;
+
   Future<void> _picture(String kind) async {
     setState(() {
       _busy = true;
@@ -1447,6 +1451,25 @@ class _CompareState extends State<_Compare> {
       s.notice.value = e.message;
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// Follows the Direction slider while it moves: the sky is already in memory.
+  Future<void> _turn(double dir) async {
+    _next = dir;
+    if (_turning) return;
+    _turning = true;
+    while (_next != null && mounted) {
+      final at = _next!;
+      _next = null;
+      try {
+        final r = await s.engine.callSlow('picture', {'kind': 'sky', 'at': at}) as Json;
+        if (mounted) setState(() => _file = r['file'] as String);
+      } on EngineError catch (e) {
+        s.notice.value = e.message;
+        break;
+      }
+    }
+    _turning = false;
   }
 
   @override
@@ -1507,19 +1530,12 @@ class _CompareState extends State<_Compare> {
             runSpacing: 6,
             children: [SmallButton('Whole sky over time', _busy ? null : () => _picture('sky')), SmallButton('This view over time', _busy ? null : () => _picture('slice'))],
           ),
-          if (_file == null && !_busy)
-            const Quiet(
-              'Both squeeze the night into one picture, first photo on the left, last on the right. Whole sky over time takes a line of sky straight up from every photo: it shows when the sky was good. This view over time takes one column from every photo in the direction the preview is looking now.',
-            ),
+          if (_file == null && !_busy) const Quiet('The whole night in one picture, left to right.'),
           if (_busy) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: LinearProgressIndicator(minHeight: 2)),
           if (_file != null && !_busy) ...[
             const SizedBox(height: 8),
             _PictureStrip(s, _file!),
-            Quiet(
-              _kind == 'sky'
-                  ? 'Time runs left to right, straight up is at the top. Click to go there.'
-                  : 'Every column is a later photo, looking where the preview looks. Turn the preview and make it again for another direction. Click to go there.',
-            ),
+            Quiet(_kind == 'sky' ? 'Straight up at the top. Click to go there.' : 'Where the preview looks. Click to go there.'),
           ],
           if (_kind == 'sky')
             Dial(
@@ -1529,8 +1545,10 @@ class _CompareState extends State<_Compare> {
               max: 360,
               reset: -1,
               show: (v) => v < 0 ? 'All around' : '${v.round()}°',
-              onChanged: (v) => setState(() => _dir = v < 0 ? -1 : v),
-              onEnd: () => _picture('sky'),
+              onChanged: (v) {
+                setState(() => _dir = v < 0 ? -1 : v);
+                _turn(_dir);
+              },
             ),
         ]),
         if (s.frames case final f?) ...[
@@ -1588,7 +1606,7 @@ class _PictureStrip extends StatelessWidget {
         ),
         child: Stack(
           children: [
-            Image.file(File(file), width: c.maxWidth, height: 120, fit: BoxFit.fill),
+            Image.file(File(file), width: c.maxWidth, height: 120, fit: BoxFit.fill, gaplessPlayback: true),
             ValueListenableBuilder(
               valueListenable: s.status,
               builder: (_, st, _) => Positioned(
