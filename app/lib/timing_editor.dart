@@ -316,10 +316,10 @@ class _KeysEditorState extends State<KeysEditor> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Camera keyframes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+                const Text('Framing keyframes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
                 const Quiet('Each keyframe turns the view from where the move or the framing would look. Degrees are added to it, zoom multiplies it.'),
                 const SizedBox(height: 12),
-                if (ks.isEmpty) const Quiet('No keyframes yet. Turn the picture and press Add keyframe in the Camera panel.'),
+                if (ks.isEmpty) const Quiet('No keyframes yet. Turn the picture and press Add keyframe in the Framing panel.'),
                 Flexible(
                   child: _Wide(
                     min: 700,

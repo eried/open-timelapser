@@ -258,9 +258,9 @@ void main() {
       {'f': 50.0, 'yaw': -20.0, 'pitch': 3.0, 'roll': 0.0, 'zoom': 0.0, 'warmth': 0.0},
     ];
     await start(t);
-    await t.tap(find.text('Camera').last);
+    await t.tap(find.text('Framing').last);
     await t.pumpAndSettle();
-    expect(find.text('Camera keyframes'), findsOneWidget);
+    expect(find.text('Framing keyframes'), findsOneWidget);
     expect(find.widgetWithText(TextField, '2.00'), findsOneWidget);
     await t.enterText(find.widgetWithText(TextField, '-20.0'), '-35');
     await t.testTextInput.receiveAction(TextInputAction.done);
@@ -287,7 +287,7 @@ void main() {
       ],
     };
     await start(t, size: const Size(412, 915));
-    for (final lane in ['Camera', 'Timing']) {
+    for (final lane in ['Framing', 'Timing']) {
       await t.tap(find.text(lane).last);
       await t.pumpAndSettle();
       expect(t.takeException(), isNull, reason: lane);

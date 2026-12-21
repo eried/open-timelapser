@@ -319,7 +319,7 @@ class TimelineViewState extends State<TimelineView> {
             Flexible(
               child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
             ),
-            if (open != null) ...[const SizedBox(width: 3), Icon(Icons.tune, size: 12, color: Tone.fog)],
+            if (open != null) ...[const SizedBox(width: 3), Icon(Icons.edit_outlined, size: 12, color: Tone.fog)],
           ],
         ),
       );
@@ -352,7 +352,7 @@ class TimelineViewState extends State<TimelineView> {
           ),
         ),
         name('Photos', _photos, Tone.fog),
-        name('Camera', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
+        name('Framing', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
         name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
         name('Light', _light, Tone.aurora),
       ],

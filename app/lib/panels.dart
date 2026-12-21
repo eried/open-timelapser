@@ -14,14 +14,14 @@ import 'style.dart';
 
 enum PanelKind {
   photos('Photos', Icons.photo_library_outlined),
-  steady('Steady', Icons.panorama_horizontal_outlined),
-  light('Light', Icons.wb_twilight_outlined),
-  move('Camera', Icons.videocam_outlined),
-  speed('Timing', Icons.schedule_outlined),
-  look('Look', Icons.palette_outlined),
+  steady('Steady', Icons.video_stable_outlined),
+  light('Light', Icons.exposure_outlined),
+  move('Framing', Icons.videocam_outlined),
+  speed('Timing', Icons.timer_outlined),
+  look('Colour', Icons.tune),
   effects('Effects', Icons.auto_awesome_outlined),
   overlay('Overlay', Icons.layers_outlined),
-  compare('Compare', Icons.vertical_split_outlined);
+  compare('Compare', Icons.compare_outlined);
 
   const PanelKind(this.label, this.icon);
   final String label;
@@ -219,7 +219,7 @@ class _Gaps extends StatelessWidget {
           Choice<String?>({null: 'Auto ($auto)', 'blend': 'Blend', 'motion': 'Motion'}, m.edit['gap'] as String?, (v) => s.edit({'gap': v})),
           const Quiet('The default for every gap. Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.'),
           if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} skipped, so time jumps there.'),
-          SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.tune),
+          SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.checklist),
         ]),
         const Divider(),
         Part('From photo to photo', [
@@ -481,7 +481,7 @@ class _Takes extends StatelessWidget {
             const Quiet(
               'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone or a game controller can steer too.',
             ),
-          if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Camera lane to trim it, its name bar to slide it.'),
+          if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Framing lane to trim it, its name bar to slide it.'),
           if (!(Platform.isAndroid || Platform.isIOS))
             ValueListenableBuilder(
               valueListenable: s.phone,
