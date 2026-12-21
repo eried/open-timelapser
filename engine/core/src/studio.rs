@@ -208,7 +208,12 @@ impl Inner {
                 } else {
                     Project::load(&home.join(folder_name(&arg::<String>(v, "project")?)?).join("project.json"))?
                 };
-                self.open(p, v.get("copy").and_then(Value::as_bool))?;
+                let bring = Bring {
+                    copy: v.get("copy").and_then(Value::as_bool),
+                    to: v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map(PathBuf::from),
+                    take: v.get("move").and_then(Value::as_bool).unwrap_or(false),
+                };
+                self.open(p, bring)?;
             }
             "close" => self.close(),
             "project" => return self.model(),
@@ -371,19 +376,22 @@ impl Inner {
         self.viewer.set_scene(None, true);
     }
 
-    fn open(self: &Arc<Self>, p: Project, copy: Option<bool>) -> Result<()> {
+    fn open(self: &Arc<Self>, p: Project, bring: Bring) -> Result<()> {
         self.close();
         let dir = self.root.join("projects").join(&p.set.id);
         std::fs::create_dir_all(&dir)?;
         let set = p.set.clone();
-        let card = copy.unwrap_or_else(|| on_card(&set.files[0].path));
+        // Moving or choosing a folder means copying.
+        let card = bring.copy.unwrap_or_else(|| bring.take || bring.to.is_some() || on_card(&set.files[0].path));
+        let store = bring.to.clone().unwrap_or_else(|| self.root.join("photos"));
         if card {
-            let store = self.root.join("photos");
+            std::fs::create_dir_all(&store).with_context(|| format!("cannot make the folder {}", store.display()))?;
             let need: u64 = set.files.iter().filter(|f| !catalog::library_path(&store, &set, f).exists()).map(|f| f.size).sum();
-            if let Some(free) = free_space(&self.root).filter(|free| *free < need + (2 << 30)) {
+            if let Some(free) = free_space(&store).filter(|free| *free < need + (2 << 30)) {
                 bail!("There is not enough room to copy these photos. They need {:.1} GB and {:.1} GB is free.", need as f64 / 1e9, free as f64 / 1e9);
             }
         }
+        let take = card && bring.take;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.lock() = Some(Open {
             dir: dir.clone(),
@@ -398,7 +406,13 @@ impl Inner {
         self.emit(json!({"event": "opened"}));
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = me.import(&set, &dir, card, &cancel);
+            let r = me.import(&set, &dir, card.then_some(store.as_path()), &cancel);
+            let r = r.and_then(|()| {
+                if take && !cancel.load(Ordering::Relaxed) {
+                    me.take_away(&set, &store);
+                }
+                Ok(())
+            });
             if me.mine(&cancel, |o| o.busy = false).is_none() {
                 return;
             }
@@ -411,8 +425,31 @@ impl Inner {
         Ok(())
     }
 
-    fn import(self: &Arc<Self>, set: &Arc<SetInfo>, dir: &Path, card: bool, cancel: &Arc<AtomicBool>) -> Result<()> {
-        let store = self.root.join("photos");
+    /// After a move: removes each photo from where it came from, once its copy reads back the same.
+    fn take_away(&self, set: &SetInfo, store: &Path) {
+        let (mut moved, mut kept) = (0usize, 0usize);
+        for f in &set.files {
+            let to = catalog::library_path(store, set, f);
+            let same = match (std::fs::read(&f.path), std::fs::read(&to)) {
+                (Ok(a), Ok(b)) => a.len() as u64 == f.size && a.len() == b.len() && crc32fast::hash(&a) == crc32fast::hash(&b),
+                _ => false,
+            };
+            if same && std::fs::remove_file(&f.path).is_ok() {
+                moved += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        self.emit(json!({"event": "moved", "moved": moved, "kept": kept}));
+        if kept > 0 {
+            self.emit(json!({"event": "trouble", "message": format!("{kept} photos stayed on the card because their copies did not match. The copies are in use.")}));
+        }
+    }
+
+    /// Reads the photos, copying them into `store` first when it is given.
+    fn import(self: &Arc<Self>, set: &Arc<SetInfo>, dir: &Path, store: Option<&Path>, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let card = store.is_some();
+        let store = store.map(Path::to_path_buf).unwrap_or_default();
         let waiting = AtomicBool::new(false);
         let copy = |f: &catalog::FileInfo| -> Result<Vec<u8>> {
             let to = catalog::library_path(&store, set, f);
@@ -870,6 +907,16 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
             }
         }
     }
+}
+
+/// How photos are brought in when a set is opened.
+struct Bring {
+    /// Copy them first. Unset: only when they are on a card.
+    copy: Option<bool>,
+    /// Where copies go, instead of the library.
+    to: Option<PathBuf>,
+    /// Remove them from where they were once copied and checked.
+    take: bool,
 }
 
 /// The phone's side of the app. Does not keep the app alive.

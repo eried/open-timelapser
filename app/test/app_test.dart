@@ -43,11 +43,35 @@ void main() {
     await t.pump();
     expect(find.text('1 timelapse found'), findsOneWidget);
     expect(find.textContaining('100 photos over 16 min, one every 10 s'), findsOneWidget);
-    expect(find.textContaining('Copies 1.5 GB'), findsOneWidget);
+    expect(find.textContaining('1.5 GB on the card'), findsOneWidget);
     await t.tap(find.text('2 April 2026, 22:31'));
+    await t.pumpAndSettle();
+    // A card asks how: copy is first, and moving says what it does.
+    expect(find.text('Bring in 100 photos, 1.5 GB'), findsOneWidget);
+    await t.tap(find.text('Move to this computer'));
     await t.pump();
-    expect(e.made('open').single['set'], 'a');
+    expect(find.textContaining('then removes it from the card'), findsOneWidget);
+    await t.tap(find.text('Move and open'));
+    await t.pumpAndSettle();
+    expect(e.made('open').single, {'op': 'open', 'set': 'a', 'copy': true, 'move': true});
     expect(find.byType(TimelineView), findsOneWidget);
+  });
+
+  testWidgets('a card can be opened where it is', (t) async {
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': [FakeEngine.set(card: true)],
+    });
+    await t.pump();
+    await t.tap(find.text('2 April 2026, 22:31'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Open from the card'));
+    await t.pump();
+    expect(find.text('Where to'), findsNothing);
+    await t.tap(find.widgetWithText(FilledButton, 'Open'));
+    await t.pumpAndSettle();
+    expect(e.made('open').single, {'op': 'open', 'set': 'a', 'copy': false});
   });
 
   testWidgets('an empty folder says what to try', (t) async {

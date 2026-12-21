@@ -142,6 +142,49 @@ fn copying_reads_once_and_uses_the_copies() {
 }
 
 #[test]
+fn moving_copies_to_the_chosen_folder_then_empties_the_card() {
+    let r = Rig::new(6);
+    let to = r.dir.path().join("my photos");
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
+    let s = r.event("sets");
+    r.go(json!({"op": "open", "set": s["sets"][0]["id"], "to": to, "move": true}));
+    r.event("ready");
+    let moved = r.event("moved");
+    assert_eq!((moved["moved"].as_u64(), moved["kept"].as_u64()), (Some(6), Some(0)));
+    let left = std::fs::read_dir(r.dir.path().join("shots")).unwrap().count();
+    assert_eq!(left, 0, "the card is empty");
+    let copies: Vec<_> = walk(&to);
+    assert_eq!(copies.iter().filter(|p| p.extension().is_some_and(|e| e == "jpg")).count(), 6);
+    // The project now reads the copies.
+    r.go(json!({"op": "close"}));
+    let saved = std::fs::read_to_string(r.dir.path().join("library").join("projects").join(s["sets"][0]["id"].as_str().unwrap()).join("project.json")).unwrap();
+    let p: Project = serde_json::from_str(&saved).unwrap();
+    assert!(p.set.files.iter().all(|f| f.path.starts_with(&to) && f.path.exists()));
+}
+
+#[test]
+fn copying_to_a_folder_leaves_the_card_alone() {
+    let r = Rig::new(4);
+    let to = r.dir.path().join("elsewhere");
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
+    let s = r.event("sets");
+    r.go(json!({"op": "open", "set": s["sets"][0]["id"], "to": to}));
+    r.event("ready");
+    assert_eq!(std::fs::read_dir(r.dir.path().join("shots")).unwrap().count(), 4);
+    assert_eq!(walk(&to).iter().filter(|p| p.extension().is_some_and(|e| e == "jpg")).count(), 4);
+    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "moved"));
+}
+
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+    }
+    out
+}
+
+#[test]
 fn preview_plays_records_and_replays_the_move() {
     let r = Rig::new(20);
     r.open(false);

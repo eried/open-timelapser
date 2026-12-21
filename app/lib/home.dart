@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'main.dart' show saveSettings;
 import 'session.dart';
 import 'style.dart';
 
@@ -141,7 +142,7 @@ class _Found extends StatelessWidget {
         borderRadius: BorderRadius.circular(7),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => s.run('open', {'set': set['id']}),
+          onTap: () => card ? showDialog<void>(context: context, builder: (_) => BringDialog(s, set)) : s.run('open', {'set': set['id']}),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -182,7 +183,7 @@ class _Found extends StatelessWidget {
                         ],
                       ),
                     ),
-                    if (card) Text('Copies ${(num_(set['bytes']) / 1e9).toStringAsFixed(1)} GB to this computer', style: quiet),
+                    if (card) Text('${(num_(set['bytes']) / 1e9).toStringAsFixed(1)} GB on the card', style: quiet),
                     const SizedBox(width: 14),
                     Icon(Icons.arrow_forward, size: 18, color: Tone.fog),
                   ],
@@ -265,4 +266,123 @@ class _Recent extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// How photos on a card are brought in, remembered for next time: copy, move or direct.
+String bringHow = 'copy';
+
+/// Where copies go. Empty is the library.
+String bringTo = '';
+
+/// Asks how to bring in photos from a card: copy, move, or open them where they are.
+class BringDialog extends StatefulWidget {
+  const BringDialog(this.s, this.set, {super.key});
+  final Session s;
+  final Json set;
+
+  @override
+  State<BringDialog> createState() => _BringDialogState();
+}
+
+class _BringDialogState extends State<BringDialog> {
+  // Removing photos from the card is never chosen ahead.
+  late String how = bringHow == 'move' ? 'copy' : bringHow;
+  late String to = bringTo;
+
+  static const _ways = {
+    'copy': ('Copy to this computer', 'The card stays as it is. Editing is fastest from copies.'),
+    'move': ('Move to this computer', 'Copies each photo, checks the copy reads back the same, then removes it from the card.'),
+    'direct': ('Open from the card', 'Nothing is copied. Keep the card in while you edit; it is slower.'),
+  };
+
+  Future<void> _choose() async {
+    final d = await getDirectoryPath(confirmButtonText: 'Use this folder');
+    if (d != null) setState(() => to = d);
+  }
+
+  void _go() {
+    bringHow = how;
+    bringTo = to;
+    saveSettings();
+    Navigator.pop(context);
+    widget.s.run('open', {'set': widget.set['id'], 'copy': how != 'direct', if (how != 'direct' && to.isNotEmpty) 'to': to, if (how == 'move') 'move': true});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gb = (num_(widget.set['bytes']) / 1e9).toStringAsFixed(1);
+    final quiet = TextStyle(fontSize: 12.5, color: Tone.fog);
+    return AlertDialog(
+      title: Text('Bring in ${thousands(widget.set['count'] as int)} photos, $gb GB'),
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final MapEntry(key: k, value: (name, note)) in _ways.entries)
+              Semantics(
+                selected: how == k,
+                button: true,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(7),
+                  onTap: () => setState(() => how = k),
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: how == k ? Tone.lamp : Tone.ridge, width: how == k ? 1.5 : 1),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(how == k ? Icons.radio_button_checked : Icons.radio_button_unchecked, size: 18, color: how == k ? Tone.lamp : Tone.fog),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 2),
+                              Text(note, style: quiet),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (how != 'direct') ...[
+              const SizedBox(height: 6),
+              const Text('Where to', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.folder_outlined, size: 18, color: Tone.fog),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(to.isEmpty ? 'The app\'s library' : to, style: quiet, overflow: TextOverflow.ellipsis),
+                  ),
+                  if (to.isNotEmpty) TextButton(onPressed: () => setState(() => to = ''), child: const Text('Use the library')),
+                  TextButton(onPressed: _choose, child: const Text('Choose folder')),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: _go,
+          child: Text(switch (how) {
+            'move' => 'Move and open',
+            'direct' => 'Open',
+            _ => 'Copy and open',
+          }),
+        ),
+      ],
+    );
+  }
 }

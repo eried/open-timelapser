@@ -29,16 +29,20 @@ void loadSettings() {
   try {
     final j = jsonDecode(settingsFile().readAsStringSync()) as Map;
     palette.value = Palette.values.firstWhere((v) => v.name == j['colours'], orElse: () => Palette.night);
+    bringHow = j['bring_how'] as String? ?? bringHow;
+    bringTo = j['bring_to'] as String? ?? bringTo;
   } on Object {
     // None yet.
   }
 }
 
 void saveSettings() {
+  // Tests must not touch the real settings.
+  if (Platform.environment.containsKey('FLUTTER_TEST')) return;
   try {
     settingsFile()
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(jsonEncode({'colours': palette.value.name}));
+      ..writeAsStringSync(jsonEncode({'colours': palette.value.name, 'bring_how': bringHow, 'bring_to': bringTo}));
   } on Object {
     // Kept for this run only.
   }
