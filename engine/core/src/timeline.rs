@@ -496,10 +496,17 @@ fn key_at(keys: &[crate::project::Key], f: f32) -> Option<crate::project::Key> {
         return keys.last().cloned();
     }
     let (a, b) = (&keys[i - 1], &keys[i]);
-    let k = smooth((f - a.f) / (b.f - a.f).max(1e-6));
+    use crate::project::Ease;
+    let x = (f - a.f) / (b.f - a.f).max(1e-6);
+    let k = match a.ease.unwrap_or(Ease::Smooth) {
+        Ease::Hold => 0.0,
+        // Stays, then moves over the last six photos.
+        Ease::Block => smooth(1.0 - ((b.f - f) / 6.0).min(1.0)),
+        e => e.curve(x),
+    };
     let l = |a: f32, b: f32| a + (b - a) * k;
     let yaw = a.yaw + ((b.yaw - a.yaw + 180.0).rem_euclid(360.0) - 180.0) * k;
-    Some(crate::project::Key { f, yaw, pitch: l(a.pitch, b.pitch), roll: l(a.roll, b.roll), zoom: l(a.zoom, b.zoom), warmth: l(a.warmth, b.warmth) })
+    Some(crate::project::Key { f, yaw, pitch: l(a.pitch, b.pitch), roll: l(a.roll, b.roll), zoom: l(a.zoom, b.zoom), warmth: l(a.warmth, b.warmth), ease: None })
 }
 
 /// How far each photo is turned back. Weak matches take the value between their neighbours.
@@ -652,7 +659,7 @@ pub(crate) mod tests {
         p.takes.push(take(1, 30.0, 60.0, |f| f, 1.0));
         let t = Timeline::build(&p, &a).unwrap();
         assert_eq!((t.camera(0.0).yaw, t.camera(99.0).yaw), (30.0, 60.0));
-        p.keys = vec![Key { f: 40.0, yaw: 5.0, pitch: 0.0, roll: 0.0, zoom: 1.0, warmth: 0.0 }];
+        p.keys = vec![Key { f: 40.0, yaw: 5.0, pitch: 0.0, roll: 0.0, zoom: 1.0, warmth: 0.0, ease: None }];
         let c = Timeline::build(&p, &a).unwrap().camera(45.0);
         assert!((c.yaw - 50.0).abs() < 0.01 && (c.fov - 40.0).abs() < 0.01);
         p.takes.clear();
@@ -778,5 +785,21 @@ pub(crate) mod tests {
         p.speed.steps = true;
         p.speed.points[0].ease = None;
         assert!((speed_at(&p, 20.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn keyframes_can_glide_or_cut() {
+        use crate::project::{Ease, Key};
+        let key = |f: f32, yaw: f32, ease| Key { f, yaw, pitch: 0.0, roll: 0.0, zoom: 0.0, warmth: 0.0, ease };
+        let mut keys = vec![key(0.0, 0.0, Some(Ease::Linear)), key(100.0, 40.0, None)];
+        let at = |k: &[Key], f: f32| key_at(k, f).unwrap().yaw;
+        assert!((at(&keys, 25.0) - 10.0).abs() < 1e-3);
+        keys[0].ease = Some(Ease::Hold);
+        assert_eq!(at(&keys, 99.0), 0.0);
+        keys[0].ease = Some(Ease::Block);
+        assert_eq!(at(&keys, 90.0), 0.0);
+        assert!(at(&keys, 98.0) > 10.0);
+        keys[0].ease = None;
+        assert!(at(&keys, 25.0) < 10.0, "smooth starts slowly");
     }
 }

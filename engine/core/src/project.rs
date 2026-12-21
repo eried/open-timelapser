@@ -233,6 +233,9 @@ pub struct Key {
     /// Colour temperature shift, -1 cold to 1 warm.
     #[serde(default)]
     pub warmth: f32,
+    /// How the camera gets to the next keyframe. Unset is a smooth curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]

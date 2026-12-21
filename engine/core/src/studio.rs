@@ -653,7 +653,7 @@ impl Inner {
             for s in &marks {
                 let base = tl.without_keys(s.f);
                 let yaw = (s.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
-                p.keys.push(Key { f: s.f, yaw, pitch: s.pitch - base.pitch, roll: s.roll - base.roll, zoom: (base.fov / s.fov).log2(), warmth: 0.0 });
+                p.keys.push(Key { f: s.f, yaw, pitch: s.pitch - base.pitch, roll: s.roll - base.roll, zoom: (base.fov / s.fov).log2(), warmth: 0.0, ease: None });
             }
             p.keys.sort_by(|a, b| a.f.total_cmp(&b.f));
             Ok(())
@@ -668,7 +668,7 @@ impl Inner {
         self.edit("", |p| {
             p.keys.retain(|k| (k.f - f).abs() > 0.5);
             let yaw = (c.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            p.keys.push(Key { f, yaw, pitch: c.pitch - base.pitch, roll: c.roll - base.roll, zoom: (base.fov / c.fov).log2(), warmth: c.warmth });
+            p.keys.push(Key { f, yaw, pitch: c.pitch - base.pitch, roll: c.roll - base.roll, zoom: (base.fov / c.fov).log2(), warmth: c.warmth, ease: None });
             Ok(())
         })?;
         self.viewer.look(None);

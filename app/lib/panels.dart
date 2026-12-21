@@ -589,9 +589,58 @@ class _TakeCard extends StatelessWidget {
                   onChanged: (v) => _set({'smoothing': v}),
                   onEnd: s.settle,
                 ),
+                Dial(
+                  label: 'Turn it sideways',
+                  value: num_(t.adjust['yaw']),
+                  min: -180,
+                  max: 180,
+                  reset: 0,
+                  show: (v) => '${v.round()}°',
+                  onChanged: (v) => _set({
+                    'adjust': {'yaw': v},
+                  }),
+                  onEnd: s.settle,
+                ),
+                Dial(
+                  label: 'Up and down',
+                  value: num_(t.adjust['pitch']),
+                  min: -60,
+                  max: 60,
+                  reset: 0,
+                  show: (v) => '${v.round()}°',
+                  onChanged: (v) => _set({
+                    'adjust': {'pitch': v},
+                  }),
+                  onEnd: s.settle,
+                ),
+                Dial(
+                  label: 'Zoom',
+                  value: num_(t.adjust['zoom']),
+                  min: -3,
+                  max: 6,
+                  reset: 0,
+                  show: (v) => times(math.pow(2, v).toDouble()),
+                  onChanged: (v) => _set({
+                    'adjust': {'zoom': v},
+                  }),
+                  onEnd: s.settle,
+                ),
+                Dial(
+                  label: 'How much it moves',
+                  value: num_(t.adjust['amount'], 1),
+                  max: 1,
+                  reset: 1,
+                  show: (v) => '${(v * 100).round()}%',
+                  onChanged: (v) => _set({
+                    'adjust': {'amount': v},
+                  }),
+                  onEnd: s.settle,
+                ),
                 Toggle('Use the recorded speed', t.useSpeed, (v) => _set({'use_speed': v}), note: 'Recorded at about ${times(t.speed)}'),
+                const Quiet('To aim it by hand at one moment, pause there, drag the picture and Add keyframe. To change it everywhere, make it keyframes.'),
                 Wrap(
                   children: [
+                    TextButton(onPressed: () => s.run('take_to_keys', {'id': t.id}), child: const Text('Make it keyframes')),
                     if (!front) TextButton(onPressed: () => s.run('take_front', {'id': t.id}), child: const Text('Put on top')),
                     TextButton(onPressed: () => s.run('take_delete', {'id': t.id}), child: const Text('Delete')),
                   ],

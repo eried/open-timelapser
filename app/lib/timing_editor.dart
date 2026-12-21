@@ -1,6 +1,8 @@
 /// Exact values for the Timing lane: every point, its speed, and how it gets to the next.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,10 +78,12 @@ class _TimingEditorState extends State<TimingEditor> {
                 const Text('Timing', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
                 const Quiet('Each point sets the speed from its photo on. The last column says how it gets to the next point.'),
                 const SizedBox(height: 10),
-                Row(
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     const Text('Between points, unless set', style: TextStyle(fontSize: 13)),
-                    const SizedBox(width: 10),
                     Choice<bool>(const {false: 'Smooth curve', true: 'Block'}, steps, (v) {
                       s.edit({
                         'speed': {'steps': v},
@@ -90,46 +94,58 @@ class _TimingEditorState extends State<TimingEditor> {
                 ),
                 const SizedBox(height: 12),
                 if (pts.isEmpty) const Quiet('No points yet: the video runs at one speed.'),
-                if (pts.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Row(
+                Flexible(
+                  child: _Wide(
+                    min: 470,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (final (t, w) in const [('Photo', 90.0), ('Speed', 100.0), ('To the next point', 0.0)])
-                          w == 0
-                              ? Expanded(child: Text(t, style: quiet))
-                              : SizedBox(
-                                  width: w,
-                                  child: Text(t, style: quiet),
+                        if (pts.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              children: [
+                                for (final (t, w) in const [('Photo', 90.0), ('Speed', 100.0), ('To the next point', 0.0)])
+                                  w == 0
+                                      ? Expanded(child: Text(t, style: quiet))
+                                      : SizedBox(
+                                          width: w,
+                                          child: Text(t, style: quiet),
+                                        ),
+                                const SizedBox(width: 40),
+                              ],
+                            ),
+                          ),
+                        Flexible(
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final (i, p) in pts.indexed)
+                                _Row(
+                                  key: ValueKey('${p['f']}-$i'),
+                                  p: p,
+                                  last: i == pts.length - 1,
+                                  min: m.from.toDouble(),
+                                  max: (m.to - 1).toDouble(),
+                                  onPhoto: (v) => _change(i, 'f', v),
+                                  onSpeed: (v) => _change(i, 'speed', v),
+                                  onEase: (v) => _change(i, 'ease', v),
+                                  onRemove: () => _save(points..removeAt(i)),
                                 ),
-                        const SizedBox(width: 40),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final (i, p) in pts.indexed)
-                        _Row(
-                          key: ValueKey('${p['f']}-$i'),
-                          p: p,
-                          last: i == pts.length - 1,
-                          min: m.from.toDouble(),
-                          max: (m.to - 1).toDouble(),
-                          onPhoto: (v) => _change(i, 'f', v),
-                          onSpeed: (v) => _change(i, 'speed', v),
-                          onEase: (v) => _change(i, 'ease', v),
-                          onRemove: () => _save(points..removeAt(i)),
-                        ),
-                    ],
-                  ),
                 ),
                 const SizedBox(height: 12),
-                Row(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  runSpacing: 8,
                   children: [
                     SmallButton('Add a point at the playhead', _add, icon: Icons.add),
-                    const Spacer(),
                     FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
                   ],
                 ),
@@ -168,12 +184,12 @@ class _Row extends StatelessWidget {
       children: [
         SizedBox(
           width: 82,
-          child: _Number(label: 'Photo', value: num_(p['f']) + 1, digits: 0, onDone: (v) => onPhoto((v - 1).clamp(min, max))),
+          child: NumberField(label: 'Photo', value: num_(p['f']) + 1, digits: 0, onDone: (v) => onPhoto((v - 1).clamp(min, max))),
         ),
         const SizedBox(width: 8),
         SizedBox(
           width: 92,
-          child: _Number(label: 'Speed', value: num_(p['speed'], 1), digits: 2, suffix: 'x', onDone: (v) => onSpeed(v.clamp(0.05, 20))),
+          child: NumberField(label: 'Speed', value: num_(p['speed'], 1), digits: 2, suffix: 'x', onDone: (v) => onSpeed(v.clamp(0.05, 20))),
         ),
         const SizedBox(width: 8),
         Expanded(
@@ -199,19 +215,20 @@ class _Row extends StatelessWidget {
 }
 
 /// A number typed exactly. Applied on Enter or when leaving the field.
-class _Number extends StatefulWidget {
-  const _Number({required this.label, required this.value, required this.digits, required this.onDone, this.suffix});
+class NumberField extends StatefulWidget {
+  const NumberField({super.key, required this.label, required this.value, required this.digits, required this.onDone, this.suffix, this.signed = false});
   final String label;
   final double value;
   final int digits;
   final String? suffix;
+  final bool signed;
   final ValueChanged<double> onDone;
 
   @override
-  State<_Number> createState() => _NumberState();
+  State<NumberField> createState() => _NumberFieldState();
 }
 
-class _NumberState extends State<_Number> {
+class _NumberFieldState extends State<NumberField> {
   late final _c = TextEditingController(text: widget.value.toStringAsFixed(widget.digits));
   final _focus = FocusNode();
 
@@ -244,9 +261,172 @@ class _NumberState extends State<_Number> {
     controller: _c,
     focusNode: _focus,
     style: const TextStyle(fontSize: 14),
-    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))],
+    keyboardType: TextInputType.numberWithOptions(decimal: true, signed: widget.signed),
+    inputFormatters: [FilteringTextInputFormatter.allow(widget.signed ? RegExp(r'[-0-9.,]') : RegExp(r'[0-9.,]'))],
     decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), suffixText: widget.suffix, semanticCounterText: widget.label),
     onSubmitted: (_) => _apply(),
+  );
+}
+
+/// Exact values for the Camera lane's keyframes: where each turns the view, and how it moves on.
+class KeysEditor extends StatefulWidget {
+  const KeysEditor(this.s, {super.key});
+  final Session s;
+
+  @override
+  State<KeysEditor> createState() => _KeysEditorState();
+}
+
+class _KeysEditorState extends State<KeysEditor> {
+  Session get s => widget.s;
+  List<Json> get keys => [for (final k in s.model!.keys) Map<String, dynamic>.from(k)];
+
+  void _save(List<Json> ks) {
+    ks.sort((a, b) => num_(a['f']).compareTo(num_(b['f'])));
+    s.edit({'keys': ks}, label: 'keyframes');
+    s.settle();
+    setState(() {});
+  }
+
+  void _change(int i, String k, Object? v) {
+    final ks = keys;
+    v == null ? ks[i].remove(k) : ks[i][k] = v;
+    _save(ks);
+  }
+
+  static const _eases = <String?, String>{null: 'Smooth curve', 'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Stay, then move', 'hold': 'Stay, then cut'};
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: s,
+    builder: (context, _) {
+      final m = s.model;
+      if (m == null) return const SizedBox();
+      final ks = keys;
+      Widget head(String t, double w) => SizedBox(
+        width: w,
+        child: Text(t, style: quiet),
+      );
+      return Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760, maxHeight: 640),
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Camera keyframes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+                const Quiet('Each keyframe turns the view from where the move or the framing would look. Degrees are added to it, zoom multiplies it.'),
+                const SizedBox(height: 12),
+                if (ks.isEmpty) const Quiet('No keyframes yet. Turn the picture and press Add keyframe in the Camera panel.'),
+                Flexible(
+                  child: _Wide(
+                    min: 700,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (ks.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              children: [
+                                head('Photo', 78),
+                                head('Sideways', 86),
+                                head('Up, down', 86),
+                                head('Tilt', 78),
+                                head('Zoom', 78),
+                                Expanded(child: Text('To the next keyframe', style: quiet)),
+                                const SizedBox(width: 72),
+                              ],
+                            ),
+                          ),
+                        Flexible(
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final (i, k) in ks.indexed)
+                                Padding(
+                                  key: ValueKey('${k['f']}-$i'),
+                                  padding: const EdgeInsets.symmetric(vertical: 3),
+                                  child: Row(
+                                    children: [
+                                      for (final (field, w, digits, suffix, get, put) in <(String, double, int, String?, double Function(), double Function(double))>[
+                                        ('f', 70, 0, null, () => num_(k['f']) + 1, (v) => (v - 1).clamp(m.from.toDouble(), (m.to - 1).toDouble())),
+                                        ('yaw', 78, 1, '°', () => num_(k['yaw']), (v) => (v + 180) % 360 - 180),
+                                        ('pitch', 78, 1, '°', () => num_(k['pitch']), (v) => v.clamp(-90, 90)),
+                                        ('roll', 70, 1, '°', () => num_(k['roll']), (v) => v.clamp(-180, 180)),
+                                        ('zoom', 70, 2, 'x', () => math.pow(2, num_(k['zoom'])).toDouble(), (v) => math.log(v.clamp(0.1, 64)) / math.ln2),
+                                      ]) ...[
+                                        SizedBox(
+                                          width: w,
+                                          child: NumberField(
+                                            label: field,
+                                            value: get(),
+                                            digits: digits,
+                                            suffix: suffix,
+                                            signed: field != 'f' && field != 'zoom',
+                                            onDone: (v) => _change(i, field, put(v)),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Expanded(
+                                        child: i == ks.length - 1
+                                            ? Text('Last keyframe', style: quiet)
+                                            : DropdownButton<String?>(
+                                                isExpanded: true,
+                                                value: k['ease'] as String?,
+                                                items: [
+                                                  for (final e in _eases.entries)
+                                                    DropdownMenuItem(
+                                                      value: e.key,
+                                                      child: Text(e.value, style: const TextStyle(fontSize: 13)),
+                                                    ),
+                                                ],
+                                                onChanged: (v) => _change(i, 'ease', v),
+                                              ),
+                                      ),
+                                      ListIcon(Icons.my_location, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
+                                      ListIcon(Icons.close, 'Remove this keyframe', () => _save(keys..removeAt(i))),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Keeps a table at its width on narrow screens, scrolling sideways instead of squeezing.
+class _Wide extends StatelessWidget {
+  const _Wide({required this.min, required this.child});
+  final double min;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => box.maxWidth >= min
+        ? child
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(width: min, child: child),
+          ),
   );
 }

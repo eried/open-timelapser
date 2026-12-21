@@ -157,6 +157,20 @@ void main() {
     expect(e.made('key_here'), hasLength(1));
   });
 
+  testWidgets('a recorded move can be aimed, zoomed and made keyframes', (t) async {
+    (e.edit['takes'] as List).add({'id': 1, 'name': 'Aurora', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 5.0, 'to': 60.0, 'speed': 0.5});
+    await start(t);
+    await panel(t, PanelKind.move);
+    await t.tap(find.text('Aurora'));
+    await t.pump();
+    expect(find.text('Turn it sideways'), findsOneWidget);
+    expect(find.text('How much it moves'), findsOneWidget);
+    await t.ensureVisible(find.text('Make it keyframes'));
+    await t.pump();
+    await t.tap(find.text('Make it keyframes'));
+    expect(e.made('take_to_keys').single['id'], 1);
+  });
+
   testWidgets('a look-around during a move is dropped when playing starts', (t) async {
     (e.edit['takes'] as List).add({'id': 1, 'name': 'Take 1', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 5.0, 'to': 60.0, 'speed': 0.5});
     await start(t);
@@ -238,11 +252,58 @@ void main() {
     await t.pumpAndSettle();
   });
 
+  testWidgets('camera lane name opens exact keyframes', (t) async {
+    e.edit['keys'] = [
+      {'f': 10.0, 'yaw': 5.0, 'pitch': 0.0, 'roll': 0.0, 'zoom': 1.0, 'warmth': 0.0},
+      {'f': 50.0, 'yaw': -20.0, 'pitch': 3.0, 'roll': 0.0, 'zoom': 0.0, 'warmth': 0.0},
+    ];
+    await start(t);
+    await t.tap(find.text('Camera').last);
+    await t.pumpAndSettle();
+    expect(find.text('Camera keyframes'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '2.00'), findsOneWidget);
+    await t.enterText(find.widgetWithText(TextField, '-20.0'), '-35');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump();
+    expect((e.edit['keys'] as List)[1]['yaw'], -35);
+    await t.tap(find.text('Smooth curve'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Stay, then cut').last);
+    await t.pumpAndSettle();
+    expect((e.edit['keys'] as List)[0]['ease'], 'hold');
+  });
+
+  testWidgets('lane editors fit a phone', (t) async {
+    e.edit['keys'] = [
+      {'f': 10.0, 'yaw': 5.0, 'pitch': 0.0, 'roll': 0.0, 'zoom': 1.0, 'warmth': 0.0},
+      {'f': 50.0, 'yaw': -20.0, 'pitch': 3.0, 'roll': 0.0, 'zoom': 0.0, 'warmth': 0.0},
+    ];
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 10.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 4.0},
+      ],
+    };
+    await start(t, size: const Size(412, 915));
+    for (final lane in ['Camera', 'Timing']) {
+      await t.tap(find.text(lane).last);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull, reason: lane);
+      await t.tap(find.text('Done'));
+      await t.pumpAndSettle();
+    }
+  });
+
   testWidgets('plus and minus zoom the view', (t) async {
     await start(t);
     await t.sendKeyEvent(LogicalKeyboardKey.equal);
     await t.sendKeyEvent(LogicalKeyboardKey.minus);
-    final fovs = [for (final l in e.made('look')) if (l['fov'] != null) num_(l['fov'])];
+    final fovs = [
+      for (final l in e.made('look'))
+        if (l['fov'] != null) num_(l['fov']),
+    ];
     expect(fovs.first, closeTo(64, 0.01));
     expect(num_((e.edit['view'] as Map)['fov']), closeTo(80, 0.01));
   });

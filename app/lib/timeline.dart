@@ -352,7 +352,7 @@ class TimelineViewState extends State<TimelineView> {
           ),
         ),
         name('Photos', _photos, Tone.fog),
-        name('Camera', _camera, Tone.twilight),
+        name('Camera', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
         name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
         name('Light', _light, Tone.aurora),
       ],
@@ -597,6 +597,11 @@ class _Lanes extends CustomPainter {
     final dot = Paint()..color = Tone.snow;
     for (final k in m.keys) {
       final x = v.xOf(num_(k['f']));
+      // Keyframes that stay until the next are square, gliding ones diamonds.
+      if (k['ease'] == 'block' || k['ease'] == 'hold') {
+        canvas.drawRect(Rect.fromCenter(center: Offset(x, _camera - 8), width: 9, height: 9), dot);
+        continue;
+      }
       canvas.drawPath(
         Path()
           ..moveTo(x, _camera - 13)
