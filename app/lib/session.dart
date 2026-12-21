@@ -382,6 +382,7 @@ class Session extends ChangeNotifier {
 
   void closeProject() {
     run('close');
+    outlining.value = false;
     model = null;
     frames = null;
     curves = null;
@@ -432,10 +433,8 @@ class Session extends ChangeNotifier {
     outlining.value = true;
   }
 
-  void endOutline() {
-    outlining.value = false;
-    stopLooking();
-  }
+  /// The view stays looking down, to see the result; Back to the move returns.
+  void endOutline() => outlining.value = false;
 
   /// After looking around: glide back to the move instead of keeping the change for this moment.
   final snapBack = ValueNotifier(false);
