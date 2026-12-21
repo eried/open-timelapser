@@ -153,6 +153,10 @@ class _PreviewState extends State<Preview> {
                         ),
                 ),
                 ValueListenableBuilder(
+                  valueListenable: s.outlining,
+                  builder: (context, on, _) => on ? Positioned.fill(child: Outliner(s, box)) : const SizedBox(),
+                ),
+                ValueListenableBuilder(
                   valueListenable: s.arranging,
                   builder: (context, on, _) => on && m.raw['view']?['projection'] != 'full' ? Positioned.fill(child: _Arranger(s, box)) : const SizedBox(),
                 ),
@@ -496,4 +500,173 @@ class SteadyTrail extends CustomPainter {
 
   @override
   bool shouldRepaint(SteadyTrail old) => old.photo != photo || old.f != f || old.fov != fov;
+}
+
+/// Draws the mount's outline on the preview: a click adds a corner, a corner can be dragged,
+/// a double click or Done finishes.
+class Outliner extends StatefulWidget {
+  const Outliner(this.s, this.box, {super.key});
+  final Session s;
+  final Size box;
+  @override
+  State<Outliner> createState() => _OutlinerState();
+}
+
+class _OutlinerState extends State<Outliner> {
+  /// The corner being dragged, and where it is now on the picture.
+  int? _drag;
+  Offset _at = Offset.zero;
+
+  Session get s => widget.s;
+  Size get box => widget.box;
+
+  List corners() => List.of((s.model?.fx['mount_outline'] as List?) ?? const []);
+
+  /// Where the engine shows each corner, in pixels of the box; null when off the picture.
+  List<Offset?> _spots() {
+    try {
+      final r = s.engine.call('outline_spots') as List;
+      return [for (final p in r) p is List ? Offset(num_(p[0]) * box.width, num_(p[1]) * box.height) : null];
+    } on Object {
+      return const [];
+    }
+  }
+
+  List? _point(Offset p) {
+    try {
+      return s.engine.call('point_at', {'x': p.dx / box.width, 'y': p.dy / box.height}) as List?;
+    } on Object {
+      return null;
+    }
+  }
+
+  void _save(List c) => s.edit({
+    'fx': {'mount_outline': c},
+  }, label: 'outline');
+
+  void _add(Offset p) {
+    final d = _point(p);
+    if (d != null) _save([...corners(), d]);
+  }
+
+  /// The nearest corner within reach of a finger.
+  int? _near(List<Offset?> spots, Offset p) {
+    int? best;
+    var far = 18.0;
+    for (var i = 0; i < spots.length; i++) {
+      final d = spots[i] == null ? double.infinity : (spots[i]! - p).distance;
+      if (d < far) (best, far) = (i, d);
+    }
+    return best;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: s.status,
+      builder: (context, _, _) {
+        final spots = _spots();
+        if (_drag != null && _drag! < spots.length) spots[_drag!] = _at;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                key: const Key('outliner'),
+                behavior: HitTestBehavior.opaque,
+                // A corner is picked where the finger went down, not where the drag was noticed.
+                dragStartBehavior: DragStartBehavior.down,
+                onTapUp: (d) => _add(d.localPosition),
+                onDoubleTap: s.endOutline,
+                onPanStart: (d) {
+                  final i = _near(spots, d.localPosition);
+                  if (i != null) {
+                    setState(() {
+                      _drag = i;
+                      _at = d.localPosition;
+                    });
+                  }
+                },
+                onPanUpdate: (d) {
+                  if (_drag != null) setState(() => _at = d.localPosition);
+                },
+                onPanEnd: (_) {
+                  final i = _drag;
+                  setState(() => _drag = null);
+                  final p = i == null ? null : _point(_at);
+                  if (p == null) return;
+                  final c = corners();
+                  if (i! < c.length) {
+                    c[i] = p;
+                    _save(c);
+                  }
+                },
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.precise,
+                  child: CustomPaint(painter: _OutlinePaint(spots)),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 8,
+              right: 8,
+              top: 8,
+              child: Center(
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        const Text('Click around the mount. Drag a corner to move it. Double-click to finish.', style: TextStyle(fontSize: 12.5)),
+                        if (spots.isNotEmpty) TextButton(onPressed: () => _save(corners()..removeLast()), child: const Text('Undo corner')),
+                        FilledButton(onPressed: s.endOutline, child: const Text('Done')),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _OutlinePaint extends CustomPainter {
+  _OutlinePaint(this.spots);
+  final List<Offset?> spots;
+
+  @override
+  void paint(Canvas c, Size size) {
+    final shown = spots.whereType<Offset>().toList();
+    if (shown.length >= 2) {
+      final path = Path()..addPolygon(shown, shown.length >= 3);
+      c.drawPath(
+        path,
+        Paint()
+          ..color = Colors.black54
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4,
+      );
+      c.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xFFF3AE4B)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+    for (final p in shown) {
+      c.drawCircle(p, 7, Paint()..color = Colors.black54);
+      c.drawCircle(p, 5, Paint()..color = const Color(0xFFF3AE4B));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_OutlinePaint old) => true;
 }

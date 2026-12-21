@@ -141,7 +141,17 @@ class AiState {
 }
 
 class ExportState {
-  const ExportState({this.running = false, this.progress = 0, this.left = 0, this.item = 1, this.items = 1, this.done = const [], this.failed = const [], this.cancelled = false, this.note});
+  const ExportState({
+    this.running = false,
+    this.progress = 0,
+    this.left = 0,
+    this.item = 1,
+    this.items = 1,
+    this.done = const [],
+    this.failed = const [],
+    this.cancelled = false,
+    this.note,
+  });
   final bool running, cancelled;
 
   /// What is being done before the video, if anything.
@@ -408,6 +418,24 @@ class Session extends ChangeNotifier {
 
   /// While the Effects panel is open, the clock and moon can be dragged on the picture.
   final arranging = ValueNotifier(false);
+
+  /// Drawing the mount's outline on the preview, looking straight down.
+  final outlining = ValueNotifier(false);
+
+  void startOutline() {
+    final m = model;
+    if (m == null) return;
+    if (m.view['projection'] != 'full') {
+      final now = engine.status();
+      look(now.yaw, -90, 110);
+    }
+    outlining.value = true;
+  }
+
+  void endOutline() {
+    outlining.value = false;
+    stopLooking();
+  }
 
   /// After looking around: glide back to the move instead of keeping the change for this moment.
   final snapBack = ValueNotifier(false);

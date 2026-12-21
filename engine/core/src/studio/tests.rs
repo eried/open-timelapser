@@ -293,6 +293,12 @@ fn every_edit_works_while_playing() {
     r.open(false);
     r.go(json!({"op": "size", "w": 320, "h": 180}));
     r.go(json!({"op": "play", "on": true}));
+    // The first picture waits for the drawing programs to be built, which is slow while other
+    // tests build theirs. Edits are timed from there.
+    assert!((0..600).any(|_| {
+        r.run(0.1);
+        r.studio.viewer().status().drawn > 0
+    }));
     let edits = [
         json!({"blend": "flow"}), json!({"blend": "trail"}), json!({"fx": {"star_trails": 8}}), json!({"fx": {"denoise": 2, "remove_passing": true, "patch_below": 20.0}}),
         json!({"fx": {"clock": true, "moon": true, "place": "Here"}}), json!({"view": {"projection": "planet"}}), json!({"view": {"projection": "wide"}}), json!({"view": {"projection": "full"}}),
@@ -650,4 +656,26 @@ fn export_cancel_is_not_held_up_by_a_picture_being_made() {
     r.wait("export cancelled", |v| v["event"] == "export" && v["state"] == "cancelled");
     assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
     r.go(json!({"op": "ai_stop"}));
+}
+
+#[test]
+fn corners_clicked_on_the_preview_come_back_where_they_were_clicked() {
+    let r = Rig::new(12);
+    r.open(false);
+    // Looking straight down, as the app does while the outline is drawn.
+    r.go(json!({"op": "look", "cam": {"yaw": 0.0, "pitch": -90.0, "roll": 0.0, "fov": 110.0, "warmth": 0.0}}));
+    r.still();
+    let spots = [[0.3, 0.4], [0.7, 0.4], [0.6, 0.7]];
+    let corners: Vec<Value> = spots.iter().map(|s| r.go(json!({"op": "point_at", "x": s[0], "y": s[1]}))).collect();
+    assert!(corners.iter().all(|c| c[1].as_f64().unwrap() < 60.0), "all below: {corners:?}");
+    r.go(json!({"op": "edit", "patch": {"fx": {"mount_outline": corners}}}));
+    r.still();
+    let back = r.go(json!({"op": "outline_spots"}));
+    for (s, b) in spots.iter().zip(back.as_array().unwrap()) {
+        assert!((b[0].as_f64().unwrap() - s[0]).abs() < 0.01 && (b[1].as_f64().unwrap() - s[1]).abs() < 0.01, "{s:?} {b}");
+    }
+    // Looking up, the corners are off the picture.
+    r.go(json!({"op": "look", "cam": {"yaw": 0.0, "pitch": 60.0, "roll": 0.0, "fov": 60.0, "warmth": 0.0}}));
+    r.still();
+    assert!(r.go(json!({"op": "outline_spots"})).as_array().unwrap().iter().all(Value::is_null));
 }

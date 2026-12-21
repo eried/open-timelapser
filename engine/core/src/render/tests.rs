@@ -33,6 +33,7 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         compare: Compare::Off,
         at: 0.0,
         patch: Default::default(),
+        outline: vec![],
     }
 }
 fn draw(r: &mut Renderer, s: &Shot, w: u32, h: u32) -> Rgb {
@@ -539,4 +540,59 @@ fn own_patch_shows_a_colour_or_a_picture() {
         assert!(near(at(&o, 500, 482), [200, 25, 25], 40), "{:?}", at(&o, 500, 482));
         assert!(near(at(&o, 500, 471), [90, 80, 70], 25), "{:?}", at(&o, 500, 471));
     }
+}
+
+#[test]
+fn a_spot_on_the_picture_turns_into_a_direction_and_back() {
+    let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+    // Seen whole: the bottom edge is straight down, three quarters across is 90 degrees round.
+    s.projection = Projection::Full;
+    let d = s.point_at(0.5, 0.999, 2.0).unwrap();
+    assert!(d[1] < 1.0, "{d:?}");
+    let d = s.point_at(0.75, 0.75, 2.0).unwrap();
+    assert!((d[0] - 90.0).abs() < 0.5 && (d[1] - 45.0).abs() < 0.5, "{d:?}");
+    // Every way of showing it, looking down at a slant, comes back to the same spot.
+    for p in [Projection::Flat, Projection::Wide, Projection::Planet, Projection::Full] {
+        s.projection = p;
+        s.view = Pose::new(-70.0, 30.0, 0.0).mat();
+        s.layers[0].turn = Pose::new(5.0, -40.0, 3.0).mat();
+        for at in [[0.3, 0.6], [0.5, 0.5], [0.8, 0.2]] {
+            let d = s.point_at(at[0], at[1], 0.5625).unwrap();
+            let back = s.screen_of(d, 0.5625).unwrap();
+            assert!((back[0] - at[0]).abs() < 1e-3 && (back[1] - at[1]).abs() < 1e-3, "{p:?} {at:?} {d:?} {back:?}");
+        }
+    }
+    // Behind a flat view there is no spot on the picture.
+    s.projection = Projection::Flat;
+    s.view = IDENT;
+    s.layers[0].turn = IDENT;
+    assert!(s.screen_of([180.0, 90.0], 1.0).is_none());
+    assert!(s.screen_of([0.0, 170.0], 1.0).is_none(), "off the picture");
+}
+
+#[test]
+fn a_drawn_outline_covers_what_is_inside_it_only() {
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    let mut px = flat(1024, 512, [90, 80, 70]);
+    px[1024 * 4 * 470..].fill(255);
+    r.photos.put(&gpu(), 0, &px, &[]);
+    let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+    s.cover_shape = [1.0, 0.0, 2.0, 0.0, 0.0];
+    // A narrow box along 0 and 180 degrees, 20 degrees out, 6 degrees wide.
+    s.outline = vec![[-17.0, 20.0], [17.0, 20.0], [163.0, 20.0], [-163.0, 20.0]];
+    let o = draw(&mut r, &s, 1024, 512);
+    // Inside: black. Along 0 degrees (x 512) 15 degrees out (y 469) still inside.
+    assert!(at(&o, 512, 508)[0] < 30, "{:?}", at(&o, 512, 508));
+    assert!(at(&o, 512, 480)[0] < 30, "{:?}", at(&o, 512, 480));
+    // Outside: at 90 degrees, 15 degrees out, the white is left alone.
+    assert!(at(&o, 768, 480)[0] > 200, "{:?}", at(&o, 768, 480));
+    // Ground fill follows the box too: inside along it, the ground comes in.
+    s.cover_shape = [1.0, 0.0, 0.0, 0.0, 0.0];
+    s.outline = vec![[-40.0, 30.0], [40.0, 30.0], [140.0, 30.0], [-140.0, 30.0]];
+    let o = draw(&mut r, &s, 1024, 512);
+    assert!(near(at(&o, 512, 500), [90, 80, 70], 25), "{:?}", at(&o, 512, 500));
+    // A shape of two points is no shape: nothing is covered.
+    s.outline = vec![[0.0, 20.0], [90.0, 20.0]];
+    let o = draw(&mut r, &s, 1024, 512);
+    assert!(at(&o, 512, 508)[0] > 200, "{:?}", at(&o, 512, 508));
 }

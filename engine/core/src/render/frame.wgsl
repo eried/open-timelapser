@@ -12,6 +12,9 @@ struct Params {
   fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
   fx3: vec4f,              // trail only above the horizon (1), trail brightness
   fx4: vec4f,              // mount patch colour, patch picture width over height (0: none)
+  fx5: vec4f,              // drawn outline: corner count (under 3: none), middle on the ground
+  rim: array<vec4f, 12>,   // drawn outline: distance from its middle to its edge, 48 ways round
+  edge: array<vec4f, 12>,  // 24 spots just outside the covered area, on the ground, two to each
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -91,6 +94,22 @@ fn ray(px: vec2f) -> vec3f {
 // Covers the tripod by folding the surrounding ground inwards.
 // How far the covered area reaches from straight down, in the direction of `d`.
 // Round for a tripod, an ellipse along the car for a car.
+// A drawn outline, on the ground seen from above (see ground_xy).
+fn drawn() -> bool { return P.fx5.x >= 3.0; }
+fn middle() -> vec2f { return P.fx5.yz; }
+fn rim_at(i: u32) -> f32 {
+  let j = i % 48u;
+  return dot(P.rim[j / 4u], vec4f(vec4u(j % 4u) == vec4u(0u, 1u, 2u, 3u)));
+}
+// How far from the middle along `dir` the outline is. Worked out ahead for 48 ways round, so
+// the shader has no loop over the corners and stays quick to build.
+fn outline_hit(o: vec2f, dir: vec2f) -> f32 {
+  let a = fract(atan2(dir.y, dir.x) / (2.0 * PI) + 1.0) * 48.0;
+  let i = u32(floor(a)) % 48u;
+  return mix(rim_at(i), rim_at(i + 1u), fract(a));
+}
+
+// With a drawn outline, the round shape as wide as fits inside it (only Smart fill asks).
 fn cover_reach(d: vec3f) -> f32 {
   let a = P.fx0.x;
   let h = d.xz / max(length(d.xz), 1e-5);
@@ -100,20 +119,36 @@ fn cover_reach(d: vec3f) -> f32 {
   return min(1.0 / sqrt(pow(along / (a * k), 2.0) + pow(across / a, 2.0)), PI * 0.6);
 }
 
+// Where `d` is against the covered area: its own distance from the middle, the edge's in the
+// same direction, the middle and that direction on the ground. Round or a car's ellipse: angles
+// from straight down. A drawn outline: distances on the ground. One path for both, so the
+// shader stays quick to build.
+struct Place { l: f32, r: f32, o: vec2f, dir: vec2f }
+fn place(d: vec3f) -> Place {
+  let dr = drawn();
+  let o = select(vec2f(0.0), middle(), dr);
+  let v = ground_xy(d) - o;
+  let len = length(v);
+  let dir = v / max(len, 1e-6);
+  let l = select(acos(clamp(-d.y, -1.0, 1.0)), len, dr);
+  let r = select(cover_reach(d), outline_hit(o, dir), dr);
+  return Place(l, r, o, dir);
+}
+
 fn cover(d: vec3f) -> vec3f {
   if (P.fx0.x <= 0.0) { return d; }
-  let r = cover_reach(d);
-  let t = acos(clamp(-d.y, -1.0, 1.0));
-  if (t >= r) { return d; }
-  let s = min(2.0 * r - t, PI);
-  let h = d.xz / max(length(d.xz), 1e-5);
-  return vec3f(h.x * sin(s), -cos(s), h.y * sin(s));
+  let p = place(d);
+  if (p.l >= p.r) { return d; }
+  let s = 2.0 * p.r - p.l;
+  let far = select(tan(0.5 * min(s, PI * 0.999)), min(s, 30.0), drawn());
+  return from_ground(p.o + p.dir * far);
 }
 
 // 0 at straight down, 1 at the edge of the covered area.
 fn covered(d: vec3f) -> f32 {
   if (P.fx0.x <= 0.0) { return 2.0; }
-  return acos(clamp(-d.y, -1.0, 1.0)) / cover_reach(d);
+  let p = place(d);
+  return p.l / p.r;
 }
 
 struct Spot { d: vec3f, dx: vec3f, dy: vec3f, bias: f32 }
@@ -138,9 +173,8 @@ fn soft_fill(k: vec3f) -> vec3f {
   var acc = vec3f(0.0);
   var sum = 0.0;
   for (var i = 0u; i < 24u; i++) {
-    let th = f32(i) * (2.0 * PI / 24.0);
-    let dir = vec2f(cos(th), sin(th));
-    let b = dir * tan(0.5 * min(cover_reach(vec3f(dir.x, -1.0, dir.y)) * 1.12, 2.8));
+    let v = P.edge[i / 2u];
+    let b = select(v.xy, v.zw, (i & 1u) == 1u);
     let st = 0.03 * (1.0 + length(b));
     let sp = Spot(from_camera(from_ground(b)), from_camera(from_ground(b + vec2f(st, 0.0))), from_camera(from_ground(b + vec2f(0.0, st))), 1.5);
     let e = p - b;
@@ -153,7 +187,7 @@ fn soft_fill(k: vec3f) -> vec3f {
 
 // The user's patch: a picture laid flat under the camera, turned with the mount, over a colour.
 fn own_patch(k: vec3f) -> vec3f {
-  let g = ground_xy(k);
+  let g = ground_xy(k) - select(vec2f(0.0), middle(), drawn());
   let along = g.x * sin(P.fx2.x) + g.y * cos(P.fx2.x);
   let across = g.x * cos(P.fx2.x) - g.y * sin(P.fx2.x);
   if (P.fx4.w <= 0.0) { return P.fx4.rgb; }

@@ -1616,20 +1616,34 @@ class _Mount extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
-    final on = num_(fx['patch_below']) > 0;
+    final corners = ((fx['mount_outline'] as List?) ?? const []).length;
+    final drawn = corners >= 3;
+    final on = num_(fx['patch_below']) > 0 || drawn;
     final car = fx['mount'] == 'car';
     return Part('Hide the mount', [
       Choice<String>(const {'tripod': 'Tripod', 'car': 'Car'}, (fx['mount'] as String?) ?? 'tripod', (v) => set({'mount': v, if (!on) 'patch_below': v == 'car' ? 35 : 14})),
-      Dial(
-        label: 'Size',
-        value: num_(fx['patch_below']),
-        max: 60,
-        reset: 0,
-        show: (v) => v < 1 ? 'Off' : '${v.round()}° around straight down',
-        onChanged: (v) => set({'patch_below': v < 1 ? 0 : v}, 'patch'),
-        onEnd: s.settle,
+      Quiet(drawn ? 'Your outline, $corners corners. It sets the size and shape.' : 'Or draw its outline on the picture, corner by corner.'),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          SmallButton(drawn ? 'Change the outline' : 'Draw the outline', () => s.startOutline(), icon: Icons.draw_outlined),
+          if (corners > 0) SmallButton('Remove the outline', () => set({'mount_outline': <Object>[]}, 'outline')),
+        ],
       ),
-      if (on && car) ...[
+      const SizedBox(height: 6),
+      if (!drawn)
+        Dial(
+          label: 'Size',
+          value: num_(fx['patch_below']),
+          max: 60,
+          reset: 0,
+          show: (v) => v < 1 ? 'Off' : '${v.round()}° around straight down',
+          onChanged: (v) => set({'patch_below': v < 1 ? 0 : v}, 'patch'),
+          onEnd: s.settle,
+        ),
+      if (on && car && !drawn) ...[
         Dial(
           label: 'Length',
           value: num_(fx['mount_length'], 2.2),
@@ -1651,7 +1665,7 @@ class _Mount extends StatelessWidget {
           onEnd: s.settle,
         ),
       ],
-      if (on) ...[
+      if (on && !drawn) ...[
         for (final (k, name) in const [(0, 'Move it forward or back'), (1, 'Move it sideways')])
           Dial(
             label: name,
@@ -1670,6 +1684,8 @@ class _Mount extends StatelessWidget {
             onEnd: s.settle,
           ),
         const Quiet('A tripod head or a stick can lean, so the mount sits a little off straight down. Move the cover onto it.'),
+      ],
+      if (on) ...[
         const SizedBox(height: 6),
         const Text('Fill with', style: TextStyle(fontSize: 13)),
         const SizedBox(height: 4),

@@ -3,6 +3,7 @@
 use crate::ingest::Analysis;
 use crate::project::{Look, Project, Projection};
 use crate::rot::{self, mul, Pose, M3};
+use std::f32::consts::PI;
 use crate::timeline::{Timeline, Warp};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,9 +127,84 @@ pub struct Shot {
     /// Photo position.
     pub at: f32,
     pub patch: Patch,
+    /// A drawn outline of the mount, each corner degrees round and degrees down from
+    /// straight down, as the camera sees it. Fewer than 3: the shape from the settings.
+    pub outline: Vec<[f32; 2]>,
 }
 
 impl Shot {
+    /// The direction under a spot of the picture (0 to 1 across and down), as the camera
+    /// sees it: degrees round and degrees from straight down, as an outline keeps them.
+    pub fn point_at(&self, x: f32, y: f32, aspect: f32) -> Option<[f32; 2]> {
+        let d = match self.projection {
+            Projection::Full => {
+                let (lon, lat) = ((x - 0.5) * 2.0 * PI, (0.5 - y) * PI);
+                [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]
+            }
+            p => {
+                let e = super::extents(p, self.fov, aspect);
+                let q = [(x * 2.0 - 1.0) * e[0], (1.0 - y * 2.0) * e[1]];
+                if p == Projection::Flat {
+                    let n = (q[0] * q[0] + q[1] * q[1] + 1.0).sqrt();
+                    [q[0] / n, q[1] / n, 1.0 / n]
+                } else {
+                    let r = q[0] * q[0] + q[1] * q[1];
+                    [2.0 * q[0] / (1.0 + r), 2.0 * q[1] / (1.0 + r), (1.0 - r) / (1.0 + r)]
+                }
+            }
+        };
+        let c = rot::apply(&self.layers.first()?.turn, rot::apply(&self.level, rot::apply(&self.view, d)));
+        let round = c[0].atan2(c[2]).to_degrees();
+        Some([round, (-c[1]).clamp(-1.0, 1.0).acos().to_degrees()])
+    }
+
+    /// Where a direction as `point_at` gives it shows on the picture, if it does.
+    pub fn screen_of(&self, at: [f32; 2], aspect: f32) -> Option<[f32; 2]> {
+        let (a, t) = (at[0].to_radians(), at[1].to_radians());
+        let c = [a.sin() * t.sin(), -t.cos(), a.cos() * t.sin()];
+        let back = |m: &M3, v| rot::apply(&rot::transpose(m), v);
+        let d = back(&self.view, back(&self.level, back(&self.layers.first()?.turn, c)));
+        let (x, y) = match self.projection {
+            Projection::Full => (d[0].atan2(d[2]) / (2.0 * PI) + 0.5, 0.5 - d[1].clamp(-1.0, 1.0).asin() / PI),
+            p => {
+                let k = if p == Projection::Flat { d[2] } else { 1.0 + d[2] };
+                if k <= 1e-4 {
+                    return None;
+                }
+                let e = super::extents(p, self.fov, aspect);
+                ((d[0] / k / e[0] + 1.0) * 0.5, (1.0 - d[1] / k / e[1]) * 0.5)
+            }
+        };
+        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some([x, y])
+    }
+
+    /// The outline as the shader takes it: corners on the ground seen from above, their middle,
+    /// and the distance from the middle to the nearest side. None without a shape.
+    pub fn outline_ground(&self) -> Option<(Vec<[f32; 2]>, [f32; 2], f32)> {
+        if self.outline.len() < 3 {
+            return None;
+        }
+        let g: Vec<[f32; 2]> = self
+            .outline
+            .iter()
+            .take(16)
+            .map(|p| {
+                let (a, r) = (p[0].to_radians(), (0.5 * p[1].clamp(0.0, 170.0).to_radians()).tan());
+                [a.sin() * r, a.cos() * r]
+            })
+            .collect();
+        let n = g.len() as f32;
+        let mid = [g.iter().map(|p| p[0]).sum::<f32>() / n, g.iter().map(|p| p[1]).sum::<f32>() / n];
+        let side = (0..g.len())
+            .map(|i| {
+                let (a, b) = (g[i], g[(i + 1) % g.len()]);
+                let e = [b[0] - a[0], b[1] - a[1]];
+                let u = (((mid[0] - a[0]) * e[0] + (mid[1] - a[1]) * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-9)).clamp(0.0, 1.0);
+                ((a[0] + e[0] * u - mid[0]).powi(2) + (a[1] + e[1] * u - mid[1]).powi(2)).sqrt()
+            })
+            .fold(f32::MAX, f32::min);
+        Some((g, mid, side.max(1e-3)))
+    }
     pub fn frames(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.layers.iter().map(|l| l.frame).collect();
         v.sort_unstable();
@@ -231,5 +307,6 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
             picture: (!p.fx.mount_picture.is_empty()).then(|| p.fx.mount_picture.clone().into()),
             colour: p.fx.mount_colour.map(|c| c.powf(2.2)),
         },
+        outline: p.fx.mount_outline.clone(),
     }
 }

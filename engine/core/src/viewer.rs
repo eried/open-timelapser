@@ -59,6 +59,8 @@ struct State {
     dirty: bool,
     quit: bool,
     bench: Option<Vec<[f32; 2]>>,
+    /// The last picture's shot, with its first layer only, and its width over height.
+    shown: Option<(Shot, f32)>,
 }
 
 /// A small copy of the picture for a phone, made only when asked for.
@@ -98,6 +100,7 @@ impl Viewer {
             dirty: false,
             quit: false,
             bench: None,
+            shown: None,
         };
         let link = Arc::new((Mutex::new(st), Condvar::new()));
         let l = link.clone();
@@ -173,6 +176,20 @@ impl Viewer {
             s.dirty = true;
         })
     }
+    /// The direction under a spot of the preview (0 to 1 across and down), as the camera sees
+    /// it: degrees round and degrees from straight down.
+    pub fn point_at(&self, x: f32, y: f32) -> Option<[f32; 2]> {
+        let s = self.link.0.lock().unwrap();
+        let (shot, aspect) = s.shown.as_ref()?;
+        shot.point_at(x, y, *aspect)
+    }
+
+    /// Where each direction shows on the preview, 0 to 1 across and down, if it does.
+    pub fn screen_of(&self, at: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
+        let s = self.link.0.lock().unwrap();
+        at.iter().map(|d| s.shown.as_ref().and_then(|(shot, aspect)| shot.screen_of(*d, *aspect))).collect()
+    }
+
     pub fn size(&self, w: u32, h: u32) {
         self.with(|s| {
             s.size = (w.clamp(16, 4096), h.clamp(16, 4096));
@@ -371,6 +388,7 @@ impl Painter {
                 self.big = None;
             }
             let s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
+            self.link.0.lock().unwrap().shown = Some((Shot { layers: s.layers.iter().take(1).cloned().collect(), trail: None, ..s.clone() }, size.0 as f32 / size.1.max(1) as f32));
             let want_sharp = !playing && still.elapsed() >= IDLE;
             let trail = s.trail.as_ref().map_or(vec![], |tr| self.r.trail_needs(tr));
             // Long trails that start from nothing are drawn at once instead, with a pause.

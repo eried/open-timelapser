@@ -347,6 +347,9 @@ pub struct Effects {
     pub mount_picture: String,
     /// Colour of the patch, 0 to 1 as shown.
     pub mount_colour: [f32; 3],
+    /// A drawn outline of the mount: corners, each degrees round and degrees from straight
+    /// down. With 3 or more it replaces the size, length, direction and shift.
+    pub mount_outline: Vec<[f32; 2]>,
     /// How far the mount sits off straight down, forward and sideways, in degrees.
     pub mount_shift: [f32; 2],
     pub clock: bool,
@@ -395,6 +398,7 @@ impl Default for Effects {
             mount_fill: Fill::Ground,
             mount_picture: String::new(),
             mount_colour: [0.12, 0.12, 0.12],
+            mount_outline: vec![],
             mount_shift: [0.0, 0.0],
             clock: false,
             place: String::new(),
@@ -645,6 +649,10 @@ impl Project {
         self.fx.passing_sensitivity = fix(self.fx.passing_sensitivity, 0.0, 1.0, 0.5);
         self.fx.denoise = self.fx.denoise.min(6);
         self.fx.mount_colour = self.fx.mount_colour.map(|c| fix(c, 0.0, 1.0, 0.12));
+        self.fx.mount_outline.truncate(16);
+        for p in &mut self.fx.mount_outline {
+            *p = [fix(p[0], -360.0, 360.0, 0.0), fix(p[1], 0.0, 170.0, 20.0)];
+        }
         soft(&mut self.view.level_pitch, -45.0, 45.0);
         soft(&mut self.view.level_roll, -45.0, 45.0);
         self.ease = fix(self.ease, 0.0, 500.0, 12.0);

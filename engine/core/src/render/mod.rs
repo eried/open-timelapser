@@ -150,6 +150,11 @@ struct Params {
     fx2: [f32; 4],
     fx3: [f32; 4],
     fx4: [f32; 4],
+    /// Corners of a drawn outline, then their count and middle.
+    fx5: [f32; 4],
+    rim: [[f32; 4]; 12],
+    /// 24 spots just outside the covered area, on the ground seen from above, two to each.
+    edge: [[f32; 4]; 12],
 }
 
 #[repr(C)]
@@ -167,6 +172,49 @@ const TRAIL_SIZE: (u32, u32) = (2560, 1280);
 
 fn rows(m: &M3, w: V3) -> [[f32; 4]; 3] {
     [0, 1, 2].map(|i| [m[i][0], m[i][1], m[i][2], w[i]])
+}
+
+/// 24 spots around the covered area, 1.12 times as far out as its edge, on the ground seen
+/// from above. The soft fill mixes the colours there; worked out here so the shader stays quick
+/// to build.
+fn edge_spots(s: &Shot, angle: f32) -> [[f32; 2]; 24] {
+    let outline = s.outline_ground();
+    std::array::from_fn(|i| {
+        let th = i as f32 * std::f32::consts::TAU / 24.0;
+        let dir = [th.cos(), th.sin()];
+        if let Some((g, mid, _)) = &outline {
+            let r = hit(g, *mid, dir) * 1.12;
+            return [mid[0] + dir[0] * r, mid[1] + dir[1] * r];
+        }
+        let turn = s.cover_shape[1].to_radians();
+        let along = dir[0] * turn.sin() + dir[1] * turn.cos();
+        let across = dir[0] * turn.cos() - dir[1] * turn.sin();
+        let k = s.cover_shape[0].max(1.0);
+        let reach = (1.0 / ((along / (angle * k)).powi(2) + (across / angle).powi(2)).sqrt()).min(std::f32::consts::PI * 0.6);
+        let r = (0.5 * (reach * 1.12).min(2.8)).tan();
+        [dir[0] * r, dir[1] * r]
+    })
+}
+
+/// How far from `o` along `dir` the outline `g` is first crossed.
+fn hit(g: &[[f32; 2]], o: [f32; 2], dir: [f32; 2]) -> f32 {
+    let mut best = 1e6f32;
+    for i in 0..g.len() {
+        let a = g[i];
+        let b = g[(i + 1) % g.len()];
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let den = dir[0] * e[1] - dir[1] * e[0];
+        if den.abs() < 1e-9 {
+            continue;
+        }
+        let w = [a[0] - o[0], a[1] - o[1]];
+        let t = (w[0] * e[1] - w[1] * e[0]) / den;
+        let u = (w[0] * dir[1] - w[1] * dir[0]) / den;
+        if t > 0.0 && (0.0..=1.0).contains(&u) {
+            best = best.min(t);
+        }
+    }
+    best
 }
 
 /// Half extents of the image plane for a field of view along the longer side.
@@ -546,7 +594,27 @@ impl Renderer {
             fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],
             fx3: s.trail.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |t| [t.sky as u32 as f32, t.strength, 0.0, 0.0]),
             fx4: [s.patch.colour[0], s.patch.colour[1], s.patch.colour[2], self.patch_aspect(&s.patch)],
+            fx5: [0.0; 4],
+            rim: [[0.0; 4]; 12],
+            edge: [[0.0; 4]; 12],
         };
+        let mut p = p;
+        if let Some((g, mid, side)) = s.outline_ground() {
+            for i in 0..48 {
+                let th = i as f32 * std::f32::consts::TAU / 48.0;
+                p.rim[i / 4][i % 4] = hit(&g, mid, [th.cos(), th.sin()]);
+            }
+            p.fx5 = [g.len() as f32, mid[0], mid[1], 0.0];
+            // The settings' shape is set aside: round, as wide as fits, not tipped.
+            p.fx0[0] = 2.0 * side.atan();
+            p.fx1[3] = 1.0;
+            p.fx2[2] = 0.0;
+            p.fx2[3] = 0.0;
+        }
+        for (i, e) in edge_spots(s, p.fx0[0]).iter().enumerate() {
+            p.edge[i / 2][(i % 2) * 2] = e[0];
+            p.edge[i / 2][(i % 2) * 2 + 1] = e[1];
+        }
         let b = self.bind(&p, &l, &self.photos, &self.trail);
         let v = to.create_view(&Default::default());
         let mut e = self.gpu.device.create_command_encoder(&Default::default());

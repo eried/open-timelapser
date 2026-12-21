@@ -205,6 +205,12 @@ impl Inner {
     fn run(self: &Arc<Self>, v: &Value) -> Result<Value> {
         let op: String = arg(v, "op")?;
         match op.as_str() {
+            // Drawing the mount's outline: a spot of the preview to a corner, corners to spots.
+            "point_at" => return Ok(json!(self.viewer.point_at(arg(v, "x")?, arg(v, "y")?))),
+            "outline_spots" => {
+                let corners = self.with(|o| Ok(o.history.now.fx.mount_outline.clone()))?;
+                return Ok(json!(self.viewer.screen_of(&corners)));
+            }
             "overlay_boxes" => {
                 let (w, h): (u32, u32) = (arg(v, "w")?, arg(v, "h")?);
                 let at = self.viewer.status().photo;

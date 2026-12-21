@@ -608,6 +608,46 @@ void main() {
     expect(fx()['trail_sky'], false);
   });
 
+  testWidgets('mount outline: drawn corner by corner on the preview, looking down', (t) async {
+    await start(t);
+    await panel(t, PanelKind.effects);
+    Map fx() => e.edit['fx'] as Map;
+    await Scrollable.ensureVisible(t.element(find.text('Draw the outline')), alignment: 0.3);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Draw the outline'));
+    await t.pumpAndSettle();
+    expect(e.calls.where((c) => c['op'] == 'look').last['pitch'], -90);
+    final pad = find.byKey(const Key('outliner'));
+    expect(pad, findsOneWidget);
+    final r = t.getRect(pad);
+    for (final p in const [Offset(0.3, 0.5), Offset(0.7, 0.5), Offset(0.5, 0.8)]) {
+      await t.tapAt(r.topLeft + Offset(p.dx * r.width, p.dy * r.height));
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    await t.pumpAndSettle();
+    final c = fx()['mount_outline'] as List;
+    expect(c.length, 3);
+    expect((num_(c[0][0]) - (0.3 * 360 - 180)).abs() < 2 && (num_(c[2][1]) - 0.8 * 90).abs() < 2, isTrue, reason: '$c');
+    // A corner dragged moves; the undo takes the last one away.
+    final first = r.topLeft + Offset(0.3 * r.width, 0.5 * r.height);
+    await t.dragFrom(first, const Offset(0, -40));
+    await t.pumpAndSettle();
+    expect(num_((fx()['mount_outline'] as List)[0][1]) < 0.5 * 90 - 5, isTrue, reason: '${fx()['mount_outline']}');
+    await t.tap(find.text('Undo corner'));
+    await t.pumpAndSettle();
+    expect((fx()['mount_outline'] as List).length, 2);
+    await t.tapAt(r.topLeft + Offset(0.5 * r.width, 0.2 * r.height));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+    expect(pad, findsNothing);
+    expect(find.text('Your outline, 3 corners. It sets the size and shape.'), findsOneWidget);
+    expect(find.text('Size'), findsNothing, reason: 'the outline sets the size');
+    await t.tap(find.text('Remove the outline'));
+    await t.pumpAndSettle();
+    expect(fx()['mount_outline'], isEmpty);
+  });
+
   testWidgets('own patch over the mount: colour, app logo, none', (t) async {
     (e.edit['fx'] as Map)['patch_below'] = 30.0;
     await start(t);
