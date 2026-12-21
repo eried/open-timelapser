@@ -311,6 +311,7 @@ impl Inner {
             "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
             "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
             "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect(), arg(v, "folder")?)?,
+            "gap_look" => return self.gap_look(v),
             "ai_stop" => self.ai.lock().unwrap().stop.store(true, Ordering::Relaxed),
             "export_cancel" => {
                 if let Some(c) = self.export.lock().unwrap().as_ref() {
@@ -951,6 +952,51 @@ impl Inner {
         if !want.is_empty() {
             self.emit(json!({"event": "export", "state": "preparing", "done": want.len(), "total": want.len()}));
         }
+    }
+
+    /// One gap seen each way it can be filled, `k` of the way across it. Changes nothing.
+    fn gap_look(&self, v: &Value) -> Result<Value> {
+        let (at, k, w, h): (usize, f32, u32, u32) = (arg(v, "at")?, arg(v, "k")?, arg(v, "w")?, arg(v, "h")?);
+        let (mut p, a, cache, len) = self.with(|o| {
+            let len = o.timeline()?.gaps.iter().find(|g| g.0 == at).map(|g| g.1).context("There is no gap there.")?;
+            Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache"), len))
+        })?;
+        // Flow from photo to photo would hide the difference.
+        if p.blend == crate::project::Blend::Flow {
+            p.blend = crate::project::Blend::Crossfade;
+        }
+        let (k, size) = (k.clamp(0.0, 1.0), (w.clamp(16, 4096), h.clamp(16, 4096)));
+        let f = (at - 1) as f32 + k * (len + 1) as f32;
+        let maker = self.maker.lock().unwrap().clone();
+        let mut files = Map::new();
+        use crate::project::GapChoice as G;
+        for (name, how) in [("blend", G::Blend), ("motion", G::Motion), ("ai", G::Ai)] {
+            p.gaps.insert(at as u32, how);
+            if how == G::Ai {
+                let Some(maker) = &maker else { continue };
+                // Only the pictures either side of this point.
+                let u = k * (len + 1) as f32;
+                for j in [u.floor(), u.ceil()].map(|j| (j as usize).clamp(1, len)) {
+                    let id = crate::ai::made_id(at - 1, at + len, j as f32 / (len + 1) as f32);
+                    let _one = self.making.lock().unwrap();
+                    if !crate::ai::ready_in(&cache)(id) {
+                        crate::ai::make(maker, &cache, &p.set, id)?;
+                    }
+                }
+            }
+            let pic = export::still(&self.gpu, &p, &a, &cache, f, size)?;
+            let file = cache.join(format!("gap-{name}-{:x}.jpg", crate::render::shot::hash(&(at, k.to_bits(), size, name, std::time::SystemTime::now()))));
+            if let Ok(d) = std::fs::read_dir(&cache) {
+                for e in d.flatten() {
+                    if e.file_name().to_string_lossy().starts_with(&format!("gap-{name}-")) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            std::fs::write(&file, crate::jpeg::encode(&pic.px, pic.w, pic.h, 90)?)?;
+            files.insert(name.into(), json!(file));
+        }
+        Ok(json!({"files": files}))
     }
 
     /// Writes an analysis picture and returns its path.

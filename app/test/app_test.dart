@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/gap_explorer.dart';
 import 'package:opentimelapser/histogram.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
@@ -432,6 +433,31 @@ void main() {
     await t.tap(find.descendant(of: find.byType(PhotoManager), matching: find.text('AI')));
     await t.pump();
     expect((e.edit['gaps'] as Map)['50'], 'ai');
+  });
+
+  testWidgets('the gap explorer shows each way and picks one', (t) async {
+    e.ai = true;
+    await start(t);
+    await t.ensureVisible(find.text('Choose per gap'));
+    await t.tap(find.text('Choose per gap'));
+    await t.pumpAndSettle();
+    await t.tap(find.descendant(of: find.byType(PhotoManager), matching: find.text('Compare')));
+    await t.pumpAndSettle();
+    expect(e.made('gap_look').single, containsPair('at', 50));
+    final x = find.byType(GapExplorer);
+    for (final n in ['Fade', 'Motion', 'AI']) {
+      expect(find.descendant(of: x, matching: find.text(n)), findsOneWidget);
+    }
+    expect(find.descendant(of: x, matching: find.text('Use this')), findsNWidgets(3));
+    // Moving across the gap looks again.
+    await t.drag(find.descendant(of: x, matching: find.byType(Slider)), const Offset(80, 0));
+    await t.pumpAndSettle();
+    expect(e.made('gap_look'), hasLength(2));
+    expect(e.made('gap_look').last['k'], greaterThan(0.5));
+    await t.tap(find.descendant(of: find.byKey(const ValueKey('pick-ai')), matching: find.text('Use this')));
+    await t.pumpAndSettle();
+    expect((e.edit['gaps'] as Map)['50'], 'ai');
+    expect(x, findsNothing);
   });
 
   testWidgets('AI progress shows and can be stopped; a failure says what happens', (t) async {

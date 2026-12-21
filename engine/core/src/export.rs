@@ -120,6 +120,28 @@ pub fn motion(cache: &Path, tl: &Timeline, a: usize, b: usize) -> Result<Flow> {
     Ok(flow::estimate(&a?, &b?))
 }
 
+/// One framed picture at photo position `f`, from the previews, without clock or trails.
+pub fn still(gpu: &Arc<Gpu>, p: &Project, a: &Analysis, cache: &Path, f: f32, size: (u32, u32)) -> Result<jpeg::Rgb> {
+    let mut p = p.clone();
+    p.fx.star_trails = 0;
+    let tl = Timeline::build_with(&p, a, &crate::ai::ready_in(cache), false)?;
+    let s = shot(&p, &tl, a, tl.time_of(f), None, Compare::Off);
+    let ids = s.frames();
+    let store = (2560, 1280);
+    let mut r = Renderer::new(gpu.clone(), store, ids.len() as u32 + 2);
+    r.set_lut(p.look.lut.as_deref())?;
+    r.set_overlay(0, || (1, 1, vec![0; 4]));
+    for &i in &ids {
+        r.photos.put(gpu, i as u64, &preview_image(cache, i, store)?.px, &[]);
+    }
+    for k in s.flows() {
+        r.put_flow(k, &motion(cache, &tl, k.0, k.1)?);
+    }
+    let t = r.target(size.0, size.1);
+    r.draw(&s, &t);
+    r.read_rgb(&t)
+}
+
 /// Work started before it is needed.
 struct Ahead<K, V>(HashMap<K, Receiver<Result<V>>>);
 impl<K: std::hash::Hash + Eq + Copy, V: Send + 'static> Ahead<K, V> {

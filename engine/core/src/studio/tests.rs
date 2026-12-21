@@ -487,3 +487,30 @@ fn export_makes_missing_pictures_first() {
     assert!(prep.iter().any(|v| v["total"] == 1), "{prep:?}");
     assert_eq!(made_files(&r), 2);
 }
+
+#[test]
+fn gap_look_renders_each_choice() {
+    // A made picture that is plainly red, so AI is told apart from the others.
+    let red: crate::ai::Maker = Arc::new(|a: &Path, _: &Path, _: f32, o: &Path| {
+        let p = crate::jpeg::decode(&std::fs::read(a)?)?;
+        let px: Vec<u8> = (0..p.w * p.h).flat_map(|_| [230u8, 20, 20]).collect();
+        std::fs::write(o, crate::jpeg::encode(&px, p.w, p.h, 95)?)?;
+        Ok(())
+    });
+    let r = ai_rig(20, red);
+    r.go(json!({"op": "ai_stop"}));
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "blend"}}}));
+    let v = r.go(json!({"op": "gap_look", "at": 5, "k": 0.5, "w": 320, "h": 180}));
+    let pic = |n: &str| {
+        let f = v["files"][n].as_str().unwrap_or_else(|| panic!("no {n} in {v}"));
+        crate::jpeg::decode(&std::fs::read(f).unwrap()).unwrap()
+    };
+    let (b, m, a) = (pic("blend"), pic("motion"), pic("ai"));
+    assert_eq!((b.w, b.h), (320, 180));
+    let redness = |p: &crate::jpeg::Rgb| p.px.chunks(3).map(|c| c[0] as f32 - c[1] as f32).sum::<f32>() / (p.w * p.h) as f32;
+    assert!(redness(&a) > 120.0 && redness(&b) < 60.0 && redness(&m) < 60.0, "{} {} {}", redness(&a), redness(&b), redness(&m));
+    // Looking changes nothing in the timelapse.
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["gaps"]["5"], "blend");
+    // A gap that does not exist is a plain error.
+    assert!(r.ask(json!({"op": "gap_look", "at": 9, "k": 0.5, "w": 320, "h": 180})).is_err());
+}

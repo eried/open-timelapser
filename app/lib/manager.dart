@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'gap_explorer.dart';
 import 'panels.dart' show AiProgress, reasonOf;
 import 'session.dart';
 import 'style.dart';
@@ -294,16 +295,23 @@ class _PhotoManagerState extends State<PhotoManager> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                InkWell(
-                  onTap: () => s.seekPhoto(num_(g['at']) - 1),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Text(() {
-                      final (a, n) = ((g['at'] as int) + 1, g['len'] as int);
-                      final where = n == 1 ? 'Photo $a missing' : 'Photos $a to ${a + n - 1} missing';
-                      return '$where, ${g['filled'] == true ? 'filled' : 'skipped'}';
-                    }(), style: const TextStyle(fontSize: 13)),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => s.seekPhoto(num_(g['at']) - 1),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(() {
+                            final (a, n) = ((g['at'] as int) + 1, g['len'] as int);
+                            final where = n == 1 ? 'Photo $a missing' : 'Photos $a to ${a + n - 1} missing';
+                            return '$where, ${g['filled'] == true ? 'filled' : 'skipped'}';
+                          }(), style: const TextStyle(fontSize: 13)),
+                        ),
+                      ),
+                    ),
+                    SmallButton('Compare', () => GapExplorer.show(context, s, g), icon: Icons.compare),
+                  ],
                 ),
                 Choice<String?>(
                   {null: 'Automatic', 'blend': 'Fade', 'motion': 'Motion', if (m.ai) 'ai': 'AI', 'hold': 'Hold', 'close': 'Skip'},
