@@ -705,11 +705,20 @@ impl Inner {
             let n = t.used.len();
             let col = |f: &dyn Fn(usize) -> f32| (0..n).map(|i| (f(i) as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
             let pose = |k: usize| col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.pose.arr()[k]));
+            let light = {
+                let used: Vec<bool> = t.used.clone();
+                let r = o.history.now.light.recipe();
+                let (f, tr) = crate::analyze::light_steps(&a.stats[..n], &used, &r);
+                let round = |v: Vec<f32>| v.into_iter().map(|x| (x as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+                (round(f), round(tr))
+            };
             let errors: Map<String, Value> = a.stats.iter().enumerate().filter_map(|(i, s)| Some((i.to_string(), s.error.clone()?.into()))).collect();
             Ok(json!({
                 "luma": col(&|i| a.stats[i].luma), "sky": col(&|i| a.stats[i].sky), "ground": col(&|i| a.stats[i].ground), "sharp": col(&|i| a.stats[i].sharp),
                 "gain": col(&|i| t.gains[i][1]), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
                 "match": col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.conf)),
+                // How the light is evened, step by step: flicker, then the slow trend.
+                "light_flicker": light.0, "light_trend": light.1, "light_recipe": o.history.now.light.recipe(),
                 // The turn each photo gets to steady it, after strength and smoothing.
                 "fix_pitch": col(&|i| t.poses.get(i).map_or(0.0, |p| p.x)), "fix_yaw": col(&|i| t.poses.get(i).map_or(0.0, |p| p.y)), "fix_roll": col(&|i| t.poses.get(i).map_or(0.0, |p| p.z)),
                 "used": t.used, "verdicts": t.verdicts, "errors": errors,

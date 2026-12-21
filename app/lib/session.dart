@@ -94,6 +94,9 @@ class Frames {
       yaw = _col(j['yaw']),
       roll = _col(j['roll']),
       match = _col(j['match']),
+      lightFlicker = _col(j['light_flicker'] ?? const []),
+      lightTrend = _col(j['light_trend'] ?? const []),
+      lightRecipe = (j['light_recipe'] as Json?) ?? const {},
       fixPitch = _col(j['fix_pitch'] ?? const []),
       fixYaw = _col(j['fix_yaw'] ?? const []),
       fixRoll = _col(j['fix_roll'] ?? const []),
@@ -103,6 +106,10 @@ class Frames {
       errors = j['errors'] as Json;
   static Float32List _col(dynamic v) => Float32List.fromList([for (final x in v as List) num_(x)]);
   final Float32List luma, sky, ground, sharp, gain, pitch, yaw, roll, match;
+
+  /// The light's two steps as factors, and the recipe that made them.
+  final Float32List lightFlicker, lightTrend;
+  final Json lightRecipe;
 
   /// The turn each photo gets to steady it, in degrees.
   final Float32List fixPitch, fixYaw, fixRoll;
@@ -156,6 +163,9 @@ class Session extends ChangeNotifier {
 
   /// The name of the game controller in use, or null.
   final pad = ValueNotifier<String?>(null);
+
+  /// The Light panel shows how its mode works.
+  final lightInside = ValueNotifier(false);
 
   /// Draws how each photo is turned to steady it, over the picture.
   final showSteady = ValueNotifier(false);

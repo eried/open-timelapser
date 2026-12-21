@@ -138,38 +138,111 @@ pub enum LightPreset {
     Site,
     /// Measures the car around the camera.
     RoadTrip,
+    /// The user's own recipe.
+    Custom,
 }
 
-const MAX_GAIN: f32 = 2.5;
+/// What a light mode does, step by step.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightRecipe {
+    /// The band of the picture that is measured, in degrees from the horizon: -90 is straight down.
+    pub from: f32,
+    pub to: f32,
+    /// Step 1, flicker: each photo is compared with this many photos on each side.
+    pub window: u32,
+    /// Step 2, the slower trend.
+    pub trend: Trend,
+    /// How many photos the trend follows, for `Trend::Follow`.
+    pub follow: f32,
+    /// The largest brightening or darkening, as a factor.
+    pub limit: f32,
+    /// Each colour on its own, which also evens out colour shifts.
+    pub colour: bool,
+}
+
+impl Default for LightRecipe {
+    fn default() -> Self {
+        LightRecipe { from: -60.0, to: -2.0, window: 4, trend: Trend::None, follow: 12.0, limit: 2.5, colour: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Trend {
+    /// Leaves the slow changes, such as night falling.
+    #[default]
+    None,
+    /// Pulls towards the brightness around each photo, hiding exposure steps.
+    Follow,
+    /// One level for the whole video.
+    Level,
+}
+
+impl LightPreset {
+    pub fn recipe(self) -> LightRecipe {
+        let all = LightRecipe { from: -90.0, to: 90.0, ..Default::default() };
+        match self {
+            LightPreset::Starlight | LightPreset::Off | LightPreset::Custom => LightRecipe::default(),
+            LightPreset::Sunset => LightRecipe { trend: Trend::Follow, ..all },
+            LightPreset::Afternoon => all,
+            LightPreset::Site => LightRecipe { trend: Trend::Level, ..all },
+            LightPreset::RoadTrip => LightRecipe { from: -90.0, to: -35.0, ..Default::default() },
+        }
+    }
+}
 
 /// Brightness factors per frame and colour. `used` marks frames that may set the level.
 pub fn gains(s: &[FrameStats], used: &[bool], preset: LightPreset, strength: f32) -> Vec<[f32; 3]> {
-    let n = s.len();
-    if preset == LightPreset::Off || n == 0 {
-        return vec![[1.0; 3]; n];
+    if preset == LightPreset::Off {
+        return vec![[1.0; 3]; s.len()];
     }
-    let rows: Vec<usize> = (0..CELLS_Y)
-        .filter(|&y| {
-            let lat = row_lat(y).0;
-            match preset {
-                LightPreset::Starlight => (-60.0..=-2.0).contains(&lat),
-                LightPreset::RoadTrip => lat < -35.0,
-                _ => true,
-            }
+    gains_with(s, used, &preset.recipe(), strength)
+}
+
+/// The two steps on their own, as factors per frame: flicker and trend. For showing how it works.
+pub fn light_steps(s: &[FrameStats], used: &[bool], r: &LightRecipe) -> (Vec<f32>, Vec<f32>) {
+    let (g, extra) = steps(s, used, r);
+    (g.iter().map(|g| g[1]).collect(), extra)
+}
+
+pub fn gains_with(s: &[FrameStats], used: &[bool], r: &LightRecipe, strength: f32) -> Vec<[f32; 3]> {
+    let (g, extra) = steps(s, used, r);
+    let limit = r.limit.clamp(1.0, 8.0);
+    g.iter()
+        .zip(extra)
+        .map(|(g, e)| {
+            let g = if r.colour { *g } else { [g[1]; 3] };
+            g.map(|v| (v * e).clamp(1.0 / limit, limit).powf(strength.clamp(0.0, 1.0)))
         })
-        .collect();
+        .collect()
+}
+
+fn steps(s: &[FrameStats], used: &[bool], r: &LightRecipe) -> (Vec<[f32; 3]>, Vec<f32>) {
+    let n = s.len();
+    if n == 0 {
+        return (vec![], vec![]);
+    }
+    let (lo, hi) = (r.from.min(r.to), r.from.max(r.to));
+    let mut rows: Vec<usize> = (0..CELLS_Y).filter(|&y| (lo..=hi).contains(&row_lat(y).0)).collect();
+    if rows.is_empty() {
+        // A band thinner than a row still measures the nearest row.
+        let mid = (lo + hi) / 2.0;
+        rows = (0..CELLS_Y).min_by(|&a, &b| (row_lat(a).0 - mid).abs().total_cmp(&(row_lat(b).0 - mid).abs())).into_iter().collect();
+    }
+    let half = r.window.clamp(1, 60) as usize;
     let cells: Vec<usize> = rows.iter().flat_map(|y| y * CELLS_X..(y + 1) * CELLS_X).collect();
     let valid = |j: usize| s[j].ok && used[j];
 
     // Step 1: compare each cell with its own recent past and future, then take the middle
     // opinion of all cells. A headlight on part of the ground is outvoted.
-    let mut g: Vec<[f32; 3]> = (0..n)
+    let g: Vec<[f32; 3]> = (0..n)
         .into_par_iter()
         .map(|i| {
             if !s[i].ok {
                 return [1.0; 3];
             }
-            let near: Vec<usize> = (i.saturating_sub(4)..(i + 5).min(n)).filter(|&j| valid(j)).collect();
+            let near: Vec<usize> = (i.saturating_sub(half)..(i + half + 1).min(n)).filter(|&j| valid(j)).collect();
             if near.len() < 3 {
                 return [1.0; 3];
             }
@@ -196,16 +269,19 @@ pub fn gains(s: &[FrameStats], used: &[bool], preset: LightPreset, strength: f32
         let mut v: Vec<f32> = cells.iter().map(|&k| luma(&s[i].cells[k])).collect();
         median(&mut v).max(0.5) * (g[i][0] + 2.0 * g[i][1] + g[i][2]) / 4.0
     };
-    if matches!(preset, LightPreset::Sunset | LightPreset::Site) {
+    let mut extra = vec![1.0; n];
+    if r.trend != Trend::None {
         let l: Vec<Option<f32>> = (0..n).map(|i| valid(i).then(|| level(i).ln())).collect();
         let overall = median(&mut l.iter().flatten().copied().collect::<Vec<_>>());
-        let target = |i: usize| match preset {
-            LightPreset::Site => overall,
+        let sigma = r.follow.clamp(1.0, 500.0);
+        let reach = (sigma * 2.5).ceil() as usize;
+        let target = |i: usize| match r.trend {
+            Trend::Level => overall,
             _ => {
                 let (mut a, mut w) = (0.0, 1e-6);
-                for j in i.saturating_sub(30)..(i + 31).min(n) {
+                for j in i.saturating_sub(reach)..(i + reach + 1).min(n) {
                     if let Some(v) = l[j] {
-                        let d = (j as f32 - i as f32) / 12.0;
+                        let d = (j as f32 - i as f32) / sigma;
                         let k = (-0.5 * d * d).exp();
                         a += v * k;
                         w += k;
@@ -214,10 +290,9 @@ pub fn gains(s: &[FrameStats], used: &[bool], preset: LightPreset, strength: f32
                 a / w
             }
         };
-        let extra: Vec<f32> = (0..n).map(|i| l[i].map_or(1.0, |v| (target(i) - v).exp())).collect();
-        g.iter_mut().zip(extra).for_each(|(g, e)| g.iter_mut().for_each(|v| *v *= e));
+        extra = (0..n).map(|i| l[i].map_or(1.0, |v| (target(i) - v).exp())).collect();
     }
-    g.iter().map(|g| g.map(|v| v.clamp(1.0 / MAX_GAIN, MAX_GAIN).powf(strength.clamp(0.0, 1.0)))).collect()
+    (g, extra)
 }
 
 #[cfg(test)]
@@ -321,5 +396,28 @@ mod tests {
         let g = gains(&s, &all(40), LightPreset::Site, 1.0);
         let l: Vec<f32> = (0..40).map(|i| s[i].luma * g[i][1]).collect();
         assert!(l.iter().all(|v| (v / l[0] - 1.0).abs() < 0.06), "{l:?}");
+    }
+
+    #[test]
+    fn presets_are_recipes_and_custom_follows_its_recipe() {
+        let mut s = plain(40);
+        for (i, f) in s.iter_mut().enumerate() {
+            if i % 5 == 0 {
+                *f = shot(1.3, 1.0, vec![]);
+            }
+        }
+        let used = all(40);
+        assert_eq!(gains(&s, &used, LightPreset::Sunset, 1.0), gains_with(&s, &used, &LightPreset::Sunset.recipe(), 1.0));
+        // A tight limit caps the correction.
+        let tight = gains_with(&s, &used, &LightRecipe { limit: 1.05, ..Default::default() }, 1.0);
+        assert!(tight.iter().all(|g| g.iter().all(|v| (1.0 / 1.05 - 1e-4..=1.05 + 1e-4).contains(v))));
+        let free = gains_with(&s, &used, &LightRecipe::default(), 1.0);
+        assert!(free[0][1] < 0.85, "{:?}", free[0]);
+        // Without colour, all three match.
+        let grey = gains_with(&s, &used, &LightRecipe { colour: false, ..Default::default() }, 1.0);
+        assert!(grey.iter().all(|g| g[0] == g[1] && g[1] == g[2]));
+        let (flicker, trend) = light_steps(&s, &used, &LightRecipe { trend: Trend::Level, ..Default::default() });
+        assert_eq!((flicker.len(), trend.len()), (40, 40));
+        assert!(flicker[0] < 0.85);
     }
 }

@@ -417,6 +417,7 @@ class _Light extends StatelessWidget {
     'afternoon': ('Afternoon', 'Evens out passing clouds, slowly.'),
     'site': ('Building site by day', 'One steady level over days of changing weather.'),
     'road_trip': ('Road trip', 'Measures the car around the camera.'),
+    'custom': ('Custom', 'Your own recipe: open How it works below.'),
     'off': ('Off', 'Photos stay as they are.'),
   };
 
@@ -454,6 +455,7 @@ class _Light extends StatelessWidget {
           Part('Correction', [
             Graph([(f.gain, Tone.lamp, 'Factor')], s: s),
           ]),
+          if (p != 'off') ...[const Divider(), _LightInside(s, f)],
         ],
       ],
     );
@@ -1753,4 +1755,148 @@ class _Key extends StatelessWidget {
     ),
     child: Text(k, style: TextStyle(fontSize: 11, color: Tone.fog)),
   );
+}
+
+/// What a light mode does, step by step, with every value open to change. Changing one makes it Custom.
+class _LightInside extends StatelessWidget {
+  const _LightInside(this.s, this.f);
+  final Session s;
+  final Frames f;
+
+  void _set(String k, Object v, {bool end = false}) {
+    final r = {...f.lightRecipe, k: v};
+    s.edit({
+      'light': {'preset': 'custom', 'custom': r},
+    }, label: 'light recipe');
+    if (end) s.settle();
+  }
+
+  static String _deg(double d) => d.round() == 0 ? 'the horizon' : (d < 0 ? '${-d.round()}° down' : '${d.round()}° up');
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: s.lightInside,
+    builder: (context, open, _) {
+      final r = f.lightRecipe;
+      final from = num_(r['from'], -60), to = num_(r['to'], -2);
+      final trend = '${r['trend'] ?? 'none'}';
+      return Part('How it works', trailing: SmallButton(open ? 'Hide' : 'Show', () => s.lightInside.value = !open, icon: open ? Icons.expand_less : Icons.expand_more), [
+        if (!open) const Quiet('See each step this mode takes, and tune them to make your own.'),
+        if (open) ...[
+          const Quiet('1. Measure. Only this band of the picture is measured, so the sky or a car can be left out.'),
+          _Band(from, to),
+          RangeSlider(
+            values: RangeValues(from, to),
+            min: -90,
+            max: 90,
+            divisions: 180,
+            labels: RangeLabels(_deg(from), _deg(to)),
+            onChanged: (v) => s.edit({
+              'light': {
+                'preset': 'custom',
+                'custom': {...r, 'from': v.start, 'to': v.end},
+              },
+            }, label: 'light recipe'),
+            onChangeEnd: (_) => s.settle(),
+          ),
+          Quiet('From ${_deg(from)} to ${_deg(to)}.'),
+          const SizedBox(height: 8),
+          const Quiet('2. Flicker. Each photo is compared with its neighbours, area by area, and the middle opinion wins, so a passing headlight is outvoted.'),
+          Dial(
+            label: 'Neighbours on each side',
+            value: num_(r['window'], 4),
+            min: 1,
+            max: 30,
+            divisions: 29,
+            reset: 4,
+            show: (v) => '${v.round()} photos',
+            onChanged: (v) => _set('window', v.round()),
+            onEnd: s.settle,
+          ),
+          Graph([(f.lightFlicker, Tone.aurora, 'Flicker factor')], s: s),
+          const SizedBox(height: 8),
+          const Quiet('3. Trend. The slow change of light: keep it, follow it smoothly, or hold one level.'),
+          Choice<String>(const {'none': 'Keep it', 'follow': 'Follow smoothly', 'level': 'One level'}, trend, (v) => _set('trend', v, end: true)),
+          if (trend == 'follow')
+            Dial(
+              label: 'Follows about',
+              value: num_(r['follow'], 12),
+              min: 2,
+              max: 200,
+              reset: 12,
+              show: (v) => '${v.round()} photos',
+              onChanged: (v) => _set('follow', v),
+              onEnd: s.settle,
+            ),
+          if (trend != 'none') Graph([(f.lightTrend, Tone.lamp, 'Trend factor')], s: s),
+          const SizedBox(height: 8),
+          const Quiet('4. Limit and colour.'),
+          Dial(
+            label: 'Largest change',
+            value: num_(r['limit'], 2.5),
+            min: 1.05,
+            max: 8,
+            reset: 2.5,
+            show: (v) => '${v.toStringAsFixed(2)}x',
+            onChanged: (v) => _set('limit', v),
+            onEnd: s.settle,
+          ),
+          Toggle('Each colour on its own', r['colour'] != false, (v) => _set('colour', v, end: true)),
+          const Quiet('On, it also evens out colour shifts. Off, only brightness changes.'),
+        ],
+      ]);
+    },
+  );
+}
+
+/// The measured band, drawn on a side view of the camera's sphere.
+class _Band extends StatelessWidget {
+  const _Band(this.from, this.to);
+  final double from, to;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 70,
+    child: CustomPaint(painter: _BandPaint(from, to), size: Size.infinite),
+  );
+}
+
+class _BandPaint extends CustomPainter {
+  _BandPaint(this.from, this.to);
+  final double from, to;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.height / 2 + 4, size.height / 2);
+    final r = size.height / 2 - 4;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = Tone.fog;
+    canvas.drawCircle(c, r, line);
+    canvas.drawLine(c - Offset(r + 4, 0), c + Offset(r + 4, 0), line..color = Tone.ridge);
+    // Angles from the horizon, drawn on the right half of the circle.
+    final a0 = -to * math.pi / 180, a1 = -from * math.pi / 180;
+    canvas.drawArc(Rect.fromCircle(center: c, radius: r), a0, a1 - a0, true, Paint()..color = Tone.lamp.withValues(alpha: 0.35));
+    canvas.drawArc(
+      Rect.fromCircle(center: c, radius: r),
+      a0,
+      a1 - a0,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = Tone.lamp,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: 'Sky above, ground below. The camera sits in the middle; the amber part is measured.',
+        style: TextStyle(fontSize: 11.5, color: Tone.fog),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: size.width - size.height - 16);
+    tp.paint(canvas, Offset(size.height + 12, (size.height - tp.height) / 2));
+  }
+
+  @override
+  bool shouldRepaint(_BandPaint o) => o.from != from || o.to != to;
 }

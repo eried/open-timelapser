@@ -179,6 +179,22 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is SteadyTrail), findsOneWidget);
   });
 
+  testWidgets('light shows how its mode works, and tuning a step makes it custom', (t) async {
+    await start(t);
+    await panel(t, PanelKind.light);
+    await t.ensureVisible(find.text('How it works'));
+    await t.tap(find.widgetWithText(SmallButton, 'Show'));
+    await t.pump();
+    await t.ensureVisible(find.text('One level'));
+    await t.pump();
+    await t.tap(find.text('One level'));
+    await t.pump();
+    final l = e.edit['light'] as Map;
+    expect(l['preset'], 'custom');
+    expect((l['custom'] as Map)['trend'], 'level');
+    expect((l['custom'] as Map)['window'], 4);
+  });
+
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);

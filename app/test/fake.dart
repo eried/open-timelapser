@@ -94,7 +94,9 @@ class FakeEngine implements Engine {
         };
       case 'frames':
         return {
-          for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match', 'fix_pitch', 'fix_yaw', 'fix_roll']) k: flat(1),
+          for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match', 'fix_pitch', 'fix_yaw', 'fix_roll', 'light_flicker', 'light_trend'])
+            k: flat(1),
+          'light_recipe': {'from': -60.0, 'to': -2.0, 'window': 4, 'trend': 'none', 'follow': 12.0, 'limit': 2.5, 'colour': true},
           'used': [for (var i = 0; i < n; i++) i != n - 1],
           'time': [for (var i = 0; i < n; i++) 1775169092000 + i * 10000],
           'verdicts': [

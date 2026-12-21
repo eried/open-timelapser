@@ -46,10 +46,17 @@ impl Default for AlignEdit {
 pub struct LightEdit {
     pub preset: LightPreset,
     pub strength: f32,
+    /// Used when the preset is Custom.
+    pub custom: crate::analyze::LightRecipe,
 }
 impl Default for LightEdit {
     fn default() -> Self {
-        LightEdit { preset: LightPreset::Starlight, strength: 1.0 }
+        LightEdit { preset: LightPreset::Starlight, strength: 1.0, custom: Default::default() }
+    }
+}
+impl LightEdit {
+    pub fn recipe(&self) -> crate::analyze::LightRecipe {
+        if self.preset == LightPreset::Custom { self.custom } else { self.preset.recipe() }
     }
 }
 

@@ -2,7 +2,7 @@
 //! and where the camera looks. Preview and export both ask here.
 
 use crate::align::WEAK;
-use crate::analyze::{gains, judge, Verdict};
+use crate::analyze::{judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
 use crate::project::{AlignMode, Blend, GapChoice, Pace, Project, Sample};
 use std::collections::BTreeMap;
@@ -114,7 +114,7 @@ impl Timeline {
         }
         Ok(Timeline {
             poses: corrections(p, a, n),
-            gains: gains(&a.stats[..n], &calm, p.light.preset, p.light.strength),
+            gains: if p.light.preset == crate::analyze::LightPreset::Off { vec![[1.0; 3]; n] } else { crate::analyze::gains_with(&a.stats[..n], &calm, &p.light.recipe(), p.light.strength) },
             segments: segments(p),
             verdicts,
             used,
