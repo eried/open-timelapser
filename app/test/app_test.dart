@@ -210,6 +210,43 @@ void main() {
     expect((l['custom'] as Map)['window'], 4);
   });
 
+  testWidgets('timing lane name opens exact values; each point has its own curve', (t) async {
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 10.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 4.0},
+      ],
+    };
+    await start(t);
+    await t.tap(find.text('Timing').last);
+    await t.pumpAndSettle();
+    expect(find.text('To the next point'), findsOneWidget);
+    // Photo numbers count from 1.
+    expect(find.widgetWithText(TextField, '11'), findsOneWidget);
+    await t.enterText(find.widgetWithText(TextField, '4.00'), '2.5');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump();
+    expect(((e.edit['speed'] as Map)['points'] as List)[1]['speed'], 2.5);
+    await t.tap(find.text('Lane default'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Jump').last);
+    await t.pumpAndSettle();
+    expect(((e.edit['speed'] as Map)['points'] as List)[0]['ease'], 'hold');
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('plus and minus zoom the view', (t) async {
+    await start(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.equal);
+    await t.sendKeyEvent(LogicalKeyboardKey.minus);
+    final fovs = [for (final l in e.made('look')) if (l['fov'] != null) num_(l['fov'])];
+    expect(fovs.first, closeTo(64, 0.01));
+    expect(num_((e.edit['view'] as Map)['fov']), closeTo(80, 0.01));
+  });
+
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);

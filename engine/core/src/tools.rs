@@ -317,7 +317,7 @@ pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, dept
         }
         (0..64).map(|i| { let x = (i as f32 + 0.5) / 64.0; let s = x * x * (3.0 - 2.0 * x); 1.0 / (a.ln() + (b.ln() - a.ln()) * s).exp() }).sum::<f32>() / 64.0
     };
-    out.push(SpeedPoint { f, speed: now });
+    out.push(SpeedPoint { f, speed: now, ease: None });
     for &(at, to) in &marks[1..] {
         if at - t < 0.02 {
             continue;
@@ -326,7 +326,7 @@ pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, dept
         if f > end {
             break;
         }
-        out.push(SpeedPoint { f, speed: to });
+        out.push(SpeedPoint { f, speed: to, ease: None });
         (t, now) = (at, to);
     }
     Ok((out, steps))

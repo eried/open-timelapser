@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
+import 'timing_editor.dart';
 
 final _names = 76.0;
 final _ruler = 22.0;
@@ -307,19 +308,29 @@ class TimelineViewState extends State<TimelineView> {
   }
 
   Widget _labels(Model? m) {
-    Widget name(String t, double h, Color c) => SizedBox(
-      height: h,
-      child: Row(
-        children: [
-          const SizedBox(width: 12),
-          Container(width: 3, height: 14, color: c),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-          ),
-        ],
-      ),
-    );
+    Widget name(String t, double h, Color c, [VoidCallback? open]) {
+      final row = SizedBox(
+        height: h,
+        child: Row(
+          children: [
+            const SizedBox(width: 12),
+            Container(width: 3, height: 14, color: c),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+            ),
+            if (open != null) ...[const SizedBox(width: 3), Icon(Icons.tune, size: 12, color: Tone.fog)],
+          ],
+        ),
+      );
+      return open == null
+          ? row
+          : Tooltip(
+              message: 'Exact values',
+              child: InkWell(onTap: open, child: row),
+            );
+    }
+
     return Column(
       children: [
         SizedBox(
@@ -342,7 +353,7 @@ class TimelineViewState extends State<TimelineView> {
         ),
         name('Photos', _photos, Tone.fog),
         name('Camera', _camera, Tone.twilight),
-        name('Timing', _speed, Tone.lamp),
+        name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
         name('Light', _light, Tone.aurora),
       ],
     );
@@ -659,7 +670,12 @@ class _Lanes extends CustomPainter {
     for (final p in m.speed['points'] as List) {
       final sp = num_(p['speed'], 1);
       final o = Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, sp));
-      canvas.drawCircle(o, 5, Paint()..color = Tone.snow);
+      // Points that hold their speed are square, gliding ones round.
+      if (isBlock(Map<String, dynamic>.from(p as Map), m.speed['steps'] == true)) {
+        canvas.drawRect(Rect.fromCenter(center: o, width: 9, height: 9), Paint()..color = Tone.snow);
+      } else {
+        canvas.drawCircle(o, 5, Paint()..color = Tone.snow);
+      }
       _write(canvas, times(sp), o + Offset(8, o.dy > 16 ? -15 : 4), color: Tone.snow);
     }
   }

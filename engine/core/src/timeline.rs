@@ -322,24 +322,26 @@ pub fn speed_at(p: &Project, f: f32) -> f32 {
     let mut v = 1.0;
     let t = &p.speed;
     if t.enabled && !t.points.is_empty() {
+        use crate::project::Ease;
         let i = t.points.partition_point(|q| q.f <= f);
+        let ease = |q: &crate::project::SpeedPoint| q.ease.unwrap_or(if t.steps { Ease::Block } else { Ease::Smooth });
+        let mix = |a: f32, b: f32, k: f32| (a.ln() + (b.ln() - a.ln()) * k).exp();
         v = if i == 0 {
             t.points[0].speed
-        } else if i == t.points.len() || t.steps {
+        } else if i == t.points.len() {
             t.points[i - 1].speed
         } else {
             let (a, b) = (&t.points[i - 1], &t.points[i]);
-            let k = smooth((f - a.f) / (b.f - a.f).max(1e-6));
-            (a.speed.ln() + (b.speed.ln() - a.speed.ln()) * k).exp()
-        };
-        // Blocks still ease into each other over a few photos.
-        if t.steps && i < t.points.len() && i > 0 {
-            let d = t.points[i].f - f;
-            if d < 6.0 {
-                let k = smooth(1.0 - d / 6.0);
-                v = (v.ln() + (t.points[i].speed.ln() - v.ln()) * k).exp();
+            match ease(a) {
+                Ease::Hold => a.speed,
+                // Blocks still ease into each other over a few photos.
+                Ease::Block => {
+                    let d = b.f - f;
+                    if d < 6.0 { mix(a.speed, b.speed, smooth(1.0 - d / 6.0)) } else { a.speed }
+                }
+                e => mix(a.speed, b.speed, e.curve((f - a.f) / (b.f - a.f).max(1e-6))),
             }
-        }
+        };
     }
     if let Some(t) = p.takes.iter().rev().find(|t| t.enabled && covers(t, f)) {
         if t.use_speed {
@@ -620,7 +622,7 @@ pub(crate) mod tests {
     #[test]
     fn speed_curve_changes_length_and_time_maps_back() {
         let (mut p, a) = project(300);
-        p.speed = SpeedTrack { enabled: true, steps: false, points: vec![SpeedPoint { f: 0.0, speed: 4.0 }, SpeedPoint { f: 299.0, speed: 0.5 }] };
+        p.speed = SpeedTrack { enabled: true, steps: false, points: vec![SpeedPoint { f: 0.0, speed: 4.0, ease: None }, SpeedPoint { f: 299.0, speed: 0.5, ease: None }] };
         let t = Timeline::build(&p, &a).unwrap();
         for f in [0.0, 17.5, 150.0, 298.0] {
             assert!((t.photo_at(t.time_of(f)) - f).abs() < 0.02, "{f}");
@@ -747,8 +749,34 @@ pub(crate) mod tests {
         let (mut p, a) = project(5);
         p.section = [9, 2];
         p.pace = Pace::Rate(f32::NAN);
-        p.speed.points.push(SpeedPoint { f: f32::NAN, speed: 0.0 });
+        p.speed.points.push(SpeedPoint { f: f32::NAN, speed: 0.0, ease: None });
         p.tidy();
         assert!(Timeline::build(&p, &a).unwrap().duration() > 0.0);
+    }
+
+    #[test]
+    fn each_speed_point_has_its_own_way_to_the_next() {
+        use crate::project::{Ease, SpeedPoint, SpeedTrack};
+        let (mut p, _) = project(100);
+        let pt = |f: f32, speed: f32, ease| SpeedPoint { f, speed, ease };
+        p.speed = SpeedTrack { enabled: true, steps: false, points: vec![pt(0.0, 1.0, Some(Ease::Linear)), pt(40.0, 4.0, Some(Ease::Hold)), pt(60.0, 1.0, Some(Ease::Block)), pt(90.0, 2.0, None)] };
+        // Linear: halfway in log space is twice as fast.
+        assert!((speed_at(&p, 20.0) - 2.0).abs() < 0.01, "{}", speed_at(&p, 20.0));
+        // Hold: stays until the next point, then jumps.
+        assert!((speed_at(&p, 59.5) - 4.0).abs() < 1e-4);
+        assert!((speed_at(&p, 60.0) - 1.0).abs() < 1e-4);
+        // Block: stays, eases in over the last photos.
+        assert!((speed_at(&p, 70.0) - 1.0).abs() < 1e-4);
+        assert!(speed_at(&p, 88.0) > 1.2);
+        // In and Out differ from Smooth at a quarter of the way.
+        p.speed.points[0].ease = Some(Ease::In);
+        let slow = speed_at(&p, 10.0);
+        p.speed.points[0].ease = Some(Ease::Out);
+        let fast = speed_at(&p, 10.0);
+        assert!(slow < 1.1 && fast > 2.0, "{slow} {fast}");
+        // Unset follows the track: blocks when steps are on.
+        p.speed.steps = true;
+        p.speed.points[0].ease = None;
+        assert!((speed_at(&p, 20.0) - 1.0).abs() < 1e-4);
     }
 }

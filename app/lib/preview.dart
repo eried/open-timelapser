@@ -23,6 +23,7 @@ class _PreviewState extends State<Preview> {
   int? _texture;
   Size _asked = Size.zero;
   Timer? _resize;
+  Timer? _wheel;
 
   /// Where the view is heading while a finger or the mouse is down.
   double _yaw = 0, _pitch = 0, _fov = 80;
@@ -42,6 +43,7 @@ class _PreviewState extends State<Preview> {
   @override
   void dispose() {
     _resize?.cancel();
+    _wheel?.cancel();
     super.dispose();
   }
 
@@ -91,8 +93,14 @@ class _PreviewState extends State<Preview> {
     GestureBinding.instance.pointerSignalResolver.register(e, (_) {
       _take();
       s.look(_yaw, _pitch, (_fov * math.pow(1.0018, e.scrollDelta.dy)).clamp(2, 170).toDouble());
-      _resize?.cancel();
-      _resize = Timer(const Duration(milliseconds: 350), s.lookEnded);
+      // A wheel has no letting go. Paused, the zoom stays until play or Back to the move;
+      // playing, the view goes back to the move once the wheel rests.
+      _wheel?.cancel();
+      _wheel = Timer(const Duration(milliseconds: 600), () {
+        final m = s.model;
+        final moves = m != null && (m.keys.isNotEmpty || m.takes.any((t) => t.enabled));
+        if (!moves || s.status.value.playing) s.lookEnded();
+      });
     });
   }
 

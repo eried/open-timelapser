@@ -85,6 +85,41 @@ pub struct SpeedPoint {
     pub f: f32,
     /// 1 is normal, 2 is twice as fast.
     pub speed: f32,
+    /// How the speed goes from this point to the next. Unset follows the track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+}
+
+/// How a value travels from one point to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    /// Slow out of the point, slow into the next.
+    Smooth,
+    /// At an even rate.
+    Linear,
+    /// Starts slowly, arrives fast.
+    In,
+    /// Starts fast, arrives slowly.
+    Out,
+    /// Stays, then eases into the next over the last few photos.
+    Block,
+    /// Stays, then jumps.
+    Hold,
+}
+
+impl Ease {
+    /// Progress from 0 to 1 for a share `x` of the way, for the gliding kinds.
+    pub fn curve(self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Ease::Linear => x,
+            Ease::In => x * x * x,
+            Ease::Out => 1.0 - (1.0 - x).powi(3),
+            Ease::Hold | Ease::Block => 0.0,
+            Ease::Smooth => x * x * (3.0 - 2.0 * x),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]

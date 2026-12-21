@@ -35,6 +35,11 @@ class _EditorState extends State<Editor> {
     return {
       const SingleActivator(LogicalKeyboardKey.space): s.togglePlay,
       const SingleActivator(LogicalKeyboardKey.keyM): () => s.showManager(!s.managerOpen),
+      const SingleActivator(LogicalKeyboardKey.equal): () => s.zoomBy(1 / 1.25),
+      const SingleActivator(LogicalKeyboardKey.add): () => s.zoomBy(1 / 1.25),
+      const SingleActivator(LogicalKeyboardKey.numpadAdd): () => s.zoomBy(1 / 1.25),
+      const SingleActivator(LogicalKeyboardKey.minus): () => s.zoomBy(1.25),
+      const SingleActivator(LogicalKeyboardKey.numpadSubtract): () => s.zoomBy(1.25),
       const SingleActivator(LogicalKeyboardKey.keyR): () {
         // Recording belongs to camera moves, so their panel opens.
         if (_panel != PanelKind.move) setState(() => _panel = PanelKind.move);

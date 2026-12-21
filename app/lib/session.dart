@@ -396,6 +396,14 @@ class Session extends ChangeNotifier {
     poke();
   }
 
+  /// Zooms the view from the keyboard: below 1 is closer. Kept like a wheel zoom.
+  void zoomBy(double k) {
+    final n = engine.status();
+    look(n.yaw, n.pitch, n.fov * k);
+    final m = model;
+    if (m != null && m.keys.isEmpty && m.takes.every((t) => !t.enabled)) lookEnded();
+  }
+
   /// After looking around by hand. Without any move yet, this becomes the view.
   void lookEnded() {
     final (m, s) = (model, status.value);
