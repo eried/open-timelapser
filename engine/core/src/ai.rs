@@ -103,7 +103,7 @@ pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize) -> Result<()> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::catalog::FileInfo;
 

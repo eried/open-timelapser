@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
@@ -65,7 +66,24 @@ struct Inner {
     /// The sky of every photo, kept for the sky strip.
     dome: Mutex<Option<(u64, Arc<tools::SkyDome>)>>,
     export: Mutex<Option<Arc<AtomicBool>>>,
+    /// The AI in-betweener, when it is there.
+    maker: Mutex<Option<crate::ai::Maker>>,
+    ai: Mutex<AiWork>,
+    /// One AI picture is made at a time, by the background or by an export.
+    making: Mutex<()>,
+    me: OnceLock<Weak<Inner>>,
     quit: AtomicBool,
+}
+
+/// AI pictures being made in the background.
+#[derive(Default)]
+struct AiWork {
+    running: bool,
+    stop: Arc<AtomicBool>,
+    /// Pictures that could not be made, not tried again while this timelapse is open.
+    failed: HashSet<usize>,
+    /// What was still wanted when stopped. It starts again once that changes.
+    stopped_at: Option<Vec<usize>>,
 }
 
 fn arg<T: DeserializeOwned>(v: &Value, k: &str) -> Result<T> {
@@ -124,8 +142,13 @@ impl Studio {
             steer: Default::default(),
             dome: Default::default(),
             export: Default::default(),
+            maker: Mutex::new(crate::ai::tool().map(crate::ai::rife)),
+            ai: Default::default(),
+            making: Default::default(),
+            me: OnceLock::new(),
             quit: AtomicBool::new(false),
         });
+        let _ = i.me.set(Arc::downgrade(&i));
         *late.lock().unwrap() = Arc::downgrade(&i);
         let w = Arc::downgrade(&i);
         std::thread::Builder::new().name("controller".into()).spawn(move || pad_loop(w)).ok();
@@ -142,6 +165,12 @@ impl Studio {
 
     pub fn viewer(&self) -> &Viewer {
         &self.0.viewer
+    }
+
+    /// Uses this in-betweener instead of the one found at start, or none.
+    pub fn with_maker(&self, m: Option<crate::ai::Maker>) {
+        *self.0.maker.lock().unwrap() = m;
+        let _ = self.0.refresh(false);
     }
 
     /// Runs one command, for example `{"op":"play","on":true}`.
@@ -282,6 +311,7 @@ impl Inner {
             "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
             "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
             "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect(), arg(v, "folder")?)?,
+            "ai_stop" => self.ai.lock().unwrap().stop.store(true, Ordering::Relaxed),
             "export_cancel" => {
                 if let Some(c) = self.export.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
@@ -384,6 +414,12 @@ impl Inner {
 
     fn close(&self) {
         self.save();
+        {
+            let mut g = self.ai.lock().unwrap();
+            g.stop.store(true, Ordering::Relaxed);
+            g.failed.clear();
+            g.stopped_at = None;
+        }
         if let Some(o) = self.lock().take() {
             o.cancel.store(true, Ordering::Relaxed);
         }
@@ -508,16 +544,81 @@ impl Inner {
 
     /// Recomputes the timeline and hands it to the preview.
     fn refresh(&self, reload: bool) -> Result<()> {
+        let tool = self.maker.lock().unwrap().is_some();
         let scene = self.with(|o| {
             let p = &o.history.now;
-            o.timeline = Timeline::build(p, &o.analysis).map(Arc::new).map_err(|e| e.to_string());
+            let cache = o.dir.join("cache");
+            o.timeline = Timeline::build_with(p, &o.analysis, &crate::ai::ready_in(&cache), tool).map(Arc::new).map_err(|e| e.to_string());
             let Ok(t) = &o.timeline else { return Ok(None) };
             Ok(Some(Scene { project: Arc::new(p.clone()), timeline: t.clone(), analysis: o.analysis.clone(), cache: o.dir.join("cache") }))
         })?;
         if scene.is_some() {
             self.viewer.set_scene(scene, reload);
+            self.start_ai();
         }
         Ok(())
+    }
+
+    /// AI pictures the timeline wants and that may be tried, in order.
+    fn ai_todo(&self) -> Option<(Vec<usize>, Vec<usize>, PathBuf, SetInfo)> {
+        let (want, cache, set) = self.with(|o| Ok((if o.busy { vec![] } else { o.timeline()?.wanted_ai() }, o.dir.join("cache"), (*o.history.now.set).clone()))).ok()?;
+        let g = self.ai.lock().unwrap();
+        let todo = want.iter().copied().filter(|i| !g.failed.contains(i)).collect();
+        Some((want, todo, cache, set))
+    }
+
+    /// Makes wanted AI pictures in the background, one at a time.
+    fn start_ai(&self) {
+        let Some(maker) = self.maker.lock().unwrap().clone() else { return };
+        let Some((want, todo, ..)) = self.ai_todo() else { return };
+        let stop = {
+            let mut g = self.ai.lock().unwrap();
+            if g.running || todo.is_empty() || g.stopped_at.as_ref() == Some(&want) {
+                return;
+            }
+            let Some(me) = self.me.get().and_then(Weak::upgrade) else { return };
+            g.running = true;
+            g.stopped_at = None;
+            g.stop = Arc::new(AtomicBool::new(false));
+            let stop = g.stop.clone();
+            drop(g);
+            (me, stop)
+        };
+        std::thread::spawn(move || stop.0.make_ai(maker, stop.1));
+    }
+
+    fn make_ai(self: Arc<Self>, maker: crate::ai::Maker, stop: Arc<AtomicBool>) {
+        let mut done = 0;
+        while !stop.load(Ordering::Relaxed) && !self.quit.load(Ordering::Relaxed) {
+            let Some((_, todo, cache, set)) = self.ai_todo() else { break };
+            let Some(&i) = todo.first() else { break };
+            self.emit(json!({"event": "ai", "state": "running", "done": done, "total": done + todo.len()}));
+            let r = {
+                let _one = self.making.lock().unwrap();
+                if crate::ai::ready_in(&cache)(i) { Ok(()) } else { crate::ai::make(&maker, &cache, &set, i) }
+            };
+            match r {
+                Ok(()) => {
+                    done += 1;
+                    let _ = self.refresh(false);
+                }
+                Err(e) => {
+                    // A failure is most often the in-betweener itself, so the rest is not tried either.
+                    self.ai.lock().unwrap().failed.extend(todo);
+                    self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                    break;
+                }
+            }
+        }
+        let want = self.ai_todo().map(|t| t.0);
+        {
+            let mut g = self.ai.lock().unwrap();
+            g.running = false;
+            if stop.load(Ordering::Relaxed) {
+                g.stopped_at = want;
+            }
+        }
+        self.emit(json!({"event": "ai", "state": "idle", "done": done}));
     }
 
     /// After an edit: recompute, tell the screens, and align again if the anchor changed.
@@ -704,7 +805,7 @@ impl Inner {
             let (undo, redo) = o.history.can();
             let mut v = json!({
                 "edit": e, "set": set_model(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
-                "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(),
+                "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(), "ai": self.maker.lock().unwrap().is_some(),
             });
             match &o.timeline {
                 Ok(t) => {
@@ -712,6 +813,7 @@ impl Inner {
                     v["rate"] = t.rate.into();
                     v["pictures"] = t.slots.len().into();
                     v["closed_gaps"] = t.closed_gaps.into();
+                    v["ai_wanted"] = t.wanted_ai().len().into();
                     v["gaps"] = t.gaps.iter().map(|g| json!({"at": g.0, "len": g.1, "filled": g.2, "how": p.gaps.get(&(g.0 as u32))})).collect();
                 }
                 Err(e) => v["problem"] = e.as_str().into(),
@@ -766,12 +868,12 @@ impl Inner {
     }
 
     fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>, Option<String>)>, folder: PathBuf) -> Result<()> {
-        let (p, a, cache) = self.with(|o| {
+        let (p, a, cache, want) = self.with(|o| {
             if o.busy {
                 bail!("Photos are still being read. Export works when that is done.");
             }
-            o.timeline()?;
-            Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache")))
+            let want = o.timeline()?.wanted_ai();
+            Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache"), want))
         })?;
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -783,6 +885,13 @@ impl Inner {
         }
         let me = self.clone();
         std::thread::spawn(move || {
+            me.prepare_ai(&want, &cache, &p.set, &stop);
+            if stop.load(Ordering::Relaxed) {
+                *me.export.lock().unwrap() = None;
+                me.emit(json!({"event": "export", "state": "cancelled"}));
+                me.emit(json!({"event": "export", "state": "idle"}));
+                return;
+            }
             let items = presets.len();
             for (k, (preset, size, name)) in presets.into_iter().enumerate() {
                 let tell = |state: &str, more: Value| {
@@ -818,6 +927,30 @@ impl Inner {
             me.emit(json!({"event": "export", "state": "idle"}));
         });
         Ok(())
+    }
+
+    /// Before an export, makes the AI pictures it shows. Any that fail are shown by motion.
+    fn prepare_ai(&self, want: &[usize], cache: &Path, set: &SetInfo, stop: &AtomicBool) {
+        let Some(maker) = self.maker.lock().unwrap().clone() else { return };
+        let failed = self.ai.lock().unwrap().failed.clone();
+        let want: Vec<usize> = want.iter().copied().filter(|i| !failed.contains(i)).collect();
+        for (k, &i) in want.iter().enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            self.emit(json!({"event": "export", "state": "preparing", "done": k, "total": want.len()}));
+            let _one = self.making.lock().unwrap();
+            if !crate::ai::ready_in(cache)(i) {
+                if let Err(e) = crate::ai::make(&maker, cache, set, i) {
+                    self.ai.lock().unwrap().failed.extend(want[k..].iter().copied());
+                    self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                    return;
+                }
+            }
+        }
+        if !want.is_empty() {
+            self.emit(json!({"event": "export", "state": "preparing", "done": want.len(), "total": want.len()}));
+        }
     }
 
     /// Writes an analysis picture and returns its path.

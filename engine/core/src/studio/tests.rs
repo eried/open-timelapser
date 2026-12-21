@@ -389,3 +389,97 @@ fn a_phone_records_a_move() {
     r.go(json!({"op": "remote", "on": false}));
     while w.read().is_ok() {}
 }
+
+fn ai_rig(n: usize, maker: crate::ai::Maker) -> Rig {
+    let r = Rig::new(n);
+    r.studio.with_maker(Some(maker));
+    r.open(false);
+    r
+}
+fn made_files(r: &Rig) -> usize {
+    let cache = PathBuf::from(r.go(json!({"op": "project"}))["cache"].as_str().unwrap());
+    std::fs::read_dir(cache.join("ai")).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".full.jpg")).count())
+}
+fn ai_events(r: &Rig, state: &str) -> Vec<Value> {
+    r.events.lock().unwrap().iter().filter(|v| v["event"] == "ai" && v["state"] == state).cloned().collect()
+}
+fn slow(ms: u64) -> crate::ai::Maker {
+    let m = crate::ai::tests::mixer();
+    Arc::new(move |a: &Path, b: &Path, t: f32, o: &Path| {
+        std::thread::sleep(Duration::from_millis(ms));
+        m(a, b, t, o)
+    })
+}
+
+#[test]
+fn ai_gaps_are_made_in_the_background() {
+    let r = ai_rig(20, crate::ai::tests::mixer());
+    assert_eq!(r.go(json!({"op": "project"}))["ai"], true);
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert!(ai_events(&r, "running").iter().any(|v| v["total"] == 2), "{:?}", r.events.lock().unwrap());
+    assert_eq!(made_files(&r), 2);
+    assert_eq!(r.go(json!({"op": "project"}))["ai_wanted"], 0);
+
+    // Pictures deleted from the cache are made again when the timelapse is opened again.
+    let cache = PathBuf::from(r.go(json!({"op": "project"}))["cache"].as_str().unwrap());
+    let id = r.go(json!({"op": "projects"}))[0]["id"].clone();
+    r.go(json!({"op": "close"}));
+    std::fs::remove_dir_all(cache.join("ai")).unwrap();
+    r.forget();
+    r.go(json!({"op": "open", "project": id}));
+    r.wait("ai idle again", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert_eq!(made_files(&r), 2);
+}
+
+#[test]
+fn a_failing_maker_falls_back_to_motion() {
+    let bad: crate::ai::Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path| anyhow::bail!("no Vulkan device"));
+    let r = ai_rig(20, bad);
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
+    let f = r.wait("ai failed", |v| v["event"] == "ai" && v["state"] == "failed");
+    assert!(f["message"].as_str().unwrap().contains("no Vulkan device"), "{f}");
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    // Another edit does not try again and again.
+    r.go(json!({"op": "edit", "patch": {"name": "x"}}));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ai_events(&r, "failed").len(), 1);
+    assert_eq!(made_files(&r), 0);
+    assert!(r.go(json!({"op": "project"}))["duration"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn stop_ends_making() {
+    let r = ai_rig(30, slow(60));
+    r.forget();
+    let out: Map<String, Value> = (3..23).map(|i| (i.to_string(), json!(false))).collect();
+    r.go(json!({"op": "edit", "patch": {"decisions": out, "gaps": {"3": "ai"}}}));
+    r.wait("first made", |v| v["event"] == "ai" && v["state"] == "running" && v["done"] == 1);
+    assert_eq!(ai_events(&r, "running")[0]["total"], 20);
+    r.go(json!({"op": "ai_stop"}));
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    let n = made_files(&r);
+    assert!(n < 20, "{n}");
+    // It stays stopped while nothing about the gaps changes.
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"name": "x"}}));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(ai_events(&r, "running").is_empty());
+    assert_eq!(made_files(&r), n);
+}
+
+#[test]
+fn export_makes_missing_pictures_first() {
+    let r = ai_rig(20, slow(30));
+    r.go(json!({"op": "ai_stop"}));
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}, "pace": {"length": 1.0}}}));
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
+    let done = r.wait("finished export", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
+    assert_eq!(done["state"], "done", "{done}");
+    let prep: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["event"] == "export" && v["state"] == "preparing").cloned().collect();
+    assert!(prep.iter().any(|v| v["total"] == 2), "{prep:?}");
+    assert_eq!(made_files(&r), 2);
+}
