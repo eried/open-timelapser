@@ -43,7 +43,8 @@ class _GapExplorerState extends State<GapExplorer> {
       final (w, h) = a >= 1 ? (480, (480 / a).round()) : ((480 * a).round(), 480);
       final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': w, 'h': h}) as Json;
       _files = Map<String, String>.from(r['files'] as Map);
-      _problem = null;
+      final why = r['ai_problem'];
+      _problem = why == null ? null : 'The AI picture could not be made, so only Fade and Motion are shown. $why';
     } on EngineError catch (e) {
       _problem = e.message;
     }

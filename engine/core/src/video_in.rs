@@ -15,8 +15,16 @@ pub fn to_photos(video: &Path, every: u32, out: &Path, stop: &AtomicBool, progre
     let s = secs.rem_euclid(86_400);
     let stamp = format!("{y:04}{mo:02}{d:02}_{:02}{:02}{:02}", s / 3600, s / 60 % 60, s % 60);
     let name = video.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let dir = out.join(format!("{name} {stamp}"));
-    std::fs::create_dir_all(&dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
+    // Always a folder of its own, so importing the same video again never touches an earlier set.
+    std::fs::create_dir_all(out).with_context(|| format!("The folder {} could not be made.", out.display()))?;
+    let mut dir = out.join(format!("{name} {stamp}"));
+    for n in 2.. {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => dir = out.join(format!("{name} {stamp} {n}")),
+            Err(e) => return Err(e).with_context(|| format!("The folder {} could not be made.", dir.display())),
+        }
+    }
     let mut kept = 0u64;
     let r = frames(video, &mut |n, total, at, f| {
         if stop.load(Ordering::Relaxed) {
@@ -223,5 +231,25 @@ mod tests {
         assert_eq!(e.to_string(), "cancelled");
         assert_eq!(std::fs::read_dir(d.path().join("photos")).unwrap().count(), 0);
         assert!(to_photos(&d.path().join("none.mp4"), 1, &d.path().join("photos"), &stop, &mut |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn importing_again_keeps_the_first_set() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("clip.mp4");
+        video(&v, 256, 128, 30);
+        let photos = d.path().join("photos");
+        let go = AtomicBool::new(false);
+        let first = to_photos(&v, 1, &photos, &go, &mut |_, _| {}).unwrap();
+        let count = |p: &Path| std::fs::read_dir(p).unwrap().count();
+        assert_eq!(count(&first), 30);
+        // Stopped part way: the first set is untouched.
+        let stop = AtomicBool::new(false);
+        assert!(to_photos(&v, 1, &photos, &stop, &mut |n, _| stop.store(n >= 5, Ordering::Relaxed)).is_err());
+        assert!(first.is_dir() && count(&first) == 30);
+        // Done again with fewer pictures: a set of its own.
+        let second = to_photos(&v, 3, &photos, &go, &mut |_, _| {}).unwrap();
+        assert_ne!(first, second);
+        assert_eq!((count(&first), count(&second)), (30, 10));
     }
 }

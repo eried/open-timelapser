@@ -7,7 +7,9 @@ use crate::catalog::SetInfo;
 use crate::jpeg;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const MADE: usize = 1 << 62;
 const STEPS: f32 = 10000.0;
@@ -61,24 +63,56 @@ pub fn tool() -> Option<PathBuf> {
     .clone()
 }
 
-/// Makes the picture at `t` between two photo files and writes it to the last path.
-pub type Maker = Arc<dyn Fn(&Path, &Path, f32, &Path) -> Result<()> + Send + Sync>;
+/// Makes the picture at `t` between two photo files and writes it to the path after. Gives up
+/// soon after the flag is raised.
+pub type Maker = Arc<dyn Fn(&Path, &Path, f32, &Path, &AtomicBool) -> Result<()> + Send + Sync>;
+
+/// Longest one picture may take before the in-betweener is taken to be stuck.
+const LIMIT: Duration = Duration::from_secs(300);
+
+/// Runs a program to its end, or ends it when `stop` is raised or after `limit`.
+/// Returns what it wrote to its error output.
+pub fn run(mut c: std::process::Command, stop: &AtomicBool, limit: Duration) -> Result<String> {
+    use std::io::Read;
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().context("The in-betweener could not start.")?;
+    let mut err = child.stderr.take().unwrap();
+    let said = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+    let begun = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(said.join().unwrap_or_default());
+        }
+        let late = begun.elapsed() > limit;
+        if late || stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if late {
+                bail!("The in-betweener took too long and was stopped.");
+            }
+            bail!("stopped");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 pub fn rife(tool: PathBuf) -> Maker {
-    Arc::new(move |a: &Path, b: &Path, t: f32, out: &Path| {
+    Arc::new(move |a: &Path, b: &Path, t: f32, out: &Path, stop: &AtomicBool| {
         let model = tool.parent().unwrap_or(Path::new(".")).join("rife-v4.6");
         let mut c = std::process::Command::new(&tool);
         c.arg("-0").arg(a).arg("-1").arg(b).arg("-o").arg(out).arg("-m").arg(&model).arg("-s").arg(format!("{t}"));
-        c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000);
         }
-        let r = c.output().context("The in-betweener could not start.")?;
+        let said = run(c, stop, LIMIT)?;
         if !out.is_file() {
-            let why = String::from_utf8_lossy(&r.stderr);
-            let why = why.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("It made no picture.");
+            let why = said.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("It made no picture.");
             bail!("{why}");
         }
         Ok(())
@@ -86,7 +120,7 @@ pub fn rife(tool: PathBuf) -> Maker {
 }
 
 /// Makes made picture `i` at full size from its two photos, then its preview.
-pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize) -> Result<()> {
+pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicBool) -> Result<()> {
     let (a, b, t) = made_of(i).context("not a made picture")?;
     let (fa, fb) = (&set.files.get(a).context("no such photo")?.path, &set.files.get(b).context("no such photo")?.path);
     let full = file(cache, i, true);
@@ -94,7 +128,7 @@ pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize) -> Result<()> 
     // Written under another name first, so a stopped run never leaves half a picture.
     let part = full.with_extension("part.jpg");
     let _ = std::fs::remove_file(&part);
-    maker(fa, fb, t, &part)?;
+    maker(fa, fb, t, &part, stop)?;
     let p = jpeg::preview(&std::fs::read(&part)?).context("Its picture could not be read.")?;
     let prev = file(cache, i, false);
     std::fs::write(prev.with_extension("part"), jpeg::encode(&p.px, p.w, p.h, 92)?)?;
@@ -121,7 +155,7 @@ pub(crate) mod tests {
 
     /// Mixes the two photos by `t`, as a stand-in for the network.
     pub(crate) fn mixer() -> Maker {
-        Arc::new(|a: &Path, b: &Path, t: f32, out: &Path| {
+        Arc::new(|a: &Path, b: &Path, t: f32, out: &Path, _: &AtomicBool| {
             let (x, y) = (jpeg::decode(&std::fs::read(a)?)?, jpeg::decode(&std::fs::read(b)?)?);
             let px: Vec<u8> = x.px.iter().zip(&y.px).map(|(p, q)| (*p as f32 * (1.0 - t) + *q as f32 * t).round() as u8).collect();
             std::fs::write(out, jpeg::encode(&px, x.w, x.h, 95)?)?;
@@ -148,7 +182,7 @@ pub(crate) mod tests {
         let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
         let cache = d.path().join("cache");
         let i = made_id(0, 1, 0.5);
-        make(&mixer(), &cache, &s, i).unwrap();
+        make(&mixer(), &cache, &s, i, &AtomicBool::new(false)).unwrap();
         assert!(file(&cache, i, true).is_file());
         let p = jpeg::decode(&std::fs::read(file(&cache, i, false)).unwrap()).unwrap();
         assert_eq!((p.w, p.h), (64, 32));
@@ -159,8 +193,8 @@ pub(crate) mod tests {
     fn a_maker_that_writes_nothing_is_an_error() {
         let d = tempfile::tempdir().unwrap();
         let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
-        let none: Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path| Ok(()));
-        assert!(make(&none, &d.path().join("cache"), &s, made_id(0, 1, 0.5)).is_err());
+        let none: Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, _: &AtomicBool| Ok(()));
+        assert!(make(&none, &d.path().join("cache"), &s, made_id(0, 1, 0.5), &AtomicBool::new(false)).is_err());
         assert!(!file(&d.path().join("cache"), made_id(0, 1, 0.5), false).exists());
     }
 
@@ -177,8 +211,30 @@ pub(crate) mod tests {
         };
         let s = set(vec![mk("a.jpg", 40), mk("b.jpg", 200)]);
         let i = made_id(0, 1, 0.5);
-        make(&rife(t), &d.path().join("cache"), &s, i).unwrap();
+        make(&rife(t), &d.path().join("cache"), &s, i, &AtomicBool::new(false)).unwrap();
         let p = jpeg::decode(&std::fs::read(file(&d.path().join("cache"), i, false)).unwrap()).unwrap();
         assert_eq!((p.w, p.h), (256, 128));
+    }
+
+    fn sleeper() -> std::process::Command {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    }
+
+    #[test]
+    fn a_stuck_in_betweener_is_ended() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            s.store(true, Ordering::Relaxed);
+        });
+        let begun = Instant::now();
+        assert_eq!(run(sleeper(), &stop, LIMIT).unwrap_err().to_string(), "stopped");
+        assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+        let e = run(sleeper(), &AtomicBool::new(false), Duration::from_millis(300)).unwrap_err();
+        assert!(e.to_string().contains("too long"), "{e}");
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
     }
 }

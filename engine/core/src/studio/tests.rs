@@ -405,9 +405,9 @@ fn ai_events(r: &Rig, state: &str) -> Vec<Value> {
 }
 fn slow(ms: u64) -> crate::ai::Maker {
     let m = crate::ai::tests::mixer();
-    Arc::new(move |a: &Path, b: &Path, t: f32, o: &Path| {
+    Arc::new(move |a: &Path, b: &Path, t: f32, o: &Path, s: &AtomicBool| {
         std::thread::sleep(Duration::from_millis(ms));
-        m(a, b, t, o)
+        m(a, b, t, o, s)
     })
 }
 
@@ -435,7 +435,7 @@ fn ai_gaps_are_made_in_the_background() {
 
 #[test]
 fn a_failing_maker_falls_back_to_motion() {
-    let bad: crate::ai::Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path| anyhow::bail!("no Vulkan device"));
+    let bad: crate::ai::Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, _: &AtomicBool| anyhow::bail!("no Vulkan device"));
     let r = ai_rig(20, bad);
     r.forget();
     r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
@@ -491,7 +491,7 @@ fn export_makes_missing_pictures_first() {
 #[test]
 fn gap_look_renders_each_choice() {
     // A made picture that is plainly red, so AI is told apart from the others.
-    let red: crate::ai::Maker = Arc::new(|a: &Path, _: &Path, _: f32, o: &Path| {
+    let red: crate::ai::Maker = Arc::new(|a: &Path, _: &Path, _: f32, o: &Path, _: &AtomicBool| {
         let p = crate::jpeg::decode(&std::fs::read(a)?)?;
         let px: Vec<u8> = (0..p.w * p.h).flat_map(|_| [230u8, 20, 20]).collect();
         std::fs::write(o, crate::jpeg::encode(&px, p.w, p.h, 95)?)?;
@@ -543,4 +543,96 @@ fn a_video_is_imported_as_a_set() {
     r.go(json!({"op": "import_video", "path": r.dir.path().join("none.mp4"), "every": 2}));
     let f = r.wait("failed", |v| v["event"] == "import_video" && v["state"] == "failed");
     assert!(f["message"].as_str().unwrap().contains("could not be opened"), "{f}");
+}
+
+fn red() -> crate::ai::Maker {
+    Arc::new(|a: &Path, _: &Path, _: f32, o: &Path, _: &AtomicBool| {
+        let p = crate::jpeg::decode(&std::fs::read(a)?)?;
+        let px: Vec<u8> = (0..p.w * p.h).flat_map(|_| [230u8, 20, 20]).collect();
+        std::fs::write(o, crate::jpeg::encode(&px, p.w, p.h, 95)?)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn export_uses_ai_for_gaps_left_on_automatic() {
+    let r = ai_rig(20, red());
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "pace": {"length": 1.0}}}));
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert_eq!(made_files(&r), 2);
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["full360"], "folder": out}));
+    let done = r.wait("finished export", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
+    assert_eq!(done["state"], "done", "{done}");
+    let path = done["report"]["path"].as_str().unwrap();
+    let raw = std::process::Command::new("ffmpeg").args(["-v", "error", "-i", path, "-vf", "scale=32:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+    let reddest = raw.chunks(32 * 16 * 3).map(|f| f.chunks(3).map(|c| c[0] as f32 - c[1] as f32).sum::<f32>() / (32 * 16) as f32).fold(f32::MIN, f32::max);
+    assert!(reddest > 120.0, "the made pictures are not in the video: {reddest}");
+}
+
+#[test]
+fn reopening_while_making_still_makes_the_new_pictures() {
+    let r = ai_rig(20, slow(400));
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
+    r.wait("making", |v| v["event"] == "ai" && v["state"] == "running");
+    // Home and straight back in, while the picture is still being made.
+    r.go(json!({"op": "close"}));
+    let id = r.go(json!({"op": "projects"}))[0]["id"].clone();
+    r.go(json!({"op": "open", "project": id}));
+    let until = Instant::now() + Duration::from_secs(10);
+    while made_files(&r) < 2 {
+        assert!(Instant::now() < until, "only {} made after reopening: {:?}", made_files(&r), r.events.lock().unwrap().iter().filter(|v| v["event"] == "ai" || v["event"] == "project").collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_gap_explorer_still_shows_fade_and_motion_when_the_ai_fails() {
+    let bad: crate::ai::Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, _: &AtomicBool| anyhow::bail!("vkCreateInstance failed -9"));
+    let r = ai_rig(20, bad);
+    r.go(json!({"op": "ai_stop"}));
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "blend"}}}));
+    let v = r.go(json!({"op": "gap_look", "at": 5, "k": 0.5, "w": 320, "h": 180}));
+    assert!(v["files"]["blend"].is_string() && v["files"]["motion"].is_string(), "{v}");
+    assert!(v["files"].get("ai").is_none(), "{v}");
+    assert!(v["ai_problem"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+}
+
+/// Never finishes a picture until told to stop.
+fn stuck() -> crate::ai::Maker {
+    Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, s: &AtomicBool| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !s.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        anyhow::bail!("stopped")
+    })
+}
+
+#[test]
+fn stop_ends_a_picture_being_made() {
+    let r = ai_rig(20, stuck());
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
+    r.wait("making", |v| v["event"] == "ai" && v["state"] == "running");
+    let begun = Instant::now();
+    r.go(json!({"op": "ai_stop"}));
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+    // Stopping is not a failure.
+    assert!(ai_events(&r, "failed").is_empty(), "{:?}", ai_events(&r, "failed"));
+}
+
+#[test]
+fn export_cancel_is_not_held_up_by_a_picture_being_made() {
+    let r = ai_rig(20, stuck());
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
+    r.wait("making", |v| v["event"] == "ai" && v["state"] == "running");
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": r.dir.path().join("out")}));
+    std::thread::sleep(Duration::from_millis(200));
+    let begun = Instant::now();
+    r.go(json!({"op": "export_cancel"}));
+    r.wait("export cancelled", |v| v["event"] == "export" && v["state"] == "cancelled");
+    assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+    r.go(json!({"op": "ai_stop"}));
 }

@@ -81,6 +81,8 @@ struct Inner {
 #[derive(Default)]
 struct AiWork {
     running: bool,
+    /// Which run is the current one. A run left over from a closed timelapse changes nothing.
+    run: u64,
     stop: Arc<AtomicBool>,
     /// Pictures that could not be made, not tried again while this timelapse is open.
     failed: HashSet<usize>,
@@ -460,6 +462,8 @@ impl Inner {
         {
             let mut g = self.ai.lock().unwrap();
             g.stop.store(true, Ordering::Relaxed);
+            g.run += 1;
+            g.running = false;
             g.failed.clear();
             g.stopped_at = None;
         }
@@ -623,14 +627,12 @@ impl Inner {
             g.running = true;
             g.stopped_at = None;
             g.stop = Arc::new(AtomicBool::new(false));
-            let stop = g.stop.clone();
-            drop(g);
-            (me, stop)
+            (me, g.stop.clone(), g.run)
         };
-        std::thread::spawn(move || stop.0.make_ai(maker, stop.1));
+        std::thread::spawn(move || stop.0.make_ai(maker, stop.1, stop.2));
     }
 
-    fn make_ai(self: Arc<Self>, maker: crate::ai::Maker, stop: Arc<AtomicBool>) {
+    fn make_ai(self: Arc<Self>, maker: crate::ai::Maker, stop: Arc<AtomicBool>, run: u64) {
         let mut done = 0;
         while !stop.load(Ordering::Relaxed) && !self.quit.load(Ordering::Relaxed) {
             let Some((_, todo, cache, set)) = self.ai_todo() else { break };
@@ -638,30 +640,43 @@ impl Inner {
             self.emit(json!({"event": "ai", "state": "running", "done": done, "total": done + todo.len()}));
             let r = {
                 let _one = self.making.lock().unwrap();
-                if crate::ai::ready_in(&cache)(i) { Ok(()) } else { crate::ai::make(&maker, &cache, &set, i) }
+                if crate::ai::ready_in(&cache)(i) { Ok(()) } else { crate::ai::make(&maker, &cache, &set, i, &stop) }
             };
             match r {
                 Ok(()) => {
                     done += 1;
                     let _ = self.refresh(false);
                 }
+                Err(_) if stop.load(Ordering::Relaxed) => break,
                 Err(e) => {
                     // A failure is most often the in-betweener itself, so the rest is not tried either.
-                    self.ai.lock().unwrap().failed.extend(todo);
-                    self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                    let mut g = self.ai.lock().unwrap();
+                    if g.run == run {
+                        g.failed.extend(todo);
+                        drop(g);
+                        self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                    }
                     break;
                 }
             }
         }
         let want = self.ai_todo().map(|t| t.0);
+        let stopped = stop.load(Ordering::Relaxed);
         {
             let mut g = self.ai.lock().unwrap();
+            if g.run != run {
+                return;
+            }
             g.running = false;
-            if stop.load(Ordering::Relaxed) {
+            if stopped {
                 g.stopped_at = want;
             }
         }
         self.emit(json!({"event": "ai", "state": "idle", "done": done}));
+        // Anything wanted while this run was ending would otherwise wait for the next edit.
+        if !stopped {
+            self.start_ai();
+        }
     }
 
     /// After an edit: recompute, tell the screens, and align again if the anchor changed.
@@ -950,7 +965,7 @@ impl Inner {
                 let out = free_name(&folder, &format!("{} {}", clean(&p.name), label));
                 let begun = Instant::now();
                 let mut told = begun;
-                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out };
+                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out, ai: me.maker.lock().unwrap().is_some() };
                 let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
                     if told.elapsed() > Duration::from_millis(100) || n == total {
                         told = Instant::now();
@@ -982,9 +997,21 @@ impl Inner {
                 return;
             }
             self.emit(json!({"event": "export", "state": "preparing", "done": k, "total": want.len()}));
-            let _one = self.making.lock().unwrap();
+            // Waits for a picture being made in the background, but not past a cancel.
+            let _one = loop {
+                if let Ok(g) = self.making.try_lock() {
+                    break g;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
             if !crate::ai::ready_in(cache)(i) {
-                if let Err(e) = crate::ai::make(&maker, cache, set, i) {
+                if let Err(e) = crate::ai::make(&maker, cache, set, i, stop) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                     self.ai.lock().unwrap().failed.extend(want[k..].iter().copied());
                     self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
                     return;
@@ -1011,6 +1038,7 @@ impl Inner {
         let f = (at - 1) as f32 + k * (len + 1) as f32;
         let maker = self.maker.lock().unwrap().clone();
         let mut files = Map::new();
+        let mut problem = None;
         use crate::project::GapChoice as G;
         for (name, how) in [("blend", G::Blend), ("motion", G::Motion), ("ai", G::Ai)] {
             p.gaps.insert(at as u32, how);
@@ -1018,12 +1046,19 @@ impl Inner {
                 let Some(maker) = &maker else { continue };
                 // Only the pictures either side of this point.
                 let u = k * (len + 1) as f32;
-                for j in [u.floor(), u.ceil()].map(|j| (j as usize).clamp(1, len)) {
-                    let id = crate::ai::made_id(at - 1, at + len, j as f32 / (len + 1) as f32);
-                    let _one = self.making.lock().unwrap();
-                    if !crate::ai::ready_in(&cache)(id) {
-                        crate::ai::make(maker, &cache, &p.set, id)?;
+                let ids: Vec<usize> = [u.floor(), u.ceil()].map(|j| crate::ai::made_id(at - 1, at + len, (j as usize).clamp(1, len) as f32 / (len + 1) as f32)).into();
+                // When the in-betweener fails, the other two are still shown, and it is not tried again.
+                let r = ids.iter().try_for_each(|&id| {
+                    if self.ai.lock().unwrap().failed.contains(&id) {
+                        bail!("It did not work before.");
                     }
+                    let _one = self.making.lock().unwrap();
+                    if crate::ai::ready_in(&cache)(id) { Ok(()) } else { crate::ai::make(maker, &cache, &p.set, id, &self.quit) }
+                });
+                if let Err(e) = r {
+                    self.ai.lock().unwrap().failed.extend(ids);
+                    problem = Some(format!("{e:#}"));
+                    continue;
                 }
             }
             let pic = export::still(&self.gpu, &p, &a, &cache, f, size)?;
@@ -1038,7 +1073,11 @@ impl Inner {
             std::fs::write(&file, crate::jpeg::encode(&pic.px, pic.w, pic.h, 90)?)?;
             files.insert(name.into(), json!(file));
         }
-        Ok(json!({"files": files}))
+        let mut v = json!({"files": files});
+        if let Some(m) = problem {
+            v["ai_problem"] = json!(m);
+        }
+        Ok(v)
     }
 
     /// Writes an analysis picture and returns its path.
