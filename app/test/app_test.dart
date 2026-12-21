@@ -435,6 +435,41 @@ void main() {
     expect((e.edit['gaps'] as Map)['50'], 'ai');
   });
 
+  testWidgets('smooth with AI on picked photos, shown on them, and removed', (t) async {
+    e.ai = true;
+    await start(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 3,')));
+    await t.pump();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shift);
+    await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 6,')));
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shift);
+    await t.pump();
+    await t.tap(find.text('Smooth with AI'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('3 between each two'));
+    await t.pumpAndSettle();
+    expect(e.edit['smooth'], [
+      {'from': 2, 'to': 5, 'per': 3},
+    ]);
+    expect(find.text('AI 3'), findsNWidgets(4));
+    await t.tap(find.text('Smooth with AI'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('No smoothing'));
+    await t.pumpAndSettle();
+    expect(e.edit['smooth'], isEmpty);
+  });
+
+  testWidgets('no AI smoothing without the in-betweener', (t) async {
+    await start(t);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 3,')));
+    await t.pump();
+    expect(find.text('Smooth with AI'), findsNothing);
+  });
+
   testWidgets('the gap explorer shows each way and picks one', (t) async {
     e.ai = true;
     await start(t);

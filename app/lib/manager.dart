@@ -177,10 +177,37 @@ class _PhotoManagerState extends State<PhotoManager> {
                 SmallButton('Use', () => _decide(chosen, true), icon: Icons.check),
                 SmallButton('Leave out', () => _decide(chosen, false), icon: Icons.close),
                 SmallButton('As the app decided', () => _decide(chosen, null), icon: Icons.restart_alt),
+                if (m.ai) _smoothMenu(m, chosen),
                 SmallButton('Pick none', () => setState(_chosen.clear)),
                 if (_show == _Show.review) SmallButton('Pick all', () => setState(() => _chosen.addAll(list))),
               ],
             ),
+    );
+  }
+
+  List<Json> _ranges(Model m) => [for (final r in (m.edit['smooth'] as List?) ?? const []) Json.from(r as Map)];
+
+  /// AI pictures between the picked photos, or none.
+  Widget _smoothMenu(Model m, List<int> chosen) {
+    void set(int per) {
+      final (from, to) = (chosen.first, chosen.last);
+      final keep = [for (final r in _ranges(m)) if ((r['to'] as int) < from || (r['from'] as int) > to) r];
+      s.edit({
+        'smooth': [...keep, if (per > 0) {'from': from, 'to': to, 'per': per}],
+      });
+    }
+
+    return PopupMenuButton<int>(
+      tooltip: 'Make AI pictures between these photos, for smoother slow parts',
+      onSelected: set,
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 1, child: Text('1 between each two')),
+        PopupMenuItem(value: 3, child: Text('3 between each two')),
+        PopupMenuItem(value: 7, child: Text('7 between each two')),
+        PopupMenuDivider(),
+        PopupMenuItem(value: 0, child: Text('No smoothing')),
+      ],
+      child: IgnorePointer(child: SmallButton('Smooth with AI', () {}, icon: Icons.auto_awesome)),
     );
   }
 
@@ -209,6 +236,7 @@ class _PhotoManagerState extends State<PhotoManager> {
     final hm = t == null ? '' : '${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
     final why = state == PhotoState.review || state == PhotoState.outByApp ? reasonOf(f.verdicts[i]) : state.words;
     final used = state == PhotoState.used || state == PhotoState.review;
+    final smooth = _ranges(m).where((r) => i >= (r['from'] as int) && i <= (r['to'] as int)).lastOrNull;
     return Semantics(
       label: 'Photo ${i + 1}, $hm, $why',
       selected: _chosen.contains(i),
@@ -246,6 +274,19 @@ class _PhotoManagerState extends State<PhotoManager> {
                           ),
                         ),
                       ),
+                      if (smooth != null)
+                        Positioned(
+                          right: 4,
+                          bottom: 4,
+                          child: Tooltip(
+                            message: 'Smoothed with AI: ${smooth['per']} pictures between each two photos',
+                            child: Container(
+                              decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(3)),
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                              child: Text('AI ${smooth['per']}', style: TextStyle(fontSize: 10, color: Tone.lamp)),
+                            ),
+                          ),
+                        ),
                       if (state != PhotoState.used)
                         Positioned(
                           right: 4,

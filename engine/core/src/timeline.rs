@@ -4,7 +4,7 @@
 use crate::align::WEAK;
 use crate::analyze::{judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
-use crate::project::{AlignMode, Blend, GapChoice, Join, Pace, Project, Sample};
+use crate::project::{AlignMode, Blend, GapChoice, Join, Pace, Project, Sample, Smooth};
 use std::collections::{BTreeMap, HashSet};
 use crate::rot::Pose;
 use anyhow::{bail, Result};
@@ -73,6 +73,7 @@ pub struct Timeline {
     made: HashSet<usize>,
     want: Vec<usize>,
     gap_each: BTreeMap<u32, GapChoice>,
+    smooth: Vec<Smooth>,
     blend: Blend,
     segments: Vec<Segment>,
     /// Moves mixed or added on top of the ones that take over, lowest first.
@@ -150,16 +151,25 @@ impl Timeline {
             made: HashSet::new(),
             want: vec![],
             gap_each: p.gaps.clone(),
+            smooth: p.smooth.clone(),
             blend: p.blend,
             ease: p.ease.max(0.0),
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
             keys: p.keys.clone(),
         };
         {
-            let ids: Vec<usize> = t.slots.iter().filter_map(|s| match *s {
-                Slot::Fill { a, b, t: k } if k > 0.0 && t.uses_ai(a) => Some(crate::ai::made_id(a, b, k)),
-                _ => None,
-            }).collect();
+            let mut ids = vec![];
+            for (i, s) in t.slots.iter().enumerate() {
+                match (*s, t.slots.get(i + 1)) {
+                    (Slot::Fill { a, b, t: k }, _) if k > 0.0 && t.uses_ai(a) => ids.push(crate::ai::made_id(a, b, k)),
+                    (Slot::Real(a), Some(&Slot::Real(b))) => {
+                        if let Some(per) = t.smooth_per(a, b) {
+                            ids.extend((1..=per).map(|j| crate::ai::made_id(a, b, j as f32 / (per + 1) as f32)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             for i in ids {
                 if made(i) {
                     t.made.insert(i);
@@ -174,6 +184,33 @@ impl Timeline {
     /// AI pictures this timeline would show that are not made yet.
     pub fn wanted_ai(&self) -> Vec<usize> {
         self.want.clone()
+    }
+
+    /// How many AI pictures go between these two photos, if they are smoothed.
+    fn smooth_per(&self, a: usize, b: usize) -> Option<usize> {
+        self.smooth.iter().rev().find(|r| a >= r.from as usize && b <= r.to as usize).map(|r| r.per as usize)
+    }
+
+    /// Between photos `a` and `b`, `k` of the way: the two nearest of them and the AI
+    /// pictures made between them. None when nothing is made there.
+    fn smoothed(&self, i: usize, k: f32) -> Option<[Layer; 2]> {
+        let (Slot::Real(a), Some(&Slot::Real(b))) = (self.slots[i], self.slots.get(i + 1)) else { return None };
+        let per = self.smooth_per(a, b)?;
+        let mut nodes = vec![(0.0, a)];
+        for j in 1..=per {
+            let t = j as f32 / (per + 1) as f32;
+            let id = crate::ai::made_id(a, b, t);
+            if self.made.contains(&id) {
+                nodes.push((t, id));
+            }
+        }
+        nodes.push((1.0, b));
+        if nodes.len() == 2 {
+            return None;
+        }
+        let w = nodes.windows(2).find(|w| k <= w[1].0).unwrap_or(&nodes[nodes.len() - 2..]);
+        let u = ((k - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
+        Some([Layer { frame: w[0].1, weight: 1.0 - u, warp: None }, Layer { frame: w[1].1, weight: u, warp: None }])
     }
 
     fn choice(&self, a: usize) -> Option<GapChoice> {
@@ -272,10 +309,13 @@ impl Timeline {
         let mut out = Vec::with_capacity(4);
         match self.blend {
             Blend::Hold => self.slot_layers(i, 1.0, &mut out),
-            Blend::Crossfade => {
-                self.slot_layers(i, 1.0 - k, &mut out);
-                self.slot_layers((i + 1).min(last), k, &mut out);
-            }
+            Blend::Crossfade => match self.smoothed(i, k) {
+                Some(l) => out.extend(l),
+                None => {
+                    self.slot_layers(i, 1.0 - k, &mut out);
+                    self.slot_layers((i + 1).min(last), k, &mut out);
+                }
+            },
             Blend::Trail => {
                 let n = TRAIL as f32;
                 for d in 0..=TRAIL {
@@ -894,6 +934,37 @@ pub(crate) mod tests {
         assert!(Timeline::build(&p, &a).unwrap().wanted_ai().is_empty());
         p.gap = Some(GapMethod::Blend);
         assert!(Timeline::build_with(&p, &a, &|_| false, true).unwrap().wanted_ai().is_empty());
+    }
+
+    #[test]
+    fn smoothing_uses_the_nearest_made_pictures() {
+        let (mut p, a) = project(40);
+        p.smooth = vec![Smooth { from: 10, to: 20, per: 3 }];
+        let m = |a: usize, t: f32| crate::ai::made_id(a, a + 1, t);
+        let t = Timeline::build_with(&p, &a, &|_| false, true).unwrap();
+        assert_eq!(t.wanted_ai().len(), 30);
+        assert_eq!(&t.wanted_ai()[..3], &[m(10, 0.25), m(10, 0.5), m(10, 0.75)]);
+        // Until they are made, it is as before.
+        let at = |t: &Timeline, f: f32| {
+            let mut l = t.layers(t.time_of(f));
+            l.sort_by_key(|l| l.frame);
+            l
+        };
+        let plain = at(&t, 10.4);
+        assert_eq!(plain.iter().map(|l| l.frame).collect::<Vec<_>>(), vec![10, 11]);
+        let t = Timeline::build_with(&p, &a, &|_| true, true).unwrap();
+        assert!(t.wanted_ai().is_empty());
+        let l = at(&t, 10.4);
+        assert_eq!(l.iter().map(|l| l.frame).collect::<Vec<_>>(), vec![m(10, 0.25), m(10, 0.5)]);
+        assert!((l[0].weight - 0.4).abs() < 0.02 && (l[1].weight - 0.6).abs() < 0.02, "{l:?}");
+        // Near a photo it is that photo and the first made picture.
+        let l = at(&t, 19.9);
+        assert_eq!(l.iter().map(|l| l.frame).collect::<Vec<_>>(), vec![20, m(19, 0.75)]);
+        // Outside the range, as before.
+        assert_eq!(at(&t, 25.4).iter().map(|l| l.frame).collect::<Vec<_>>(), vec![25, 26]);
+        // Only some made: the nearest of those that are.
+        let t = Timeline::build_with(&p, &a, &|i| i == m(10, 0.75), true).unwrap();
+        assert_eq!(at(&t, 10.4).iter().map(|l| l.frame).collect::<Vec<_>>(), vec![10, m(10, 0.75)]);
     }
 
     #[test]

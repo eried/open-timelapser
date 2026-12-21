@@ -412,6 +412,14 @@ pub enum Fill {
     Smart,
 }
 
+/// Photos `from` to `to`, with `per` AI pictures made between each two of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Smooth {
+    pub from: u32,
+    pub to: u32,
+    pub per: u32,
+}
+
 /// What happens in one gap left by photos left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -480,6 +488,9 @@ pub struct Project {
     /// Gaps handled their own way, by their first missing photo.
     #[serde(default)]
     pub gaps: BTreeMap<u32, GapChoice>,
+    /// Ranges of photos smoothed by AI pictures between them.
+    #[serde(default)]
+    pub smooth: Vec<Smooth>,
     #[serde(default)]
     pub blend: Blend,
     /// First photo and one past the last.
@@ -517,6 +528,7 @@ impl Project {
             light: Default::default(),
             gap: None,
             gaps: BTreeMap::new(),
+            smooth: vec![],
             blend: Default::default(),
             section: [0, n],
             pace: Pace::Rate(30.0),
@@ -553,6 +565,15 @@ impl Project {
         self.section[1] = self.section[1].clamp(self.section[0] + 1, n.max(self.section[0] + 1));
         let fix = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
         self.threshold = fix(self.threshold, 0.02, 2.0, 0.15);
+        for r in &mut self.smooth {
+            (r.from, r.to) = (r.from.min(r.to), r.from.max(r.to));
+            r.per = match r.per {
+                0..=1 => 1,
+                2..=4 => 3,
+                _ => 7,
+            };
+        }
+        self.smooth.retain(|r| r.to > r.from);
         self.pace = match self.pace {
             Pace::Rate(v) => Pace::Rate(fix(v, 0.5, 240.0, 30.0)),
             Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
