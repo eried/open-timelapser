@@ -11,7 +11,7 @@ import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/panels.dart';
-import 'package:opentimelapser/style.dart';
+
 
 void main() {
   final b = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -86,16 +86,14 @@ void main() {
     await t.binding.handlePopRoute();
     await wait(800);
 
-    // Export: the chosen shape, two more, at 720p.
+    // Export: the chosen shape at 720p, and the raw 360.
     await tapIt(find.text('Export').first);
     await wait(1200);
     await snap('e-export-open');
-    Finder pick(String k) => find.descendant(of: find.byType(Picks<String>), matching: find.text(k));
-    await tapIt(pick('16:9'));
-    await tapIt(pick('1:1'));
     await tapIt(find.text('720p'));
+    await tapIt(find.text('Also the raw 360 video'));
     await snap('f-export-picked');
-    await tapIt(find.text('Export 3 videos'));
+    await tapIt(find.text('Export 2 videos'));
     final end = DateTime.now().add(const Duration(minutes: 4));
     var snapped = false;
     while (DateTime.now().isBefore(end)) {

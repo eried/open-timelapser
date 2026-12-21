@@ -608,28 +608,20 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('export: the chosen shape and others at one size, plus the 360, progress, result', (t) async {
+  testWidgets('export: the chosen shape at a chosen size, plus the raw 360, progress, result', (t) async {
     await start(t);
     await t.tap(find.text('Export'));
     await t.pumpAndSettle();
     expect(find.textContaining('wait for review'), findsNothing);
-    Finder pick(String k) => find.descendant(of: find.byType(Picks<String>), matching: find.text(k));
-    // The chosen shape starts on, and the last one can't be turned off.
-    await t.tap(pick('9:16'));
-    await t.pump();
-    expect(find.text('Export video'), findsOneWidget);
+    // Only the shape chosen at the top; no other shapes to pick.
+    expect(find.text('16:9'), findsNothing);
     await t.tap(find.text('4K'));
-    await t.tap(pick('16:9'));
-    await t.tap(pick('Full 360'));
+    await t.tap(find.text('Also the raw 360 video'));
     await t.pump();
-    expect(find.textContaining('own size'), findsOneWidget);
-    // Tiny planet is framed differently, so it is not offered next to a flat shape.
-    expect(pick('Tiny planet'), findsNothing);
-    await t.tap(find.text('Export 3 videos'));
+    await t.tap(find.text('Export 2 videos'));
     await t.pump();
     expect(e.made('export').single['presets'], [
       {'preset': 'vertical', 'w': 2160, 'h': 3840, 'name': '9-16'},
-      {'preset': 'flat', 'w': 3840, 'h': 2160, 'name': '16-9'},
       'full360',
     ]);
     e.emit({'event': 'export', 'state': 'running', 'item': 1, 'items': 2, 'done': 30, 'total': 100, 'left': 12.0});
@@ -650,14 +642,17 @@ void main() {
     expect(find.text('Not everything worked'), findsOneWidget);
   });
 
-  testWidgets('export: a tiny planet offers only itself and the whole 360', (t) async {
+  testWidgets('export: a tiny planet is square; the whole 360 needs no size', (t) async {
     (e.edit['view'] as Map)['projection'] = 'planet';
     await start(t);
     await t.tap(find.text('Export'));
     await t.pumpAndSettle();
-    final picks = t.widget<Picks<String>>(find.byType(Picks<String>));
-    expect(picks.options.keys, ['Tiny planet', 'Full 360']);
-    expect(find.text('Flat shapes need a flat framing: choose one at the top first.'), findsOneWidget);
+    await t.tap(find.text('1080p'));
+    await t.pump();
+    // The size and the raw 360 choice are remembered from the test before, as in the app.
+    await t.tap(find.textContaining(RegExp(r'^Export (video|2 videos)$')));
+    await t.pump();
+    expect((e.made('export').single['presets'] as List).first, {'preset': 'planet', 'w': 1080, 'h': 1080, 'name': 'planet'});
   });
 
   testWidgets('engine errors reach the user', (t) async {

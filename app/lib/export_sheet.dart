@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'editor.dart' show shapeOf, shapes;
+import 'editor.dart' show shapeOf;
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
@@ -31,9 +31,8 @@ class _ExportSheetState extends State<ExportSheet> {
   static int _short = 1080;
   static String? _folder;
 
-  /// Shapes to save, besides the one chosen at the top, which starts on.
-  static final _extra = <String>{};
-  final _off = <String>{};
+  /// Also the raw video: the whole 360, without framing or camera moves.
+  static bool _raw = false;
   Session get s => widget.s;
 
   @override
@@ -77,43 +76,20 @@ class _ExportSheetState extends State<ExportSheet> {
   Widget _choose(BuildContext context) {
     final m = s.model;
     if (m == null) return const SizedBox();
-    final current = shapeOf(m.view);
-    // A camera path framed for a flat picture suits every flat shape, but not a tiny
-    // planet's, and the other way round. The whole 360 needs no framing at all.
-    final framed = shapes[current]!.$1 == 'flat' || shapes[current]!.$1 == 'wide';
-    final offered = [
-      for (final k in shapes.keys)
-        if (k == current || (k == 'Full 360' && m.is360) || (framed && shapes[k]!.$1 == 'flat')) k,
+    final shape = shapeOf(m.view);
+    final full = shape == 'Full 360';
+    final (w, h) = sizeFor(shape, num_(m.view['aspect'], 9 / 16), _short);
+    final name = switch (shape) {
+      'Tiny planet' => 'planet',
+      'Wide lens' => 'wide',
+      _ => shape.replaceAll(':', '-'),
+    };
+    // The video as framed, and if wanted the raw one: everything set here but the
+    // framing, the camera moves and the clock, to reframe in another app.
+    final items = <Object>[
+      if (full) 'full360' else {'preset': shape == 'Tiny planet' ? 'planet' : 'vertical', 'w': w, 'h': h, 'name': name},
+      if (!full && _raw && m.is360) 'full360',
     ];
-    final picked = [
-      for (final k in offered)
-        if ((k == current || _extra.contains(k)) && !_off.contains(k)) k,
-    ];
-    void toggle(String k) => setState(() {
-      final on = picked.contains(k);
-      if (on && picked.length == 1) return;
-      if (k == current) {
-        on ? _off.add(k) : _off.remove(k);
-      } else {
-        on ? _extra.remove(k) : _extra.add(k);
-      }
-    });
-    Object item(String k) {
-      if (k == 'Full 360') return 'full360';
-      final aspect = k == current ? num_(m.view['aspect'], 9 / 16) : shapes[k]!.$2;
-      final (w, h) = sizeFor(k, aspect, _short);
-      // The chosen shape keeps its lens; another flat shape is a plain picture.
-      final preset = k == 'Tiny planet' ? 'planet' : (k == current ? 'vertical' : 'flat');
-      final name = switch (k) {
-        'Tiny planet' => 'planet',
-        'Wide lens' => 'wide',
-        _ => k.replaceAll(':', '-'),
-      };
-      return {'preset': preset, 'w': w, 'h': h, 'name': name};
-    }
-
-    final items = [for (final k in picked) item(k)];
-    final sized = picked.any((k) => k != 'Full 360');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -121,18 +97,25 @@ class _ExportSheetState extends State<ExportSheet> {
         const Text('Export', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
         Quiet('${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}.'),
         const SizedBox(height: 12),
-        const Text('Shapes', style: TextStyle(fontSize: 13)),
-        const SizedBox(height: 6),
-        Picks<String>({for (final k in offered) k: k}, picked.toSet(), toggle),
-        if (!framed) const Quiet('Flat shapes need a flat framing: choose one at the top first.'),
-        if (sized) ...[
-          const SizedBox(height: 14),
+        if (full)
+          const Quiet('The whole 360 at the photos\' own size, for reframing in DJI Studio or another app.')
+        else ...[
           const Text('Size', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
           Choice<int>(_shorts, _short, (v) => setState(() => _short = v)),
+          if (m.is360) ...[
+            const SizedBox(height: 6),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              dense: true,
+              value: _raw,
+              onChanged: (v) => setState(() => _raw = v!),
+              title: const Text('Also the raw 360 video', style: TextStyle(fontSize: 14)),
+              subtitle: Text('Everything set here, but no framing, camera moves or clock. To reframe in DJI Studio or another app.', style: quiet),
+            ),
+          ],
         ],
-        if (picked.contains('Full 360') && m.is360)
-          const Quiet('The whole 360 keeps the photos\' own size, steadied and cleaned, for reframing in DJI Studio or another app.'),
         const SizedBox(height: 8),
         Row(
           children: [

@@ -338,18 +338,7 @@ class Choice<T> extends StatelessWidget {
   Widget build(BuildContext context) => _chips(options, (k) => k == value, onChanged);
 }
 
-/// Like [Choice], but any number can be on. Tapping one turns it on or off.
-class Picks<T> extends StatelessWidget {
-  const Picks(this.options, this.on, this.onToggle, {super.key});
-  final Map<T, String> options;
-  final Set<T> on;
-  final ValueChanged<T> onToggle;
-
-  @override
-  Widget build(BuildContext context) => _chips(options, on.contains, onToggle, ticks: true);
-}
-
-Widget _chips<T>(Map<T, String> options, bool Function(T) isOn, ValueChanged<T> tap, {bool ticks = false}) => Wrap(
+Widget _chips<T>(Map<T, String> options, bool Function(T) isOn, ValueChanged<T> tap) => Wrap(
   spacing: 6,
   runSpacing: 6,
   children: [
@@ -364,16 +353,10 @@ Widget _chips<T>(Map<T, String> options, bool Function(T) isOn, ValueChanged<T> 
             borderRadius: BorderRadius.circular(5),
             onTap: () => tap(o.key),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(ticks && isOn(o.key) ? 7 : 10, 6, 10, 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (ticks && isOn(o.key)) ...[const Icon(Icons.check, size: 14, color: Color(0xFF2A1C05)), const SizedBox(width: 4)],
-                  Text(
-                    o.value,
-                    style: TextStyle(fontSize: 12.5, color: isOn(o.key) ? const Color(0xFF2A1C05) : Tone.snow, fontWeight: isOn(o.key) ? FontWeight.w600 : FontWeight.w400),
-                  ),
-                ],
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Text(
+                o.value,
+                style: TextStyle(fontSize: 12.5, color: isOn(o.key) ? const Color(0xFF2A1C05) : Tone.snow, fontWeight: isOn(o.key) ? FontWeight.w600 : FontWeight.w400),
               ),
             ),
           ),
