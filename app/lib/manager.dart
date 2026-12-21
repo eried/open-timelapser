@@ -61,6 +61,7 @@ class PhotoManager extends StatefulWidget {
 
 class _PhotoManagerState extends State<PhotoManager> {
   _Show _show = _Show.all;
+  int _asked = -1;
   final _chosen = <int>{};
   int? _anchor;
   Session get s => widget.s;
@@ -108,6 +109,14 @@ class _PhotoManagerState extends State<PhotoManager> {
   Widget build(BuildContext context) {
     final m = s.model;
     if (m == null || s.frames == null) return const SizedBox();
+    if (_asked != s.managerAsked) {
+      // Opened from a panel section: show what that section was about.
+      _asked = s.managerAsked;
+      if (s.managerAsked > 0) {
+        _show = _Show.values.byName(s.managerShow);
+        _chosen.clear();
+      }
+    }
     final list = _list(m);
     final f = s.frames!;
     final out = f.used.where((u) => !u).length;

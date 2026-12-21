@@ -137,6 +137,14 @@ void main() {
     expect(find.text('Record a move (R)'), findsOneWidget);
   });
 
+  testWidgets('photo sections open the manager on their photos', (t) async {
+    await start(t);
+    await t.tap(find.widgetWithText(SmallButton, 'Open').first);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Open beside the picture. Click to close.'), findsOneWidget);
+    expect(find.textContaining('These stay in until you decide. Click to see one'), findsOneWidget);
+  });
+
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);
@@ -188,7 +196,7 @@ void main() {
     await start(t);
     await t.sendKeyEvent(LogicalKeyboardKey.keyM);
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Photo manager'), findsOneWidget);
+    expect(find.text('Open beside the picture. Click to close.'), findsOneWidget);
     await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 1,')));
     await t.pump();
     await t.tap(find.text('Leave out'));

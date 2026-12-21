@@ -322,8 +322,16 @@ class Session extends ChangeNotifier {
 
   /// The photo manager, open beside the picture.
   bool managerOpen = false;
-  void showManager(bool on) {
+
+  /// Which photos the manager shows when asked from elsewhere: all, review, out or gaps.
+  String managerShow = 'all';
+  int managerAsked = 0;
+  void showManager(bool on, {String? show}) {
     managerOpen = on;
+    if (show != null) {
+      managerShow = show;
+      managerAsked++;
+    }
     notifyListeners();
   }
 

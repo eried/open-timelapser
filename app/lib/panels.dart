@@ -126,15 +126,8 @@ class _Review extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: FilledButton.tonalIcon(
-            onPressed: () => s.showManager(!s.managerOpen),
-            icon: Icon(s.managerOpen ? Icons.close : Icons.grid_view, size: 18),
-            label: Text(s.managerOpen ? 'Close the photo manager (M)' : 'Open the photo manager (M)'),
-          ),
-        ),
-        Part(m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review', [
+        _ManagerTile(s),
+        Part(m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review', trailing: m.review.isEmpty ? null : _seeAll(s, 'review'), [
           Quiet(m.review.isEmpty ? 'Photos that look odd next to their neighbours show up here.' : 'These stay in until you decide.'),
           for (final i in m.review.take(40))
             _PhotoRow(s, i, reasonOf(f!.verdicts[i]), [
@@ -169,7 +162,7 @@ class _Review extends StatelessWidget {
           ),
         ]),
         const Divider(),
-        Part(out.isEmpty ? 'No photos left out' : '${out.length} left out', [
+        Part(out.isEmpty ? 'No photos left out' : '${out.length} left out', trailing: out.isEmpty ? null : _seeAll(s, 'out'), [
           const Quiet('Press X to leave out or bring back the photo under the playhead.'),
           for (final i in out.take(60))
             _PhotoRow(s, i, m.decisions['$i'] == false ? 'Left out by you' : reasonOf(f!.verdicts[i]), [
@@ -237,7 +230,7 @@ class _Gaps extends StatelessWidget {
           Choice<String?>({null: 'Auto ($auto)', 'blend': 'Blend', 'motion': 'Motion'}, m.edit['gap'] as String?, (v) => s.edit({'gap': v})),
           const Quiet('The default for every gap. Rebuilt from the photos before and after. Auto hides good photos, rebuilds them both ways and uses the closer one.'),
           if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} skipped, so time jumps there.'),
-          SmallButton('Choose per gap', () => s.showManager(true), icon: Icons.tune),
+          SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.tune),
         ]),
         const Divider(),
         Part('From photo to photo', [
@@ -1680,4 +1673,68 @@ class _GraphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_GraphPainter o) => o.lines.first.$1 != lines.first.$1;
+}
+
+/// Opens these photos in the photo manager.
+Widget _seeAll(Session s, String show) => SmallButton('Open', () => s.showManager(true, show: show), icon: Icons.grid_view);
+
+/// Opens every photo in a grid beside the picture. Quiet, like the rest of the panel.
+class _ManagerTile extends StatelessWidget {
+  const _ManagerTile(this.s);
+  final Session s;
+
+  @override
+  Widget build(BuildContext context) {
+    final open = s.managerOpen;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: Material(
+        color: open ? Tone.ridge : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(7),
+          side: BorderSide(color: Tone.ridge),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => s.showManager(!open),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            child: Row(
+              children: [
+                Icon(open ? Icons.grid_view_rounded : Icons.grid_view, size: 20, color: Tone.lamp),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Photo manager', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(open ? 'Open beside the picture. Click to close.' : 'Every photo, pick which to use', style: TextStyle(fontSize: 12, color: Tone.fog)),
+                    ],
+                  ),
+                ),
+                if (keyHint.isNotEmpty) const _Key('M'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A key on the keyboard, drawn small.
+class _Key extends StatelessWidget {
+  const _Key(this.k);
+  final String k;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      border: Border.all(color: Tone.ridge),
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(k, style: TextStyle(fontSize: 11, color: Tone.fog)),
+  );
 }
