@@ -66,6 +66,9 @@ struct State {
 pub struct Tap {
     pub want: bool,
     pub picture: Option<crate::jpeg::Rgb>,
+    /// The colours of the next picture, for the Colour panel.
+    pub want_colours: bool,
+    pub colours: Option<crate::colour::Histogram>,
 }
 
 pub enum Note {
@@ -405,7 +408,11 @@ impl Painter {
                     note(Note::Trouble(format!("{e:#}")));
                 }
                 // About 15 a second are enough for a phone.
-                if self.tap.lock().unwrap().want && (!playing || self.tapped.1.elapsed() > Duration::from_millis(60)) {
+                let (phone, colours) = {
+                    let t = self.tap.lock().unwrap();
+                    (t.want, t.want_colours)
+                };
+                if colours || phone && (!playing || self.tapped.1.elapsed() > Duration::from_millis(60)) {
                     let k = 640.0 / size.0.max(size.1) as f32;
                     let small = (((size.0 as f32 * k).round() as u32 & !1).max(2), ((size.1 as f32 * k).round() as u32 & !1).max(2));
                     let old = self.tapped.0.take().filter(|t| (t.width(), t.height()) == small);
@@ -414,7 +421,15 @@ impl Painter {
                     });
                     r.draw(&s, &t);
                     if let Ok(p) = r.read_rgb(&t) {
-                        *self.tap.lock().unwrap() = Tap { want: false, picture: Some(p) };
+                        let mut tap = self.tap.lock().unwrap();
+                        if colours {
+                            tap.colours = Some(crate::colour::Histogram::of(&p));
+                            tap.want_colours = false;
+                        }
+                        if phone {
+                            tap.picture = Some(p);
+                            tap.want = false;
+                        }
                     }
                     self.tapped = (Some(t), Instant::now());
                 }

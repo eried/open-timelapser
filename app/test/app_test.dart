@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/histogram.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/panels.dart';
 import 'package:opentimelapser/preview.dart';
@@ -306,6 +307,26 @@ void main() {
     ];
     expect(fovs.first, closeTo(64, 0.01));
     expect(num_((e.edit['view'] as Map)['fov']), closeTo(80, 0.01));
+  });
+
+  testWidgets('colour shows the histogram and Auto sets the sliders in one step', (t) async {
+    await start(t);
+    await panel(t, PanelKind.look);
+    await t.pump(const Duration(milliseconds: 50));
+    expect(e.made('colours'), isNotEmpty);
+    expect(find.byType(ColourHistogram), findsOneWidget);
+    expect(find.text('Pure black 4.0%'), findsOneWidget);
+    expect(find.text('Pure white none'), findsOneWidget);
+    // New colours ask for the histogram again.
+    final asked = e.made('colours').length;
+    await t.tap(find.text('Auto'));
+    await t.pump();
+    expect(e.made('auto_look'), hasLength(1));
+    expect(num_((e.edit['look'] as Map)['exposure']), closeTo(1.2, 1e-9));
+    expect(num_((e.edit['look'] as Map)['warmth']), closeTo(0.2, 1e-9));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('+1.2 stops'), findsOneWidget);
+    expect(e.made('colours').length, greaterThan(asked));
   });
 
   testWidgets('a connected controller shows its guide', (t) async {

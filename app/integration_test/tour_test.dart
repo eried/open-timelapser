@@ -4,7 +4,7 @@
 /// `flutter test -d windows` needs Visual Studio's CMake, so build it as the app:
 ///   flutter build windows --release -t integration_test/tour_test.dart
 ///   (or tool/build_windows.ps1's CMake step), then run the exe with
-///   OTL_TOUR_SHOT=..\tool\shot_window.cmd and OTL_TOUR_OUT=<folder>.
+///   OTL_TOUR_SHOT=..\tool\shot_window.cmd and OTL_TOUR_OUT set to a folder.
 library;
 
 import 'dart:io';

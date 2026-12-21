@@ -300,6 +300,8 @@ impl Inner {
                 drop(r);
             }
             "picture" => return self.picture(v),
+            "colours" => return Ok(self.colours()),
+            "auto_look" => return self.auto_look(),
             "tool" => self.tool(v)?,
             _ => bail!("unknown command {op}"),
         }
@@ -810,6 +812,38 @@ impl Inner {
     }
 
     /// Writes an analysis picture and returns its path.
+    /// The colours of the picture on screen as it is now, or null if none came in time.
+    fn colours(&self) -> Value {
+        self.viewer.tap.lock().unwrap().want_colours = true;
+        self.viewer.redraw();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        while std::time::Instant::now() < end {
+            if let Some(h) = self.viewer.tap.lock().unwrap().colours.take() {
+                return json!(h);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        self.viewer.tap.lock().unwrap().want_colours = false;
+        Value::Null
+    }
+
+    /// A colour look worked out from photos across the section. Not applied: the app does that.
+    fn auto_look(&self) -> Result<Value> {
+        let (tl, cache, section) = self.with(|o| Ok((o.timeline()?.clone(), o.dir.join("cache"), o.history.now.section)))?;
+        let used: Vec<usize> = (section[0] as usize..(section[1] as usize).min(tl.used.len())).filter(|i| tl.used[*i]).collect();
+        if used.is_empty() {
+            bail!("No photos left in this section.");
+        }
+        use rayon::prelude::*;
+        let n = used.len().min(16);
+        let photos: Vec<crate::jpeg::Rgb> = (0..n)
+            .into_par_iter()
+            .filter_map(|k| std::fs::read(crate::ingest::thumb_path(&cache, used[k * used.len() / n])).ok().and_then(|b| crate::jpeg::decode(&b).ok()))
+            .collect();
+        let l = crate::colour::auto(&photos);
+        Ok(json!({"exposure": l.exposure, "contrast": l.contrast, "saturation": l.saturation, "warmth": l.warmth, "tint": l.tint, "shadows": l.shadows}))
+    }
+
     fn picture(&self, v: &Value) -> Result<Value> {
         let kind: String = arg(v, "kind")?;
         let at = v.get("at").and_then(Value::as_f64).unwrap_or(0.0) as f32;

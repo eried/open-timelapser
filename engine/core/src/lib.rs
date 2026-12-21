@@ -3,6 +3,7 @@ pub mod align;
 pub mod analyze;
 pub mod audio;
 pub mod catalog;
+pub mod colour;
 pub mod encode;
 pub mod export;
 pub mod flow;

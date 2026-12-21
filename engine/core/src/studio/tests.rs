@@ -318,6 +318,13 @@ fn every_edit_works_while_playing() {
     assert!(begun.elapsed() < Duration::from_millis(400), "{:?}", begun.elapsed());
     assert_ne!(a["file"], b["file"]);
     assert_eq!(r.go(json!({"op": "curves", "n": 50}))["yaw"].as_array().unwrap().len(), 50);
+    // Auto works out a look from the photos; the picture's colours come back from the preview.
+    let auto = r.go(json!({"op": "auto_look"}));
+    assert!(auto["exposure"].as_f64().unwrap().is_finite(), "{auto}");
+    r.go(json!({"op": "edit", "patch": {"look": auto}}));
+    let h = r.go(json!({"op": "colours"}));
+    assert_eq!(h["l"].as_array().unwrap().len(), crate::colour::BINS, "{h}");
+    assert!((0.0..=1.0).contains(&h["median"].as_f64().unwrap()));
 }
 
 #[test]

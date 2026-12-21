@@ -140,6 +140,13 @@ class FakeEngine implements Engine {
         return [
           {'name': 'Arial', 'path': r'C:\Windows\Fonts\arial.ttf'},
         ];
+      case 'colours':
+        return {
+          for (final c in ['r', 'g', 'b', 'l']) c: [for (var i = 0; i < 64; i++) i < 8 ? 1.0 : 0.2],
+          'dark': 0.04, 'bright': 0.0, 'median': 0.12, //
+        };
+      case 'auto_look':
+        return {'exposure': 1.2, 'contrast': 0.1, 'saturation': 0.05, 'warmth': 0.2, 'tint': -0.05, 'shadows': 0.1};
       case 'exclude_review':
         review = [];
         emit({'event': 'edited', 'frames': true});

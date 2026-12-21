@@ -8,6 +8,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'histogram.dart';
 import 'phone_sheet.dart';
 import 'session.dart';
 import 'style.dart';
@@ -983,6 +984,19 @@ class _Look extends StatelessWidget {
       });
   }
 
+  /// Colours worked out from photos across the night, as one step that undo takes back.
+  Future<void> _auto() async {
+    try {
+      final r = await s.engine.callSlow('auto_look');
+      if (r is Map) {
+        s.edit({'look': r.cast<String, dynamic>()}, label: 'Auto colour');
+        s.settle();
+      }
+    } on EngineError catch (e) {
+      s.notice.value = e.message;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = m.look;
@@ -1003,6 +1017,14 @@ class _Look extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Part('Colour', [
+          ColourHistogram(s, l),
+          Row(
+            children: [
+              FilledButton.icon(onPressed: _auto, icon: const Icon(Icons.auto_fix_high, size: 18), label: const Text('Auto')),
+              const SizedBox(width: 10),
+              const Expanded(child: Quiet('Sets the sliders from photos across the night. Undo brings yours back.')),
+            ],
+          ),
           Wrap(
             spacing: 6,
             runSpacing: 6,
