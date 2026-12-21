@@ -119,6 +119,24 @@ pub fn rife(tool: PathBuf) -> Maker {
     })
 }
 
+/// What went wrong, in words for someone who does not know the program.
+pub fn plain(e: &anyhow::Error) -> String {
+    let raw = format!("{e:#}").to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| raw.contains(w));
+    if has(&["out of device memory", "out of memory", "vkallocate"]) {
+        "The graphics card ran out of memory."
+    } else if has(&["vkcreate", "vulkan", "gpu", "device lost"]) {
+        "The graphics card could not run it."
+    } else if has(&["could not start"]) {
+        "The AI program is missing or could not start."
+    } else if has(&["too long"]) {
+        "It took too long and was stopped."
+    } else {
+        "It stopped with an error."
+    }
+    .into()
+}
+
 /// Makes made picture `i` at full size from its two photos, then its preview.
 pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicBool) -> Result<()> {
     let (a, b, t) = made_of(i).context("not a made picture")?;
@@ -161,6 +179,20 @@ pub(crate) mod tests {
             std::fs::write(out, jpeg::encode(&px, x.w, x.h, 95)?)?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn problems_are_said_plainly() {
+        for (raw, said) in [
+            ("vkCreateInstance failed -9", "The graphics card could not run it."),
+            ("no Vulkan device", "The graphics card could not run it."),
+            ("vkAllocateMemory failed -2: out of device memory", "The graphics card ran out of memory."),
+            ("The in-betweener could not start.: program not found", "The AI program is missing or could not start."),
+            ("The in-betweener took too long and was stopped.", "It took too long and was stopped."),
+            ("decode image a.jpg failed", "It stopped with an error."),
+        ] {
+            assert_eq!(plain(&anyhow::anyhow!("{raw}")), said, "{raw}");
+        }
     }
 
     #[test]

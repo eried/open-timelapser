@@ -440,7 +440,9 @@ fn a_failing_maker_falls_back_to_motion() {
     r.forget();
     r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}}}));
     let f = r.wait("ai failed", |v| v["event"] == "ai" && v["state"] == "failed");
-    assert!(f["message"].as_str().unwrap().contains("no Vulkan device"), "{f}");
+    // Said plainly, with the program's own words kept for anyone who asks.
+    assert_eq!(f["message"], "The graphics card could not run it.", "{f}");
+    assert!(f["detail"].as_str().unwrap().contains("no Vulkan device"), "{f}");
     r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
     // Another edit does not try again and again.
     r.go(json!({"op": "edit", "patch": {"name": "x"}}));
@@ -468,6 +470,16 @@ fn stop_ends_making() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(ai_events(&r, "running").is_empty());
     assert_eq!(made_files(&r), n);
+    assert_eq!(r.go(json!({"op": "project"}))["ai_stopped"], true);
+    // Resume carries on with the rest.
+    r.go(json!({"op": "ai_resume"}));
+    let until = Instant::now() + Duration::from_secs(20);
+    while made_files(&r) < 20 {
+        assert!(Instant::now() < until, "{} made", made_files(&r));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    r.wait("ai idle", |v| v["event"] == "ai" && v["state"] == "idle");
+    assert_eq!(r.go(json!({"op": "project"}))["ai_stopped"], false);
 }
 
 #[test]
@@ -486,6 +498,8 @@ fn export_makes_missing_pictures_first() {
     let prep: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["event"] == "export" && v["state"] == "preparing").cloned().collect();
     assert!(prep.iter().any(|v| v["total"] == 1), "{prep:?}");
     assert_eq!(made_files(&r), 2);
+    // The preview uses them straight away, not at the next edit.
+    assert_eq!(r.go(json!({"op": "project"}))["ai_wanted"], 0);
 }
 
 #[test]
@@ -596,7 +610,8 @@ fn the_gap_explorer_still_shows_fade_and_motion_when_the_ai_fails() {
     let v = r.go(json!({"op": "gap_look", "at": 5, "k": 0.5, "w": 320, "h": 180}));
     assert!(v["files"]["blend"].is_string() && v["files"]["motion"].is_string(), "{v}");
     assert!(v["files"].get("ai").is_none(), "{v}");
-    assert!(v["ai_problem"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+    assert_eq!(v["ai_problem"], "The graphics card could not run it.", "{v}");
+    assert!(v["ai_detail"].as_str().unwrap().contains("vkCreateInstance"), "{v}");
 }
 
 /// Never finishes a picture until told to stop.

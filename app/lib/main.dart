@@ -171,6 +171,11 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) => Notices(
     _session.notice,
+    detail: () {
+      final d = _session.noticeDetail;
+      _session.noticeDetail = null;
+      return d;
+    },
     child: SafeArea(
       child: ListenableBuilder(listenable: _session, builder: (context, _) => _session.model == null ? Home(_session) : Editor(_session)),
     ),

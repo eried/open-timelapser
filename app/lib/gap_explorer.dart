@@ -29,6 +29,7 @@ class _GapExplorerState extends State<GapExplorer> {
   Map<String, String> _files = {};
   bool _looking = false;
   String? _problem;
+  String? _detail;
 
   @override
   void initState() {
@@ -45,6 +46,7 @@ class _GapExplorerState extends State<GapExplorer> {
       _files = Map<String, String>.from(r['files'] as Map);
       final why = r['ai_problem'];
       _problem = why == null ? null : 'The AI picture could not be made, so only Fade and Motion are shown. $why';
+      _detail = r['ai_detail'] as String?;
     } on EngineError catch (e) {
       _problem = e.message;
     }
@@ -93,7 +95,10 @@ class _GapExplorerState extends State<GapExplorer> {
               if (_problem != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13)),
+                  child: Tooltip(
+                    message: _detail ?? '',
+                    child: Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13)),
+                  ),
                 ),
               const SizedBox(height: 10),
               Row(

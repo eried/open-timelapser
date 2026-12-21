@@ -189,13 +189,7 @@ class _PhotoManagerState extends State<PhotoManager> {
 
   /// AI pictures between the picked photos, or none.
   Widget _smoothMenu(Model m, List<int> chosen) {
-    void set(int per) {
-      final (from, to) = (chosen.first, chosen.last);
-      final keep = [for (final r in _ranges(m)) if ((r['to'] as int) < from || (r['from'] as int) > to) r];
-      s.edit({
-        'smooth': [...keep, if (per > 0) {'from': from, 'to': to, 'per': per}],
-      });
-    }
+    void set(int per) => s.edit({'smooth': smoothRanges(_ranges(m), chosen.first, chosen.last, per)});
 
     return PopupMenuButton<int>(
       tooltip: 'Make AI pictures between these photos, for smoother slow parts',
@@ -367,4 +361,24 @@ class _PhotoManagerState extends State<PhotoManager> {
       ],
     );
   }
+}
+
+/// Smoothing ranges after giving photos `from` to `to` `per` AI pictures between each two
+/// (0 for none). Parts of earlier ranges outside them are kept. One photo means between it
+/// and the next.
+List<Map<String, dynamic>> smoothRanges(List<Map<String, dynamic>> old, int from, int to, int per) {
+  if (to <= from) to = from + 1;
+  final out = <Map<String, dynamic>>[];
+  for (final r in old) {
+    final (a, b) = (r['from'] as int, r['to'] as int);
+    if (b <= from || a >= to) {
+      out.add(r);
+      continue;
+    }
+    if (a < from) out.add({...r, 'to': from});
+    if (b > to) out.add({...r, 'from': to});
+  }
+  if (per > 0) out.add({'from': from, 'to': to, 'per': per});
+  out.sort((x, y) => (x['from'] as int).compareTo(y['from'] as int));
+  return out;
 }

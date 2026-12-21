@@ -174,6 +174,9 @@ class Session extends ChangeNotifier {
 
   /// Anything the user should read. Cleared when shown.
   final notice = ValueNotifier<String?>(null);
+
+  /// More about the next notice, shown only when asked for. Set before [notice].
+  String? noticeDetail;
   final status = ValueNotifier(const Status());
   final export = ValueNotifier(const ExportState());
   final ai = ValueNotifier(const AiState());
@@ -257,6 +260,7 @@ class Session extends ChangeNotifier {
             ai.value = AiState(running: true, done: e['done'] as int, total: e['total'] as int);
           case 'failed':
             final why = (e['message'] as String).trim();
+            noticeDetail = e['detail'] as String?;
             notice.value = 'AI in-betweens could not be made. $why${why.endsWith('.') ? '' : '.'} Motion is shown instead.';
           default:
             ai.value = const AiState();

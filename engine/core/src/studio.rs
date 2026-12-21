@@ -357,6 +357,10 @@ impl Inner {
             "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect(), arg(v, "folder")?)?,
             "gap_look" => return self.gap_look(v),
             "ai_stop" => self.ai.lock().unwrap().stop.store(true, Ordering::Relaxed),
+            "ai_resume" => {
+                self.ai.lock().unwrap().stopped_at = None;
+                self.start_ai();
+            }
             "export_cancel" => {
                 if let Some(c) = self.export.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
@@ -654,7 +658,7 @@ impl Inner {
                     if g.run == run {
                         g.failed.extend(todo);
                         drop(g);
-                        self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                        self.emit(json!({"event": "ai", "state": "failed", "message": crate::ai::plain(&e), "detail": format!("{e:#}")}));
                     }
                     break;
                 }
@@ -872,6 +876,7 @@ impl Inner {
                     v["pictures"] = t.slots.len().into();
                     v["closed_gaps"] = t.closed_gaps.into();
                     v["ai_wanted"] = t.wanted_ai().len().into();
+                    v["ai_stopped"] = (!t.wanted_ai().is_empty() && self.ai.lock().unwrap().stopped_at.is_some()).into();
                     v["gaps"] = t.gaps.iter().map(|g| json!({"at": g.0, "len": g.1, "filled": g.2, "how": p.gaps.get(&(g.0 as u32))})).collect();
                 }
                 Err(e) => v["problem"] = e.as_str().into(),
@@ -1013,13 +1018,15 @@ impl Inner {
                         return;
                     }
                     self.ai.lock().unwrap().failed.extend(want[k..].iter().copied());
-                    self.emit(json!({"event": "ai", "state": "failed", "message": format!("{e:#}")}));
+                    self.emit(json!({"event": "ai", "state": "failed", "message": crate::ai::plain(&e), "detail": format!("{e:#}")}));
                     return;
                 }
             }
         }
         if !want.is_empty() {
             self.emit(json!({"event": "export", "state": "preparing", "done": want.len(), "total": want.len()}));
+            // The preview shows them too.
+            let _ = self.refresh(false);
         }
     }
 
@@ -1057,9 +1064,11 @@ impl Inner {
                 });
                 if let Err(e) = r {
                     self.ai.lock().unwrap().failed.extend(ids);
-                    problem = Some(format!("{e:#}"));
+                    problem = Some(e);
                     continue;
                 }
+                // If the gap already uses AI, the preview shows them too.
+                let _ = self.refresh(false);
             }
             let pic = export::still(&self.gpu, &p, &a, &cache, f, size)?;
             let file = cache.join(format!("gap-{name}-{:x}.jpg", crate::render::shot::hash(&(at, k.to_bits(), size, name, std::time::SystemTime::now()))));
@@ -1074,8 +1083,9 @@ impl Inner {
             files.insert(name.into(), json!(file));
         }
         let mut v = json!({"files": files});
-        if let Some(m) = problem {
-            v["ai_problem"] = json!(m);
+        if let Some(e) = problem {
+            v["ai_problem"] = json!(crate::ai::plain(&e));
+            v["ai_detail"] = json!(format!("{e:#}"));
         }
         Ok(v)
     }

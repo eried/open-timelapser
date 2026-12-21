@@ -21,6 +21,10 @@ class FakeEngine implements Engine {
   /// Whether the AI in-betweener is there.
   bool ai = false;
 
+  /// AI pictures still wanted, and whether making them was stopped.
+  int aiWanted = 0;
+  bool aiStopped = false;
+
   Json edit = {
     'name': 'First night',
     'decisions': <String, dynamic>{},
@@ -91,7 +95,7 @@ class FakeEngine implements Engine {
       case 'project':
         return {
           'edit': edit, 'set': set(), 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
-          'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': 0,
+          'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
           ],

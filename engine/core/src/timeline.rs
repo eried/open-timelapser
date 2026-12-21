@@ -161,7 +161,8 @@ impl Timeline {
             let mut ids = vec![];
             for (i, s) in t.slots.iter().enumerate() {
                 match (*s, t.slots.get(i + 1)) {
-                    (Slot::Fill { a, b, t: k }, _) if k > 0.0 && t.uses_ai(a) => ids.push(crate::ai::made_id(a, b, k)),
+                    // Flow from photo to photo draws gaps its own way.
+                    (Slot::Fill { a, b, t: k }, _) if k > 0.0 && t.uses_ai(a) && t.blend != Blend::Flow => ids.push(crate::ai::made_id(a, b, k)),
                     (Slot::Real(a), Some(&Slot::Real(b))) => {
                         if let Some(per) = t.smooth_per(a, b) {
                             ids.extend((1..=per).map(|j| crate::ai::made_id(a, b, j as f32 / (per + 1) as f32)));
@@ -187,7 +188,11 @@ impl Timeline {
     }
 
     /// How many AI pictures go between these two photos, if they are smoothed.
+    /// Only next to each other, and only where photos fade into each other.
     fn smooth_per(&self, a: usize, b: usize) -> Option<usize> {
+        if b != a + 1 || self.blend != Blend::Crossfade {
+            return None;
+        }
         self.smooth.iter().rev().find(|r| a >= r.from as usize && b <= r.to as usize).map(|r| r.per as usize)
     }
 
@@ -934,6 +939,31 @@ pub(crate) mod tests {
         assert!(Timeline::build(&p, &a).unwrap().wanted_ai().is_empty());
         p.gap = Some(GapMethod::Blend);
         assert!(Timeline::build_with(&p, &a, &|_| false, true).unwrap().wanted_ai().is_empty());
+    }
+
+    #[test]
+    fn ai_pictures_are_wanted_only_where_they_are_shown() {
+        let want = |p: &Project, a: &Analysis| Timeline::build_with(p, a, &|_| false, true).unwrap().wanted_ai().len();
+        // Flow from photo to photo never shows gap pictures; the others do.
+        let (mut p, a) = ai_gap();
+        p.gaps.insert(10, GapChoice::Ai);
+        for (b, n) in [(Blend::Crossfade, 2), (Blend::Hold, 2), (Blend::Trail, 2), (Blend::Flow, 0)] {
+            p.blend = b;
+            assert_eq!(want(&p, &a), n, "{b:?}");
+        }
+        // Smoothing shows only with Crossfade.
+        let (mut p, a) = project(40);
+        p.smooth = vec![Smooth { from: 10, to: 20, per: 1 }];
+        assert_eq!(want(&p, &a), 10);
+        p.blend = Blend::Hold;
+        assert_eq!(want(&p, &a), 0);
+        // Not across a gap that is skipped, where time jumps.
+        p.blend = Blend::Crossfade;
+        p.decisions.insert(15, false);
+        p.gaps.insert(15, GapChoice::Close);
+        let t = Timeline::build_with(&p, &a, &|_| false, true).unwrap();
+        assert!(t.wanted_ai().iter().all(|&i| { let (x, y, _) = crate::ai::made_of(i).unwrap(); y == x + 1 }), "{:?}", t.wanted_ai().iter().map(|&i| crate::ai::made_of(i)).collect::<Vec<_>>());
+        assert_eq!(t.wanted_ai().len(), 8);
     }
 
     #[test]

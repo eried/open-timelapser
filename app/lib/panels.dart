@@ -239,17 +239,25 @@ class AiProgress extends StatelessWidget {
   const AiProgress(this.s, {super.key});
   final Session s;
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<AiState>(
-    valueListenable: s.ai,
-    builder: (context, a, _) => !a.running
-        ? const SizedBox.shrink()
-        : Row(
-            children: [
-              Flexible(child: Quiet('Making AI in-betweens, ${a.done} of ${a.total}')),
-              const SizedBox(width: 8),
-              TextButton(onPressed: () => s.run('ai_stop'), child: const Text('Stop')),
-            ],
-          ),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([s, s.ai]),
+    builder: (context, _) {
+      final a = s.ai.value;
+      final raw = s.model?.raw ?? const {};
+      final (text, button, op) = a.running
+          ? ('Making AI in-betweens, ${a.done} of ${a.total}', 'Stop', 'ai_stop')
+          : raw['ai_stopped'] == true
+          ? ('AI in-betweens stopped, ${raw['ai_wanted']} left', 'Resume', 'ai_resume')
+          : (null, '', '');
+      if (text == null) return const SizedBox.shrink();
+      return Row(
+        children: [
+          Flexible(child: Quiet(text)),
+          const SizedBox(width: 8),
+          TextButton(onPressed: () => s.run(op), child: Text(button)),
+        ],
+      );
+    },
   );
 }
 
@@ -861,7 +869,9 @@ class _Pace extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            Expanded(child: Text('${m.rate.toStringAsFixed(1)} photos a second', style: TextStyle(fontSize: 13, color: Tone.fog).merge(digits))),
+            Expanded(
+              child: Text('${m.rate.toStringAsFixed(1)} photos a second', style: TextStyle(fontSize: 13, color: Tone.fog).merge(digits)),
+            ),
           ],
         ),
         Dial(
@@ -1118,11 +1128,7 @@ class _Look extends StatelessWidget {
           ColourHistogram(s, l),
           const SizedBox(height: 8),
           // Auto is worked out from the photos; the others are fixed looks.
-          Choice<String>(
-            {'Auto': 'Auto', for (final k in looks.keys) k: k},
-            _current(l),
-            (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look'),
-          ),
+          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look')),
           const SizedBox(height: 4),
           dial('Exposure', 'exposure', 3),
           dial('Contrast', 'contrast', 1),
@@ -1203,12 +1209,7 @@ class _Effects extends StatelessWidget {
             onChanged: (v) => set({'denoise': v.round()}, 'denoise'),
             onEnd: s.settle,
           ),
-          Toggle(
-            'Remove people and cars passing by',
-            fx['remove_passing'] as bool,
-            (v) => set({'remove_passing': v}),
-            note: 'Below the horizon, whatever is gone again soon',
-          ),
+          Toggle('Remove people and cars passing by', fx['remove_passing'] as bool, (v) => set({'remove_passing': v}), note: 'Below the horizon, whatever is gone again soon'),
           if (fx['remove_passing'] == true) ...[
             Dial(
               label: 'Removes what stays less than',

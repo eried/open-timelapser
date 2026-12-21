@@ -397,8 +397,11 @@ class RateSlider extends StatelessWidget {
 
 /// Shows notices from anywhere in the app at the bottom of the window.
 class Notices extends StatefulWidget {
-  const Notices(this.notice, {super.key, required this.child});
+  const Notices(this.notice, {super.key, this.detail, required this.child});
   final ValueNotifier<String?> notice;
+
+  /// Takes what more there is to say about the notice being shown, if anything.
+  final String? Function()? detail;
   final Widget child;
   @override
   State<Notices> createState() => _NoticesState();
@@ -420,12 +423,32 @@ class _NoticesState extends State<Notices> {
   void _show() {
     final text = widget.notice.value;
     if (text == null) return;
+    final more = widget.detail?.call();
     scheduleMicrotask(() {
       if (!mounted || widget.notice.value == null) return;
       widget.notice.value = null;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(text), width: 460, duration: const Duration(seconds: 6)));
+        ..showSnackBar(
+          SnackBar(
+            content: Text(text),
+            width: 460,
+            duration: Duration(seconds: more == null ? 6 : 10),
+            action: more == null
+                ? null
+                : SnackBarAction(
+                    label: 'Details',
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (c) => AlertDialog(
+                        title: const Text('Details'),
+                        content: SelectableText(more),
+                        actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('Close'))],
+                      ),
+                    ),
+                  ),
+          ),
+        );
     });
     if (kDebugMode) debugPrint(text);
   }

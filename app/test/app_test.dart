@@ -493,6 +493,19 @@ void main() {
     expect(e.edit['smooth'], isEmpty);
   });
 
+  test('smoothing ranges are trimmed, split and joined, never lost', () {
+    Map<String, int> r(int from, int to, int per) => {'from': from, 'to': to, 'per': per};
+    // One photo means between it and the next.
+    expect(smoothRanges([], 5, 5, 3), [r(5, 6, 3)]);
+    // A new amount inside a range splits it around the new part.
+    expect(smoothRanges([r(10, 30, 1)], 15, 15, 3), [r(10, 15, 1), r(15, 16, 3), r(16, 30, 1)]);
+    // No smoothing on part of a range keeps the rest.
+    expect(smoothRanges([r(10, 30, 1)], 20, 30, 0), [r(10, 20, 1)]);
+    expect(smoothRanges([r(10, 30, 1)], 5, 12, 0), [r(12, 30, 1)]);
+    // Ranges elsewhere stay as they are.
+    expect(smoothRanges([r(1, 3, 7), r(10, 30, 1)], 10, 30, 0), [r(1, 3, 7)]);
+  });
+
   testWidgets('no AI smoothing without the in-betweener', (t) async {
     await start(t);
     await t.sendKeyEvent(LogicalKeyboardKey.keyM);
@@ -538,12 +551,32 @@ void main() {
     await t.tap(find.text('Stop'));
     await t.pump();
     expect(e.made('ai_stop'), isNotEmpty);
+    e
+      ..aiWanted = 3
+      ..aiStopped = true;
     e.emit({'event': 'ai', 'state': 'idle', 'done': 1});
-    await t.pump();
+    await t.pumpAndSettle();
     expect(find.textContaining('Making AI'), findsNothing);
-    e.emit({'event': 'ai', 'state': 'failed', 'message': 'No Vulkan device.'});
+    // Stopped, with a way to carry on.
+    expect(find.text('AI in-betweens stopped, 3 left'), findsOneWidget);
+    await t.tap(find.text('Resume'));
     await t.pump();
-    expect(find.textContaining('AI in-betweens could not be made. No Vulkan device. Motion is shown instead.'), findsOneWidget);
+    expect(e.made('ai_resume'), isNotEmpty);
+    e
+      ..aiWanted = 0
+      ..aiStopped = false;
+    e.emit({'event': 'ai', 'state': 'idle', 'done': 3});
+    await t.pumpAndSettle();
+    expect(find.text('Resume'), findsNothing);
+    e.emit({'event': 'ai', 'state': 'failed', 'message': 'The graphics card could not run it.', 'detail': 'vkCreateInstance failed -9'});
+    await t.pump();
+    expect(find.textContaining('AI in-betweens could not be made. The graphics card could not run it. Motion is shown instead.'), findsOneWidget);
+    expect(find.textContaining('vkCreateInstance'), findsNothing);
+    // The program's own words, for anyone who wants them.
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Details'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('vkCreateInstance failed -9'), findsOneWidget);
   });
 
   testWidgets('clock: formats, font, handles on the picture', (t) async {
