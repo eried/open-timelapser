@@ -136,9 +136,9 @@ pub type Aim = Option<crate::timeline::Camera>;
 pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
     let f = tl.photo_at(t);
     let cam = aim.unwrap_or_else(|| tl.camera(f));
-    let turn = |i: usize| tl.poses[i].mat();
+    let turn = |i: usize| tl.turn(i);
     // Factors were measured on stored values; light is mixed in linear space.
-    let gain = |i: usize| tl.gains[i].map(|g| g.powf(2.2));
+    let gain = |i: usize| tl.gain(i).map(|g| g.powf(2.2));
     let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(frame), turn: turn(frame), warp: None, kind };
 
     let base = tl.layers(t);

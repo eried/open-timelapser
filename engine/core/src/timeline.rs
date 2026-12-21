@@ -5,7 +5,7 @@ use crate::align::WEAK;
 use crate::analyze::{judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
 use crate::project::{AlignMode, Blend, GapChoice, Join, Pace, Project, Sample};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use crate::rot::Pose;
 use anyhow::{bail, Result};
 
@@ -69,6 +69,11 @@ pub struct Timeline {
     /// Every gap in the section: first missing photo, how many, and whether it is filled.
     pub gaps: Vec<(usize, usize, bool)>,
     gap: GapMethod,
+    /// Whether the AI in-betweener is there.
+    ai: bool,
+    /// AI pictures that exist, and those still to make, in order.
+    made: HashSet<usize>,
+    want: Vec<usize>,
     gap_each: BTreeMap<u32, GapChoice>,
     blend: Blend,
     segments: Vec<Segment>,
@@ -97,6 +102,11 @@ struct Over {
 
 impl Timeline {
     pub fn build(p: &Project, a: &Analysis) -> Result<Timeline> {
+        Self::build_with(p, a, None)
+    }
+
+    /// With the AI in-betweener, `made` says which of its pictures exist.
+    pub fn build_with(p: &Project, a: &Analysis, made: Option<&dyn Fn(usize) -> bool>) -> Result<Timeline> {
         let n = a.stats.len().min(p.set.files.len());
         let mut verdicts = judge(&a.stats[..n], &a.matches[..n.min(a.matches.len())], p.threshold);
         // Photos not read yet are simply not there yet.
@@ -125,7 +135,7 @@ impl Timeline {
         for s in &slow {
             starts.push(starts.last().unwrap() + s / rate as f64);
         }
-        Ok(Timeline {
+        let mut t = Timeline {
             poses: corrections(p, a, n),
             gains: if p.light.preset == crate::analyze::LightPreset::Off { vec![[1.0; 3]; n] } else { crate::analyze::gains_with(&a.stats[..n], &calm, &p.light.recipe(), p.light.strength) },
             segments: segments(p),
@@ -137,13 +147,63 @@ impl Timeline {
             rate,
             closed_gaps,
             gaps,
-            gap: p.gap.or(a.gap).unwrap_or(GapMethod::Blend),
+            gap: p.gap.or(if made.is_some() { Some(GapMethod::Ai) } else { a.gap }).unwrap_or(GapMethod::Blend),
+            ai: made.is_some(),
+            made: HashSet::new(),
+            want: vec![],
             gap_each: p.gaps.clone(),
             blend: p.blend,
             ease: p.ease.max(0.0),
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
             keys: p.keys.clone(),
-        })
+        };
+        if let Some(exists) = made {
+            let ids: Vec<usize> = t.slots.iter().filter_map(|s| match *s {
+                Slot::Fill { a, b, t: k } if k > 0.0 && t.uses_ai(a) => Some(crate::ai::made_id(a, b, k)),
+                _ => None,
+            }).collect();
+            for i in ids {
+                if exists(i) {
+                    t.made.insert(i);
+                } else {
+                    t.want.push(i);
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    /// AI pictures this timeline would show that are not made yet.
+    pub fn wanted_ai(&self) -> Vec<usize> {
+        self.want.clone()
+    }
+
+    fn choice(&self, a: usize) -> Option<GapChoice> {
+        self.gap_each.get(&(a as u32 + 1)).copied()
+    }
+
+    /// Whether the gap after photo `a` is filled by AI pictures.
+    fn uses_ai(&self, a: usize) -> bool {
+        self.ai && self.choice(a).map_or(self.gap == GapMethod::Ai, |c| c == GapChoice::Ai)
+    }
+
+    /// Reference world to photo, for a photo or a made picture between two.
+    pub fn turn(&self, i: usize) -> crate::rot::M3 {
+        match crate::ai::made_of(i) {
+            Some((a, b, t)) => {
+                let (p, q) = (self.poses[a], self.poses[b]);
+                Pose::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.z + (q.z - p.z) * t).mat()
+            }
+            None => self.poses[i].mat(),
+        }
+    }
+
+    /// Light factors as shown, for a photo or a made picture between two.
+    pub fn gain(&self, i: usize) -> [f32; 3] {
+        match crate::ai::made_of(i) {
+            Some((a, b, t)) => std::array::from_fn(|c| self.gains[a][c] + (self.gains[b][c] - self.gains[a][c]) * t),
+            None => self.gains[i],
+        }
     }
 
     pub fn duration(&self) -> f64 {
@@ -187,9 +247,17 @@ impl Timeline {
         match self.slots[i] {
             Slot::Real(f) => out.push(Layer { frame: f, weight: w, warp: None }),
             Slot::Fill { a, b, t } => {
-                let motion = match self.gap_each.get(&(a as u32 + 1)) {
-                    Some(c) => *c == GapChoice::Motion,
-                    None => self.gap == GapMethod::Motion,
+                if self.uses_ai(a) {
+                    let id = crate::ai::made_id(a, b, t);
+                    if self.made.contains(&id) {
+                        out.push(Layer { frame: id, weight: w, warp: None });
+                        return;
+                    }
+                }
+                // AI pictures not made yet, or no in-betweener: motion stands in.
+                let motion = match self.choice(a) {
+                    Some(c) => matches!(c, GapChoice::Motion | GapChoice::Ai),
+                    None => matches!(self.gap, GapMethod::Motion | GapMethod::Ai),
                 };
                 let warp = |k| motion.then_some(Warp { a, b, k });
                 out.push(Layer { frame: a, weight: w * (1.0 - t), warp: warp(-t) });
@@ -795,6 +863,59 @@ pub(crate) mod tests {
         assert_eq!((t.camera(20.0).yaw, t.camera(50.0).yaw, t.camera(80.0).yaw), (10.0, 50.0, 10.0));
         let jump = (0..990).map(|i| (t.camera(i as f32 / 10.0).yaw - t.camera((i + 1) as f32 / 10.0).yaw).abs()).fold(0.0, f32::max);
         assert!(jump < 1.0, "no jumps at the borders: {jump}");
+    }
+
+    fn ai_gap() -> (Project, Analysis) {
+        let (mut p, a) = project(20);
+        p.decisions.insert(10, false);
+        p.decisions.insert(11, false);
+        (p, a)
+    }
+
+    #[test]
+    fn an_ai_gap_uses_made_pictures_once_they_exist() {
+        let (mut p, a) = ai_gap();
+        p.gaps.insert(10, GapChoice::Ai);
+        let ids = vec![crate::ai::made_id(9, 12, 1.0 / 3.0), crate::ai::made_id(9, 12, 2.0 / 3.0)];
+        let t = Timeline::build_with(&p, &a, Some(&|_| false)).unwrap();
+        assert_eq!(t.wanted_ai(), ids);
+        // Until they are made, motion stands in.
+        let l = t.layers(t.time_of(10.0));
+        assert!(l.iter().all(|l| l.warp.is_some() && !crate::ai::is_made(l.frame)), "{l:?}");
+        let t = Timeline::build_with(&p, &a, Some(&|_| true)).unwrap();
+        assert!(t.wanted_ai().is_empty());
+        assert_eq!(t.layers(t.time_of(10.0)), vec![Layer { frame: ids[0], weight: 1.0, warp: None }]);
+        // Without the in-betweener nothing is asked for.
+        assert!(Timeline::build(&p, &a).unwrap().wanted_ai().is_empty());
+    }
+
+    #[test]
+    fn ai_is_the_default_for_short_gaps_only_when_it_is_there() {
+        let (mut p, a) = ai_gap();
+        assert_eq!(Timeline::build_with(&p, &a, Some(&|_| false)).unwrap().wanted_ai().len(), 2);
+        assert!(Timeline::build(&p, &a).unwrap().wanted_ai().is_empty());
+        p.gap = Some(GapMethod::Blend);
+        assert!(Timeline::build_with(&p, &a, Some(&|_| false)).unwrap().wanted_ai().is_empty());
+    }
+
+    #[test]
+    fn made_pictures_sit_between_their_photos() {
+        let (p, a) = project(20);
+        let mut t = Timeline::build(&p, &a).unwrap();
+        t.poses[9] = Pose::new(0.0, 0.0, 0.0);
+        t.poses[12] = Pose::new(0.0, 30.0, 0.0);
+        t.gains[9] = [1.0; 3];
+        t.gains[12] = [2.0; 3];
+        let i = crate::ai::made_id(9, 12, 1.0 / 3.0);
+        let (got, want) = (t.turn(i), Pose::new(0.0, 10.0, 0.0).mat());
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((got[r][c] - want[r][c]).abs() < 1e-4);
+            }
+        }
+        assert!((t.gain(i)[0] - 4.0 / 3.0).abs() < 1e-4);
+        assert_eq!(t.turn(9), t.poses[9].mat());
+        assert_eq!(t.gain(12), [2.0; 3]);
     }
 
     #[test]

@@ -424,6 +424,8 @@ pub enum GapChoice {
     Hold,
     /// Skip it, so time jumps.
     Close,
+    /// Pictures made by AI from the photo before and after.
+    Ai,
 }
 
 /// How exact the clock is.

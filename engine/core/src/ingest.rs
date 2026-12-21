@@ -32,6 +32,8 @@ pub struct Analysis {
 pub enum GapMethod {
     Blend,
     Motion,
+    /// Pictures made by AI.
+    Ai,
 }
 
 pub fn preview_path(cache: &Path, i: usize) -> PathBuf {
