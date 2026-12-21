@@ -1,4 +1,5 @@
 //! OpenTimelapser engine.
+pub mod ai;
 pub mod align;
 pub mod analyze;
 pub mod audio;

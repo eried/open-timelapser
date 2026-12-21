@@ -1,0 +1,178 @@
+//! In-between pictures made by a small neural network (RIFE), kept in the project cache.
+//!
+//! A made picture has an id like a photo's, with a high bit set, that says which two photos
+//! it sits between and where. The rest of the engine treats it as one more photo.
+
+use crate::catalog::SetInfo;
+use crate::jpeg;
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+pub const MADE: usize = 1 << 62;
+const STEPS: f32 = 10000.0;
+
+/// The id of the picture at `t` (0 to 1) of the way from photo `a` to photo `b`.
+pub fn made_id(a: usize, b: usize, t: f32) -> usize {
+    debug_assert!(b > a && b - a < 1 << 14 && a < 1 << 32);
+    MADE | a << 30 | (b - a) << 16 | (t.clamp(0.0, 1.0) * STEPS).round() as usize
+}
+
+pub fn is_made(i: usize) -> bool {
+    i & MADE != 0
+}
+
+pub fn made_of(i: usize) -> Option<(usize, usize, f32)> {
+    is_made(i).then(|| {
+        let a = (i & !MADE) >> 30;
+        (a, a + (i >> 16 & 0x3fff), (i & 0xffff) as f32 / STEPS)
+    })
+}
+
+/// Where a made picture is kept: full size for export, or preview size for the screen.
+pub fn file(cache: &Path, i: usize, full: bool) -> PathBuf {
+    let (a, b, t) = made_of(i).expect("a made picture");
+    let t4 = (t * STEPS).round() as u32;
+    cache.join("ai").join(format!("{a}-{b}-{t4:04}{}.jpg", if full { ".full" } else { "" }))
+}
+
+/// The in-betweener, when it is installed.
+pub fn tool() -> Option<PathBuf> {
+    static T: OnceLock<Option<PathBuf>> = OnceLock::new();
+    T.get_or_init(|| {
+        let exe = "rife-ncnn-vulkan.exe";
+        let mut places = vec![];
+        if let Some(p) = std::env::var_os("OTL_RIFE") {
+            places.push(PathBuf::from(p));
+        }
+        if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            places.push(d.join("rife").join(exe));
+        }
+        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+            places.push(PathBuf::from(d).join("OpenTimelapser").join("tools").join("rife").join(exe));
+        }
+        places.into_iter().find(|p| p.is_file())
+    })
+    .clone()
+}
+
+/// Makes the picture at `t` between two photo files and writes it to the last path.
+pub type Maker = Arc<dyn Fn(&Path, &Path, f32, &Path) -> Result<()> + Send + Sync>;
+
+pub fn rife(tool: PathBuf) -> Maker {
+    Arc::new(move |a: &Path, b: &Path, t: f32, out: &Path| {
+        let model = tool.parent().unwrap_or(Path::new(".")).join("rife-v4.6");
+        let mut c = std::process::Command::new(&tool);
+        c.arg("-0").arg(a).arg("-1").arg(b).arg("-o").arg(out).arg("-m").arg(&model).arg("-s").arg(format!("{t}"));
+        c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let r = c.output().context("The AI in-betweener could not start.")?;
+        if !out.is_file() {
+            let why = String::from_utf8_lossy(&r.stderr);
+            bail!("The AI in-between could not be made. {}", why.lines().last().unwrap_or("").trim());
+        }
+        Ok(())
+    })
+}
+
+/// Makes made picture `i` at full size from its two photos, then its preview.
+pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize) -> Result<()> {
+    let (a, b, t) = made_of(i).context("not a made picture")?;
+    let (fa, fb) = (&set.files.get(a).context("no such photo")?.path, &set.files.get(b).context("no such photo")?.path);
+    let full = file(cache, i, true);
+    std::fs::create_dir_all(full.parent().unwrap())?;
+    // Written under another name first, so a stopped run never leaves half a picture.
+    let part = full.with_extension("part.jpg");
+    let _ = std::fs::remove_file(&part);
+    maker(fa, fb, t, &part)?;
+    let p = jpeg::preview(&std::fs::read(&part)?).context("The AI in-between could not be read.")?;
+    let prev = file(cache, i, false);
+    std::fs::write(prev.with_extension("part"), jpeg::encode(&p.px, p.w, p.h, 92)?)?;
+    std::fs::rename(&part, &full)?;
+    std::fs::rename(prev.with_extension("part"), &prev)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::FileInfo;
+
+    fn photo(dir: &Path, name: &str, v: u8) -> FileInfo {
+        let (w, h) = (64, 32);
+        let p = dir.join(name);
+        std::fs::write(&p, jpeg::encode(&vec![v; w * h * 3], w, h, 95).unwrap()).unwrap();
+        FileInfo { path: p, size: 0, time_ms: 0, width: w as u32, height: h as u32 }
+    }
+
+    fn set(files: Vec<FileInfo>) -> SetInfo {
+        SetInfo { id: "s".into(), camera: String::new(), stamp: String::new(), files, interval_s: 5.0, is_360: true }
+    }
+
+    /// Mixes the two photos by `t`, as a stand-in for the network.
+    pub(crate) fn mixer() -> Maker {
+        Arc::new(|a: &Path, b: &Path, t: f32, out: &Path| {
+            let (x, y) = (jpeg::decode(&std::fs::read(a)?)?, jpeg::decode(&std::fs::read(b)?)?);
+            let px: Vec<u8> = x.px.iter().zip(&y.px).map(|(p, q)| (*p as f32 * (1.0 - t) + *q as f32 * t).round() as u8).collect();
+            std::fs::write(out, jpeg::encode(&px, x.w, x.h, 95)?)?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn made_ids_round_trip() {
+        for (a, b, t) in [(0, 1, 0.5), (100000, 100003, 0.25), (7, 8, 0.9999)] {
+            let i = made_id(a, b, t);
+            assert!(is_made(i));
+            let (x, y, u) = made_of(i).unwrap();
+            assert_eq!((x, y), (a, b));
+            assert!((u - t).abs() < 1e-4);
+        }
+        assert!(!is_made(5));
+        assert_eq!(made_of(5), None);
+    }
+
+    #[test]
+    fn make_writes_full_and_preview() {
+        let d = tempfile::tempdir().unwrap();
+        let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
+        let cache = d.path().join("cache");
+        let i = made_id(0, 1, 0.5);
+        make(&mixer(), &cache, &s, i).unwrap();
+        assert!(file(&cache, i, true).is_file());
+        let p = jpeg::decode(&std::fs::read(file(&cache, i, false)).unwrap()).unwrap();
+        assert_eq!((p.w, p.h), (64, 32));
+        assert!((p.px[0] as i32 - 120).abs() < 6, "{}", p.px[0]);
+    }
+
+    #[test]
+    fn a_maker_that_writes_nothing_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
+        let none: Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path| Ok(()));
+        assert!(make(&none, &d.path().join("cache"), &s, made_id(0, 1, 0.5)).is_err());
+        assert!(!file(&d.path().join("cache"), made_id(0, 1, 0.5), false).exists());
+    }
+
+    #[test]
+    fn real_rife_makes_a_picture() {
+        let Some(t) = tool() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let mk = |n: &str, v: u8| {
+            let (w, h) = (256, 128);
+            let px: Vec<u8> = (0..w * h).flat_map(|k| [v, ((k % w) as u8).wrapping_add(v), 90]).collect();
+            let p = d.path().join(n);
+            std::fs::write(&p, jpeg::encode(&px, w, h, 95).unwrap()).unwrap();
+            FileInfo { path: p, size: 0, time_ms: 0, width: w as u32, height: h as u32 }
+        };
+        let s = set(vec![mk("a.jpg", 40), mk("b.jpg", 200)]);
+        let i = made_id(0, 1, 0.5);
+        make(&rife(t), &d.path().join("cache"), &s, i).unwrap();
+        let p = jpeg::decode(&std::fs::read(file(&d.path().join("cache"), i, false)).unwrap()).unwrap();
+        assert_eq!((p.w, p.h), (256, 128));
+    }
+}
