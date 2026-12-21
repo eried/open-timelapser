@@ -97,6 +97,14 @@ impl Trail {
     }
 }
 
+/// What a mount filled with a patch shows: a picture over a colour.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Patch {
+    pub picture: Option<std::path::PathBuf>,
+    /// Linear light.
+    pub colour: [f32; 3],
+}
+
 #[derive(Clone, Debug)]
 pub struct Shot {
     pub layers: Vec<ShotLayer>,
@@ -117,6 +125,7 @@ pub struct Shot {
     pub compare: Compare,
     /// Photo position.
     pub at: f32,
+    pub patch: Patch,
 }
 
 impl Shot {
@@ -218,5 +227,9 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         trail,
         compare,
         at: f,
+        patch: Patch {
+            picture: (!p.fx.mount_picture.is_empty()).then(|| p.fx.mount_picture.clone().into()),
+            colour: p.fx.mount_colour.map(|c| c.powf(2.2)),
+        },
     }
 }

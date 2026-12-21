@@ -343,6 +343,10 @@ pub struct Effects {
     /// Direction the car points, in degrees.
     pub mount_turn: f32,
     pub mount_fill: Fill,
+    /// A PNG or JPEG laid flat over the mount when it is filled with a patch. Empty: colour only.
+    pub mount_picture: String,
+    /// Colour of the patch, 0 to 1 as shown.
+    pub mount_colour: [f32; 3],
     /// How far the mount sits off straight down, forward and sideways, in degrees.
     pub mount_shift: [f32; 2],
     pub clock: bool,
@@ -389,6 +393,8 @@ impl Default for Effects {
             mount_length: 2.2,
             mount_turn: 0.0,
             mount_fill: Fill::Ground,
+            mount_picture: String::new(),
+            mount_colour: [0.12, 0.12, 0.12],
             mount_shift: [0.0, 0.0],
             clock: false,
             place: String::new(),
@@ -432,6 +438,8 @@ pub enum Fill {
     BlurDark,
     /// Patches of the ground around it, scattered over the hole so no mirror shows.
     Smart,
+    /// A picture of the user's, or a plain colour, laid flat under the camera.
+    Patch,
 }
 
 /// Photos `from` to `to`, with `per` AI pictures made between each two of them.
@@ -636,6 +644,7 @@ impl Project {
         self.fx.passing_reach = self.fx.passing_reach.clamp(2, 7);
         self.fx.passing_sensitivity = fix(self.fx.passing_sensitivity, 0.0, 1.0, 0.5);
         self.fx.denoise = self.fx.denoise.min(6);
+        self.fx.mount_colour = self.fx.mount_colour.map(|c| fix(c, 0.0, 1.0, 0.12));
         soft(&mut self.view.level_pitch, -45.0, 45.0);
         soft(&mut self.view.level_roll, -45.0, 45.0);
         self.ease = fix(self.ease, 0.0, 500.0, 12.0);

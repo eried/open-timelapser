@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -605,6 +606,38 @@ void main() {
     await t.tap(find.text('Everywhere'));
     await t.pumpAndSettle();
     expect(fx()['trail_sky'], false);
+  });
+
+  testWidgets('own patch over the mount: colour, app logo, none', (t) async {
+    (e.edit['fx'] as Map)['patch_below'] = 30.0;
+    await start(t);
+    await panel(t, PanelKind.effects);
+    Map fx() => e.edit['fx'] as Map;
+    await Scrollable.ensureVisible(t.element(find.text('Your own')), alignment: 0.3);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Your own'));
+    await t.pumpAndSettle();
+    expect(fx()['mount_fill'], 'patch');
+    expect(find.text('No picture, just the colour.'), findsOneWidget);
+    await Scrollable.ensureVisible(t.element(find.text('White')), alignment: 0.3);
+    await t.pumpAndSettle();
+    await t.tap(find.text('White'));
+    await t.pumpAndSettle();
+    expect(fx()['mount_colour'], [0.92, 0.92, 0.92]);
+    await t.runAsync(() async {
+      await t.tap(find.text('App logo'));
+      for (var i = 0; i < 50 && (fx()['mount_picture'] as String).isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await t.pumpAndSettle();
+    final logo = fx()['mount_picture'] as String;
+    expect(logo, endsWith('logo.png'));
+    expect(File(logo).readAsBytesSync().take(4), [0x89, 0x50, 0x4E, 0x47]);
+    expect(find.text('The app logo.'), findsOneWidget);
+    await t.tap(find.text('No picture'));
+    await t.pumpAndSettle();
+    expect(fx()['mount_picture'], '');
   });
 
   testWidgets('clock: formats, font, handles on the picture', (t) async {

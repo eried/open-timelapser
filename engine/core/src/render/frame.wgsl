@@ -11,6 +11,7 @@ struct Params {
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
   fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
   fx3: vec4f,              // trail only above the horizon (1), trail brightness
+  fx4: vec4f,              // mount patch colour, patch picture width over height (0: none)
 }
 struct Layer {
   r: array<vec4f, 3>,      // reference world to photo; w: weight, motion factor, unused
@@ -31,6 +32,7 @@ const NONE = 0xffffffffu;
 @group(0) @binding(6) var lut: texture_3d<f32>;
 @group(0) @binding(7) var overlay: texture_2d<f32>;
 @group(0) @binding(8) var clampy: sampler;
+@group(0) @binding(9) var patch_pic: texture_2d<f32>;
 
 struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) inst: u32 }
 
@@ -147,6 +149,23 @@ fn soft_fill(k: vec3f) -> vec3f {
     sum += w;
   }
   return acc / sum;
+}
+
+// The user's patch: a picture laid flat under the camera, turned with the mount, over a colour.
+fn own_patch(k: vec3f) -> vec3f {
+  let g = ground_xy(k);
+  let along = g.x * sin(P.fx2.x) + g.y * cos(P.fx2.x);
+  let across = g.x * cos(P.fx2.x) - g.y * sin(P.fx2.x);
+  if (P.fx4.w <= 0.0) { return P.fx4.rgb; }
+  // As large as fits inside the covered shape.
+  let wide = tan(0.5 * P.fx0.x) * 2.0 * 0.66;
+  let long = tan(0.5 * min(P.fx0.x * max(P.fx1.w, 1.0), 2.6)) * 2.0 * 0.66;
+  var size = vec2f(wide, wide / P.fx4.w);
+  if (size.y > long) { size = vec2f(long * P.fx4.w, long); }
+  let uv = vec2f(across / size.x + 0.5, 0.5 - along / size.y);
+  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return P.fx4.rgb; }
+  let t = textureSampleLevel(patch_pic, clampy, uv, 0.0);
+  return mix(P.fx4.rgb, t.rgb, t.a);
 }
 
 fn patch_source(d: vec3f, cell: vec2f) -> vec3f {
@@ -285,6 +304,9 @@ fn look(linear: vec3f) -> vec3f {
   if (q < 1.0 && (P.fx2.y == 0.0 || P.fx2.y == 1.0 || P.fx2.y == 3.0)) {
     let keep = select(smoothstep(0.88, 1.0, q), smoothstep(0.35, 0.85, q), P.fx2.y == 0.0);
     c = mix(soft_fill(k0), c, keep);
+  }
+  if (q < 1.0 && P.fx2.y == 5.0) {
+    c = mix(own_patch(k0), c, smoothstep(0.9, 0.97, q));
   }
   if (SMART && P.fx2.y == 4.0 && q < 1.0) {
     let u = ground_xy(k0) / patch_cell() - 0.5;

@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_icon.dart' show writeLogo;
 import 'engine.dart';
 import 'histogram.dart';
 import 'phone_sheet.dart';
@@ -1673,7 +1674,7 @@ class _Mount extends StatelessWidget {
         const Text('Fill with', style: TextStyle(fontSize: 13)),
         const SizedBox(height: 4),
         Choice<String>(
-          const {'ground': 'Ground around it', 'blur': 'Soft', 'dark': 'Black', 'blur_dark': 'Soft black', 'smart': 'Smart fill'},
+          const {'ground': 'Ground around it', 'blur': 'Soft', 'dark': 'Black', 'blur_dark': 'Soft black', 'smart': 'Smart fill', 'patch': 'Your own'},
           (fx['mount_fill'] as String?) ?? 'ground',
           (v) => set({'mount_fill': v}),
         ),
@@ -1682,11 +1683,71 @@ class _Mount extends StatelessWidget {
           'dark' => 'A clean black shape.',
           'blur_dark' => 'A dark, soft shape that fades into the ground.',
           'smart' => 'Rebuilt from the texture of the ground around it, once for the whole video. Takes a few seconds.',
+          'patch' => 'A picture of yours, or a plain colour, laid flat under the camera and turned with the mount.',
           _ => 'The ground around it, folded in at the edge and soft in the middle. Most natural on even ground.',
         }),
+        if (fx['mount_fill'] == 'patch') _OwnPatch(s, fx),
         const Quiet('Look straight down to check it: drag the picture down, or pick Tiny planet.'),
       ],
     ]);
+  }
+}
+
+/// A picture and a colour for the patch over the mount.
+class _OwnPatch extends StatelessWidget {
+  const _OwnPatch(this.s, this.fx);
+  final Session s;
+  final Json fx;
+
+  static const colours = {
+    'black': [0.02, 0.02, 0.02],
+    'grey': [0.12, 0.12, 0.12],
+    'white': [0.92, 0.92, 0.92],
+    'amber': [0.95, 0.68, 0.29],
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    void set(Json v) => s.edit({'fx': v});
+    final picture = (fx['mount_picture'] as String?) ?? '';
+    final c = [
+      for (final v in (fx['mount_colour'] as List?) ?? const [0.12, 0.12, 0.12]) num_(v).toDouble(),
+    ];
+    double far(List<double> a) => [for (var i = 0; i < 3; i++) (a[i] - c[i]).abs()].reduce(math.max);
+    final colour = colours.entries.firstWhere((e) => far(e.value) < 0.02, orElse: () => const MapEntry('', [])).key;
+    final name = picture.isEmpty ? 'No picture, just the colour.' : (picture.endsWith('logo.png') ? 'The app logo.' : picture.split(RegExp(r'[\\/]')).last);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 6),
+        Quiet(name),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            SmallButton('Picture', () async {
+              final f = await openFile(
+                acceptedTypeGroups: const [
+                  XTypeGroup(label: 'Pictures', extensions: ['png', 'jpg', 'jpeg']),
+                ],
+              );
+              if (f != null) set({'mount_picture': f.path});
+            }, icon: Icons.image_outlined),
+            SmallButton('App logo', () async {
+              final folder = (s.model?.raw['cache'] as String?) ?? Directory.systemTemp.path;
+              await Directory(folder).create(recursive: true);
+              set({'mount_picture': await writeLogo(folder)});
+            }),
+            if (picture.isNotEmpty) SmallButton('No picture', () => set({'mount_picture': ''})),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text('Colour', style: TextStyle(fontSize: 13)),
+        const SizedBox(height: 4),
+        Choice<String>(const {'black': 'Black', 'grey': 'Grey', 'white': 'White', 'amber': 'Amber'}, colour, (v) => set({'mount_colour': colours[v]})),
+      ],
+    );
   }
 }
 

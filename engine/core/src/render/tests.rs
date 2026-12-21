@@ -32,6 +32,7 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         trail: None,
         compare: Compare::Off,
         at: 0.0,
+        patch: Default::default(),
     }
 }
 fn draw(r: &mut Renderer, s: &Shot, w: u32, h: u32) -> Rgb {
@@ -475,5 +476,67 @@ fn soft_and_ground_fills_have_no_point_in_the_middle() {
         // Near the edge it is the ground just outside, and the mount is gone.
         let e = at(&o, 256, 474);
         assert!(e[0] > e[2] + 60 && e[1] < 120, "fill {fill}: {e:?}");
+    }
+}
+
+/// A PNG file, uncompressed, for tests.
+fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let chunk = |out: &mut Vec<u8>, kind: &[u8], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut c = kind.to_vec();
+        c.extend(data);
+        out.extend(&c);
+        out.extend(crc32fast::hash(&c).to_be_bytes());
+    };
+    let mut raw = vec![];
+    for row in rgba.chunks(w as usize * 4) {
+        raw.push(0);
+        raw.extend(row);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for x in &raw {
+        a = (a + *x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    let mut z = vec![0x78, 0x01];
+    for (k, part) in raw.chunks(65535).enumerate() {
+        z.push((k == raw.len().div_ceil(65535) - 1) as u8);
+        z.extend((part.len() as u16).to_le_bytes());
+        z.extend((!(part.len() as u16)).to_le_bytes());
+        z.extend(part);
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut head = w.to_be_bytes().to_vec();
+    head.extend(h.to_be_bytes());
+    head.extend([8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &head);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[test]
+fn own_patch_shows_a_colour_or_a_picture() {
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    let mut px = flat(1024, 512, [90, 80, 70]);
+    px[1024 * 4 * 480..].fill(255);
+    r.photos.put(&gpu(), 0, &px, &[]);
+    let d = tempfile::tempdir().unwrap();
+    // Green in the middle, see-through around it, so the colour shows there.
+    let (w, h) = (64u32, 64u32);
+    let rgba: Vec<u8> = (0..w * h).flat_map(|i| if (i % w).abs_diff(32) < 16 && (i / w).abs_diff(32) < 16 { [20, 220, 20, 255] } else { [0, 0, 0, 0] }).collect();
+    let pic = d.path().join("logo.png");
+    std::fs::write(&pic, png(w, h, &rgba)).unwrap();
+    for (picture, want) in [(None, [200, 25, 25]), (Some(pic.clone()), [20, 220, 20])] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        s.cover = 14.0;
+        s.cover_shape = [1.0, 0.0, 5.0, 0.0, 0.0];
+        s.patch = shot::Patch { picture, colour: [0.58, 0.01, 0.01] };
+        let o = draw(&mut r, &s, 1024, 512);
+        assert!(near(at(&o, 500, 511), want, 30), "{:?}", at(&o, 500, 511));
+        // Around the picture, the colour; at the edge, the ground again.
+        assert!(near(at(&o, 500, 482), [200, 25, 25], 40), "{:?}", at(&o, 500, 482));
+        assert!(near(at(&o, 500, 471), [90, 80, 70], 25), "{:?}", at(&o, 500, 471));
     }
 }

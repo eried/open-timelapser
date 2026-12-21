@@ -149,6 +149,7 @@ struct Params {
     fx1: [f32; 4],
     fx2: [f32; 4],
     fx3: [f32; 4],
+    fx4: [f32; 4],
 }
 
 #[repr(C)]
@@ -240,6 +241,7 @@ impl Pipes {
                 tex(6, Dim::D3),
                 tex(7, Dim::D2),
                 smp(8),
+                tex(9, Dim::D2),
             ],
         });
         let small_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex(0, Dim::D2), smp(1)] });
@@ -284,6 +286,8 @@ pub struct Renderer {
     trail_key: u64,
     lut: (Option<String>, wgpu::Texture),
     overlay: (u64, wgpu::Texture),
+    /// The picture of a mount patch: which file, and its width over height (0: none).
+    patch: (Option<std::path::PathBuf>, wgpu::Texture, f32),
     empty: wgpu::Texture,
 }
 
@@ -302,6 +306,7 @@ impl Renderer {
             trail_key: 0,
             lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
             overlay: (0, target(1, 1, F::Rgba8Unorm)),
+            patch: (None, target(1, 1, F::Rgba8UnormSrgb), 0.0),
             empty: target(1, 1, F::Rgba8UnormSrgb),
             gpu,
         }
@@ -339,6 +344,21 @@ impl Renderer {
     }
 
     /// Text and other drawings on top, with colour already multiplied by alpha.
+    /// Width over height of the patch picture, loading it when it changed. 0 when there is none
+    /// or it cannot be read.
+    fn patch_aspect(&mut self, p: &shot::Patch) -> f32 {
+        if self.patch.0 != p.picture {
+            self.patch.0 = p.picture.clone();
+            self.patch.2 = 0.0;
+            if let Some((w, h, px)) = p.picture.as_deref().and_then(|f| crate::jpeg::picture(f).ok()) {
+                self.patch.1 = self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+                self.gpu.queue.write_texture(self.patch.1.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, self.patch.1.size());
+                self.patch.2 = w as f32 / h as f32;
+            }
+        }
+        self.patch.2
+    }
+
     pub fn set_overlay(&mut self, key: u64, make: impl FnOnce() -> (u32, u32, Vec<u8>)) {
         if self.overlay.0 == key {
             return;
@@ -460,7 +480,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let v = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let (tv, lv, ov) = (v(trail), v(&self.lut.1), v(&self.overlay.1));
+        let (tv, lv, ov, pv) = (v(trail), v(&self.lut.1), v(&self.overlay.1), v(&self.patch.1));
         let e = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         use wgpu::BindingResource::{Sampler, TextureView};
         d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -476,6 +496,7 @@ impl Renderer {
                 e(6, TextureView(&lv)),
                 e(7, TextureView(&ov)),
                 e(8, Sampler(&self.gpu.pipes().clamp)),
+                e(9, TextureView(&pv)),
             ],
         })
     }
@@ -524,6 +545,7 @@ impl Renderer {
             fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
             fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],
             fx3: s.trail.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |t| [t.sky as u32 as f32, t.strength, 0.0, 0.0]),
+            fx4: [s.patch.colour[0], s.patch.colour[1], s.patch.colour[2], self.patch_aspect(&s.patch)],
         };
         let b = self.bind(&p, &l, &self.photos, &self.trail);
         let v = to.create_view(&Default::default());

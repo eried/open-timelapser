@@ -1,6 +1,7 @@
 /// The app icon, drawn in code so every size comes from one design.
 library;
 
+import 'dart:io';
 import 'dart:ui';
 
 /// Night black behind the icon, also the splash colour.
@@ -69,10 +70,27 @@ void paintAppIcon(Canvas c, double size, {bool tile = true, double art = 1}) {
       );
     }
     c.restore();
-    c.drawRRect(slide, i == 0 ? pen(3.5) : (Paint()
-      ..color = shades[i]
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = i > 1 ? 2 : 2.5));
+    c.drawRRect(
+      slide,
+      i == 0
+          ? pen(3.5)
+          : (Paint()
+              ..color = shades[i]
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = i > 1 ? 2 : 2.5),
+    );
   }
   c.restore();
+}
+
+/// Writes the app's logo, without its tile, as a PNG in `folder` and returns its path.
+Future<String> writeLogo(String folder) async {
+  const size = 512.0;
+  final rec = PictureRecorder();
+  paintAppIcon(Canvas(rec), size, tile: false);
+  final img = await rec.endRecording().toImage(size.toInt(), size.toInt());
+  final png = await img.toByteData(format: ImageByteFormat.png);
+  final path = '$folder${Platform.pathSeparator}logo.png';
+  await File(path).writeAsBytes(png!.buffer.asUint8List());
+  return path;
 }

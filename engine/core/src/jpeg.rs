@@ -262,3 +262,37 @@ mod tests {
         assert!(b.px[8 * 32 + 31] > 0.5);
     }
 }
+
+/// A PNG or JPEG file as 8-bit RGBA, at most 1024 pixels on its longer side.
+pub fn picture(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)> {
+    let b = std::fs::read(path).with_context(|| format!("{} could not be read.", path.display()))?;
+    let (w, h, rgba) = if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let opt = DecoderOptions::new_fast().png_set_strip_to_8bit(true).png_set_add_alpha_channel(true);
+        let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(&b[..]), opt);
+        let px = d.decode_raw().map_err(|e| anyhow::anyhow!("{e:?}")).context("The picture could not be read.")?;
+        let (w, h) = d.dimensions().context("no size")?;
+        let rgba: Vec<u8> = match d.colorspace().context("no colours")? {
+            ColorSpace::RGBA => px,
+            ColorSpace::LumaA => px.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            c => bail!("Pictures in {c:?} colours are not supported."),
+        };
+        (w, h, rgba)
+    } else {
+        let p = decode(&b)?;
+        (p.w, p.h, p.px.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect())
+    };
+    if rgba.len() != w * h * 4 {
+        bail!("The picture could not be read.");
+    }
+    let k = (w.max(h) as f32 / 1024.0).max(1.0);
+    let (nw, nh) = (((w as f32 / k) as usize).max(1), ((h as f32 / k) as usize).max(1));
+    if (nw, nh) == (w, h) {
+        return Ok((w as u32, h as u32, rgba));
+    }
+    let px = (0..nw * nh).flat_map(|i| {
+        let (x, y) = ((i % nw) * w / nw, (i / nw) * h / nh);
+        let o = (y * w + x) * 4;
+        [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]
+    });
+    Ok((nw as u32, nh as u32, px.collect()))
+}
