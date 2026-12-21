@@ -91,6 +91,13 @@ endif()
 install(FILES "${CMAKE_SOURCE_DIR}/../../engine/target/release/otl.dll"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 
+# The AI in-betweener, when tool/get_rife.ps1 has fetched it.
+set(RIFE_DIR "${CMAKE_SOURCE_DIR}/../../third_party/rife")
+if(EXISTS "${RIFE_DIR}/rife-ncnn-vulkan.exe")
+  install(DIRECTORY "${RIFE_DIR}/" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/rife"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

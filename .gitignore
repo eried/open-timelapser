@@ -10,3 +10,4 @@ build/
 *.LRF
 *.lrv
 .superpowers/
+third_party/rife/
