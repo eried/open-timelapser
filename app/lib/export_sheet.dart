@@ -78,10 +78,12 @@ class _ExportSheetState extends State<ExportSheet> {
     final m = s.model;
     if (m == null) return const SizedBox();
     final current = shapeOf(m.view);
-    // Wide lens comes only with its own framing; the whole 360 only from 360 photos.
+    // A camera path framed for a flat picture suits every flat shape, but not a tiny
+    // planet's, and the other way round. The whole 360 needs no framing at all.
+    final framed = shapes[current]!.$1 == 'flat' || shapes[current]!.$1 == 'wide';
     final offered = [
       for (final k in shapes.keys)
-        if (k == current || (k != 'Wide lens' && (k != 'Full 360' || m.is360))) k,
+        if (k == current || (k == 'Full 360' && m.is360) || (framed && shapes[k]!.$1 == 'flat')) k,
     ];
     final picked = [
       for (final k in offered)
@@ -102,7 +104,12 @@ class _ExportSheetState extends State<ExportSheet> {
       final (w, h) = sizeFor(k, aspect, _short);
       // The chosen shape keeps its lens; another flat shape is a plain picture.
       final preset = k == 'Tiny planet' ? 'planet' : (k == current ? 'vertical' : 'flat');
-      return {'preset': preset, 'w': w, 'h': h};
+      final name = switch (k) {
+        'Tiny planet' => 'planet',
+        'Wide lens' => 'wide',
+        _ => k.replaceAll(':', '-'),
+      };
+      return {'preset': preset, 'w': w, 'h': h, 'name': name};
     }
 
     final items = [for (final k in picked) item(k)];
@@ -117,6 +124,7 @@ class _ExportSheetState extends State<ExportSheet> {
         const Text('Shapes', style: TextStyle(fontSize: 13)),
         const SizedBox(height: 6),
         Picks<String>({for (final k in offered) k: k}, picked.toSet(), toggle),
+        if (!framed) const Quiet('Flat shapes need a flat framing: choose one at the top first.'),
         if (sized) ...[
           const SizedBox(height: 14),
           const Text('Size', style: TextStyle(fontSize: 13)),

@@ -190,11 +190,12 @@ fn exports_at_a_chosen_size() {
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"pace": {"length": 1.0}, "view": {"aspect": 0.8}}}));
     let out = r.dir.path().join("out");
-    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 720, "h": 900}], "folder": out}));
+    // The shape's name tells it apart from another shape of the same size.
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 720, "h": 900, "name": "4-5"}], "folder": out}));
     let done = r.wait("finished export", |v| v["state"] == "done" || v["state"] == "failed");
     assert_eq!(done["state"], "done", "{done}");
     let path = PathBuf::from(done["report"]["path"].as_str().unwrap());
-    assert!(path.file_name().unwrap().to_string_lossy().contains("720x900"), "{path:?}");
+    assert!(path.file_name().unwrap().to_string_lossy().ends_with(" 4-5 720x900.mp4"), "{path:?}");
     let (w, h) = crate::mp4tags::size(&path).unwrap();
     assert_eq!((w, h), (720, 900));
 }

@@ -765,7 +765,7 @@ impl Inner {
         })
     }
 
-    fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>)>, folder: PathBuf) -> Result<()> {
+    fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>, Option<String>)>, folder: PathBuf) -> Result<()> {
         let (p, a, cache) = self.with(|o| {
             if o.busy {
                 bail!("Photos are still being read. Export works when that is done.");
@@ -784,14 +784,15 @@ impl Inner {
         let me = self.clone();
         std::thread::spawn(move || {
             let items = presets.len();
-            for (k, (preset, size)) in presets.into_iter().enumerate() {
+            for (k, (preset, size, name)) in presets.into_iter().enumerate() {
                 let tell = |state: &str, more: Value| {
                     let mut v = json!({"event": "export", "state": state, "preset": preset, "item": k + 1, "items": items});
                     patch(&mut v, more);
                     me.emit(v);
                 };
-                let label = match size {
-                    Some((w, h)) if preset != Preset::Full360 => format!("{w}x{h}"),
+                let label = match (size, name) {
+                    (Some((w, h)), Some(n)) if preset != Preset::Full360 => format!("{} {w}x{h}", clean(&n)),
+                    (Some((w, h)), None) if preset != Preset::Full360 => format!("{w}x{h}"),
                     _ => tag(preset).to_string(),
                 };
                 let out = free_name(&folder, &format!("{} {}", clean(&p.name), label));
@@ -1000,14 +1001,15 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
 #[serde(untagged)]
 enum Item {
     Plain(Preset),
-    Sized { preset: Preset, w: u32, h: u32 },
+    /// The name tells shapes of the same size apart in the file name.
+    Sized { preset: Preset, w: u32, h: u32, #[serde(default)] name: Option<String> },
 }
 
 impl Item {
-    fn split(self) -> (Preset, Option<(u32, u32)>) {
+    fn split(self) -> (Preset, Option<(u32, u32)>, Option<String>) {
         match self {
-            Item::Plain(p) => (p, None),
-            Item::Sized { preset, w, h } => (preset, Some((w, h))),
+            Item::Plain(p) => (p, None, None),
+            Item::Sized { preset, w, h, name } => (preset, Some((w, h)), name),
         }
     }
 }
