@@ -68,7 +68,7 @@ class _PhoneSheetState extends State<PhoneSheet> {
                     const SizedBox(height: 14),
                     SelectableText(_url!, style: quiet.merge(digits)),
                     const SizedBox(height: 8),
-                    const Quiet('If the phone finds nothing, allow OpenTimelapser on private networks in the Windows firewall. Guest networks often keep devices apart.'),
+                    const Quiet('If the phone finds nothing, allow Open Timelapser on private networks in the Windows firewall. Guest networks often keep devices apart.'),
                   ],
           ),
         ),

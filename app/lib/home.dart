@@ -88,9 +88,7 @@ class _HomeState extends State<Home> {
             children: [
               const Row(
                 children: [
-                  Expanded(
-                    child: Text('OpenTimelapser', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w600)),
-                  ),
+                  Expanded(child: Wordmark()),
                   PaletteButton(),
                 ],
               ),

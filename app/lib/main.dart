@@ -116,7 +116,7 @@ class _AppState extends State<App> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     navigatorKey: _nav,
-    title: 'OpenTimelapser',
+    title: 'Open Timelapser',
     debugShowCheckedModeBanner: false,
     theme: appTheme(),
     home: widget.engine == null && Platform.isAndroid
@@ -126,7 +126,7 @@ class _AppState extends State<App> {
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(40),
-                      child: Text('OpenTimelapser could not start. ${widget.trouble ?? ''}', textAlign: TextAlign.center),
+                      child: Text('Open Timelapser could not start. ${widget.trouble ?? ''}', textAlign: TextAlign.center),
                     ),
                   )
                 : Shell(widget.engine!, widget.args),

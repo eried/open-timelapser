@@ -509,7 +509,7 @@ impl Project {
     pub fn load(path: &Path) -> Result<Self> {
         let p: Project = serde_json::from_slice(&fs::read(path)?).context("the project file is damaged")?;
         if p.version > VERSION {
-            bail!("this project was made with a newer version of OpenTimelapser");
+            bail!("this project was made with a newer version of Open Timelapser");
         }
         Ok(p)
     }

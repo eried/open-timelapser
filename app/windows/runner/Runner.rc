@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "org.opentimelapser" "\0"
-            VALUE "FileDescription", "opentimelapser" "\0"
+            VALUE "FileDescription", "Open Timelapser" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "opentimelapser" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 org.opentimelapser. All rights reserved." "\0"
             VALUE "OriginalFilename", "opentimelapser.exe" "\0"
-            VALUE "ProductName", "opentimelapser" "\0"
+            VALUE "ProductName", "Open Timelapser" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

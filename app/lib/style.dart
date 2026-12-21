@@ -411,3 +411,30 @@ class SmallButton extends StatelessWidget {
         : OutlinedButton.icon(style: style, onPressed: onPressed, icon: Icon(icon, size: 16), label: Text(label));
   }
 }
+
+/// The app's name: Open light, Timelapser bold.
+class Wordmark extends StatelessWidget {
+  const Wordmark({super.key, this.size = 30});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Open Timelapser',
+    excludeSemantics: true,
+    child: Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: 'Open ',
+            style: TextStyle(fontWeight: FontWeight.w300, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.8)),
+          ),
+          const TextSpan(
+            text: 'Timelapser',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ],
+      ),
+      style: TextStyle(fontSize: size, letterSpacing: -0.3),
+    ),
+  );
+}
