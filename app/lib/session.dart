@@ -339,6 +339,9 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The colours Auto last worked out, so the Colour panel can show Auto as chosen.
+  Json? autoLook;
+
   /// The photo manager, open beside the picture.
   bool managerOpen = false;
 
@@ -351,6 +354,12 @@ class Session extends ChangeNotifier {
       managerShow = show;
       managerAsked++;
     }
+    notifyListeners();
+  }
+
+  /// The manager's own filter changed: counts that open it on those photos follow.
+  void managerFilter(String show) {
+    managerShow = show;
     notifyListeners();
   }
 

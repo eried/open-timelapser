@@ -142,7 +142,10 @@ class _PhotoManagerState extends State<PhotoManager> {
             child: Choice<_Show>(
               {_Show.all: 'All ${m.count}', _Show.review: 'To review ${m.review.length}', _Show.out: 'Left out $out', _Show.gaps: 'Gaps ${gaps.length}'},
               _show,
-              (v) => setState(() => _show = v),
+              (v) {
+                setState(() => _show = v);
+                s.managerFilter(v.name);
+              },
             ),
           ),
           const SizedBox(height: 6),

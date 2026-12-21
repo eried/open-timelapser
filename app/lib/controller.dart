@@ -90,7 +90,7 @@ class _ControllerHomeState extends State<ControllerHome> {
         children: [
           const Text('1. Open a timelapse on the computer.', style: TextStyle(fontSize: 16)),
           const SizedBox(height: 10),
-          const Text('2. Press the phone button at the top.', style: TextStyle(fontSize: 16)),
+          const Text('2. In Framing, press Steer with your phone.', style: TextStyle(fontSize: 16)),
           const SizedBox(height: 10),
           const Text('3. Scan the code with the camera of this phone and open the link.', style: TextStyle(fontSize: 16)),
           const SizedBox(height: 28),

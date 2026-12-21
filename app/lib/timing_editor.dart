@@ -240,6 +240,13 @@ class _NumberFieldState extends State<NumberField> {
     });
   }
 
+  @override
+  void didUpdateWidget(NumberField old) {
+    super.didUpdateWidget(old);
+    // Changed from elsewhere, such as a preset: show it, unless it is being typed.
+    if (old.value != widget.value && !_focus.hasFocus) _c.text = widget.value.toStringAsFixed(widget.digits);
+  }
+
   void _apply() {
     final v = double.tryParse(_c.text.replaceAll(',', '.'));
     if (v != null && v.isFinite && (v - widget.value).abs() > 1e-6) {

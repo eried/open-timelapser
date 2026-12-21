@@ -185,18 +185,21 @@ void main() {
 
   testWidgets('Record lives in the Camera panel, and R opens it', (t) async {
     await start(t);
-    expect(find.text('Record a move (R)'), findsNothing);
+    expect(find.text('Record a move'), findsNothing);
     await t.sendKeyEvent(LogicalKeyboardKey.keyR);
     await t.pump(const Duration(milliseconds: 300));
     expect(e.made('record').single['on'], true);
-    expect(find.text('Record a move (R)'), findsOneWidget);
+    expect(find.text('Record a move'), findsOneWidget);
+    expect(find.byTooltip('Record a move (R)'), findsOneWidget);
   });
 
   testWidgets('photo sections open the manager on their photos', (t) async {
     await start(t);
     await t.tap(find.text('2 to review'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Open beside the picture'), findsOneWidget);
+    expect(find.text('Photo manager'), findsNWidgets(2));
+    // Already showing those: the count is no longer a button.
+    expect(find.ancestor(of: find.text('2 to review'), matching: find.byWidgetPredicate((w) => w is InkWell && w.onTap == null)), findsOneWidget);
     expect(find.textContaining('These stay in until you decide. Click to see one'), findsOneWidget);
   });
 
@@ -326,13 +329,15 @@ void main() {
     expect(num_((e.edit['look'] as Map)['warmth']), closeTo(0.2, 1e-9));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('+1.2 stops'), findsOneWidget);
+    // Auto now shows as the chosen look.
+    expect(find.descendant(of: find.byType(Choice<String>), matching: find.text('Auto')), findsOneWidget);
     expect(e.made('colours').length, greaterThan(asked));
   });
 
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);
-    expect(find.text('A game controller works too: plug one in or pair it.'), findsOneWidget);
+    expect(find.text('Game controllers work too.'), findsOneWidget);
     e.emit({'event': 'pad', 'name': 'Xbox Controller'});
     await t.pump();
     expect(find.text('Xbox Controller'), findsOneWidget);
@@ -380,7 +385,7 @@ void main() {
     await start(t);
     await t.sendKeyEvent(LogicalKeyboardKey.keyM);
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Open beside the picture'), findsOneWidget);
+    expect(find.text('Photo manager'), findsNWidgets(2));
     await t.tap(find.bySemanticsLabel(RegExp(r'^Photo 1,')));
     await t.pump();
     await t.tap(find.text('Leave out'));
@@ -560,7 +565,7 @@ void main() {
     await t.tap(find.text('4K'));
     await t.pump();
     expect(find.textContaining('2160 x 3840'), findsOneWidget);
-    await t.tap(find.text('Also the full 360'));
+    await t.tap(find.text('Also the whole 360, unframed'));
     await t.pump();
     await t.tap(find.text('Export 2 videos'));
     await t.pump();

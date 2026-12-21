@@ -12,6 +12,7 @@ import 'histogram.dart';
 import 'phone_sheet.dart';
 import 'session.dart';
 import 'style.dart';
+import 'timing_editor.dart' show NumberField;
 
 enum PanelKind {
   photos('Photos', Icons.photo_library_outlined),
@@ -84,6 +85,8 @@ class _Review extends StatelessWidget {
         for (var i = m.from; i < math.min(m.to, f.used.length); i++)
           if (!f.used[i]) i,
     ];
+    // A count is no button while the manager already shows those photos.
+    bool showing(String what) => s.managerOpen && s.managerShow == what;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -91,16 +94,16 @@ class _Review extends StatelessWidget {
         // The photos themselves are in the manager; here only how many, and what counts as odd.
         Part('Photos', [
           _Count(
-            m.review.isEmpty ? 'Nothing to review' : '${m.review.length} to review',
-            m.review.isEmpty ? 'Odd photos would show up here.' : 'They stay in until you decide.',
-            Icons.help_outline,
-            m.review.isEmpty ? null : () => s.showManager(true, show: 'review'),
+            m.review.isEmpty ? 'All good' : '${m.review.length} to review',
+            m.review.isEmpty ? 'Nothing odd found.' : 'Brightness jumps, or hard to line up.',
+            m.review.isEmpty ? Icons.check_circle_outline : Icons.help_outline,
+            m.review.isEmpty || showing('review') ? null : () => s.showManager(true, show: 'review'),
           ),
           _Count(
             out.isEmpty ? 'None left out' : '${out.length} left out',
-            'Press X to leave out or bring back the photo under the playhead.',
+            'Black or damaged, or left out by you (X).',
             Icons.block,
-            out.isEmpty ? null : () => s.showManager(true, show: 'out'),
+            out.isEmpty || showing('out') ? null : () => s.showManager(true, show: 'out'),
           ),
           if (m.review.length > 1)
             Padding(
@@ -119,7 +122,7 @@ class _Review extends StatelessWidget {
               ),
             ),
           Dial(
-            label: 'Brightness jump that counts as odd',
+            label: 'Brightness jump to review',
             value: num_(m.edit['threshold']),
             min: 0.02,
             max: 0.6,
@@ -172,34 +175,47 @@ class _Section extends StatelessWidget {
   final Session s;
   final Model m;
   @override
-  Widget build(BuildContext context) => Part('Section', [
+  Widget build(BuildContext context) => Part('Trim timelapse', [
     Text('Photos ${m.from + 1} to ${m.to}, ${m.to - m.from} in total.', style: const TextStyle(fontSize: 13)),
-    const Quiet('Drag the white handles in the Photos lane.'),
-    Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        SmallButton('Start here', () {
-          final p = s.status.value.photo.round();
-          if (p < m.to - 1)
-            s.edit({
-              'section': [p, m.to],
-            });
-        }),
-        SmallButton('End here', () {
-          final p = s.status.value.photo.round();
-          if (p > m.from)
-            s.edit({
-              'section': [m.from, p + 1],
-            });
-        }),
-        SmallButton(
-          'Use all',
-          () => s.edit({
-            'section': [0, m.count],
-          }),
-        ),
-      ],
+    const Quiet('Or drag the white handles in the Photos lane.'),
+    ValueListenableBuilder(
+      valueListenable: s.status,
+      builder: (context, st, _) {
+        final p = st.photo.round();
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            SmallButton(
+              'Start here',
+              p > m.from && p < m.to - 1
+                  ? () => s.edit({
+                      'section': [p, m.to],
+                    })
+                  : null,
+              icon: Icons.first_page,
+            ),
+            SmallButton(
+              'End here',
+              p > m.from && p < m.to - 1
+                  ? () => s.edit({
+                      'section': [m.from, p + 1],
+                    })
+                  : null,
+              icon: Icons.last_page,
+            ),
+            SmallButton(
+              'Reset',
+              m.from > 0 || m.to < m.count
+                  ? () => s.edit({
+                      'section': [0, m.count],
+                    })
+                  : null,
+              icon: Icons.restart_alt,
+            ),
+          ],
+        );
+      },
     ),
   ]);
 }
@@ -465,43 +481,40 @@ class _Takes extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Part('Recorded moves', [
-          ValueListenableBuilder(
-            valueListenable: s.status,
-            builder: (context, st, _) => SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
-                onPressed: s.toggleRecord,
-                icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
-                label: Text(st.recording ? 'Stop$keyHint' : 'Record a move$keyHint'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ValueListenableBuilder(
+                valueListenable: s.status,
+                builder: (context, st, _) => Tooltip(
+                  message: st.recording ? 'Stop (R)' : 'Record a move (R)',
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
+                    onPressed: s.toggleRecord,
+                    icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
+                    label: Text(st.recording ? 'Stop' : 'Record a move'),
+                  ),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (takes.isEmpty)
-            const Quiet(
-              'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone or a game controller can steer too.',
-            ),
-          if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Framing lane to trim it, its name bar to slide it.'),
-          if (!(Platform.isAndroid || Platform.isIOS))
-            ValueListenableBuilder(
-              valueListenable: s.phone,
-              builder: (context, linked, _) => Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
+              if (!(Platform.isAndroid || Platform.isIOS))
+                ValueListenableBuilder(
+                  valueListenable: s.phone,
+                  builder: (context, linked, _) => OutlinedButton.icon(
                     onPressed: () => showDialog<void>(context: context, builder: (_) => PhoneSheet(s)),
                     icon: Icon(Icons.phone_android, size: 18, color: linked ? Tone.lamp : null),
                     label: Text(linked ? 'Phone connected' : 'Steer with your phone'),
                   ),
                 ),
-              ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (takes.isEmpty) const Quiet('Press Record and drag the picture while it plays.'),
+          if (takes.isNotEmpty) const Quiet('Drag the ends of a move in its lane to trim it.'),
           ValueListenableBuilder(
             valueListenable: s.pad,
             builder: (context, name, _) => name == null
-                ? const Quiet('A game controller works too: plug one in or pair it.')
+                ? const Quiet('Game controllers work too.')
                 : Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Column(
@@ -513,7 +526,7 @@ class _Takes extends StatelessWidget {
                     ),
                   ),
           ),
-          if (takes.length > 1) const Quiet('Where moves overlap, the top one counts.'),
+          if (takes.length > 1) const Quiet('Where moves overlap, the top one wins.'),
           for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id)),
           if (takes.where((t) => t.enabled).length > 1)
             Dial(
@@ -762,20 +775,32 @@ class _Pace extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Part('Length of the video', [
-        Text('${clock(m.duration)} at ${m.rate.toStringAsFixed(1)} photos per second', style: const TextStyle(fontSize: 13).merge(digits)),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
+        Row(
           children: [
-            for (final v in const [7, 15, 30, 60, 90])
-              SmallButton(
-                '$v s',
-                () => s.edit({
-                  'pace': {'length': v},
+            SizedBox(
+              width: 104,
+              child: NumberField(
+                label: 'Length in seconds',
+                value: m.duration,
+                digits: 1,
+                suffix: 's',
+                // The engine keeps it sensible: between half a photo and 240 photos a second.
+                onDone: (v) => s.edit({
+                  'pace': {'length': v.clamp(0.2, 3600.0)},
                 }),
               ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text('${m.rate.toStringAsFixed(1)} photos a second', style: TextStyle(fontSize: 13, color: Tone.fog).merge(digits))),
           ],
+        ),
+        const SizedBox(height: 8),
+        Choice<int>(
+          {for (final v in const [7, 15, 30, 60, 90]) v: '$v s'},
+          const [7, 15, 30, 60, 90].firstWhere((v) => (m.duration - v).abs() < 0.05, orElse: () => 0),
+          (v) => s.edit({
+            'pace': {'length': v},
+          }),
         ),
         Dial(
           label: 'Photos per second',
@@ -984,12 +1009,23 @@ class _Look extends StatelessWidget {
       });
   }
 
+  /// The look the sliders are on, if any.
+  String _current(Json l) {
+    bool same(Json? o) => o != null && ['exposure', 'contrast', 'saturation', 'warmth', 'tint', 'shadows'].every((k) => (num_(l[k]) - num_(o[k])).abs() < 0.005);
+    if (same(s.autoLook)) return 'Auto';
+    for (final e in looks.entries) {
+      if (same(e.value)) return e.key;
+    }
+    return '';
+  }
+
   /// Colours worked out from photos across the night, as one step that undo takes back.
   Future<void> _auto() async {
     try {
       final r = await s.engine.callSlow('auto_look');
       if (r is Map) {
-        s.edit({'look': r.cast<String, dynamic>()}, label: 'Auto colour');
+        s.autoLook = r.cast<String, dynamic>();
+        s.edit({'look': s.autoLook}, label: 'Auto colour');
         s.settle();
       }
     } on EngineError catch (e) {
@@ -1018,20 +1054,14 @@ class _Look extends StatelessWidget {
       children: [
         Part('Colour', [
           ColourHistogram(s, l),
-          Row(
-            children: [
-              FilledButton.icon(onPressed: _auto, icon: const Icon(Icons.auto_fix_high, size: 18), label: const Text('Auto')),
-              const SizedBox(width: 10),
-              const Expanded(child: Quiet('Sets the sliders from photos across the night. Undo brings yours back.')),
-            ],
+          const SizedBox(height: 8),
+          // Auto is worked out from the photos; the others are fixed looks.
+          Choice<String>(
+            {'Auto': 'Auto', for (final k in looks.keys) k: k},
+            _current(l),
+            (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look'),
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final e in looks.entries) SmallButton(e.key, () => s.edit({'look': e.value})),
-            ],
-          ),
+          const SizedBox(height: 4),
           dial('Exposure', 'exposure', 3),
           dial('Contrast', 'contrast', 1),
           dial('Shadows', 'shadows', 1),
@@ -1115,8 +1145,29 @@ class _Effects extends StatelessWidget {
             'Remove people and cars passing by',
             fx['remove_passing'] as bool,
             (v) => set({'remove_passing': v}),
-            note: 'Hides what is only there for a moment, below the horizon',
+            note: 'Below the horizon, whatever is gone again soon',
           ),
+          if (fx['remove_passing'] == true) ...[
+            Dial(
+              label: 'Removes what stays less than',
+              value: num_(fx['passing_reach'], 3),
+              min: 2,
+              max: 7,
+              divisions: 5,
+              reset: 3,
+              show: (v) => '${v.round() + 1} photos',
+              onChanged: (v) => set({'passing_reach': v.round()}, 'passing'),
+              onEnd: s.settle,
+            ),
+            Dial(
+              label: 'Sensitivity',
+              value: num_(fx['passing_sensitivity'], 0.5),
+              reset: 0.5,
+              show: (v) => '${(v * 100).round()}%',
+              onChanged: (v) => set({'passing_sensitivity': v}, 'passing'),
+              onEnd: s.settle,
+            ),
+          ],
         ]),
         if (m.is360) ...[const Divider(), _Mount(s, fx)],
       ],
@@ -1563,17 +1614,18 @@ class _CompareState extends State<_Compare> {
               _ => {'mode': 'off'},
             });
           }),
+          Quiet(switch (mode) {
+            'split' => 'Photo ${with_ + 1}, the B flag on the timeline, on the other side. Drag the divider.',
+            'difference' => 'Black means the same as photo ${with_ + 1}, the B flag on the timeline.',
+            'before' => 'The untouched photo on the ${how['down'] == true ? 'bottom' : 'right'}.',
+            _ => 'The picture next to another photo, or next to the untouched one.',
+          }),
           if (mode == 'split' || mode == 'before') ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 10),
+            Text('Layout', style: TextStyle(fontSize: 12.5, color: Tone.fog)),
+            const SizedBox(height: 4),
             Choice<bool>(const {false: 'Side by side', true: 'Above and below'}, how['down'] == true, (v) => s.setCompare({...how, 'down': v})),
           ],
-          Quiet(switch (mode) {
-            'split' =>
-              '${how['down'] == true ? 'The playhead on top' : 'The playhead on the left'}, photo ${with_ + 1} (B on the timeline) on the other side. Drag the divider, or the B flag.',
-            'difference' => 'Black means no difference from photo ${with_ + 1}, the B flag on the timeline.',
-            'before' => 'The untouched photo on the ${how['down'] == true ? 'bottom' : 'right'}.',
-            _ => 'Checks how steady and even the result is.',
-          }),
           if (mode == 'before') ...[
             const SizedBox(height: 6),
             Text(changes(widget.m).isEmpty ? 'Nothing changed yet, so both sides look the same.' : 'After has', style: const TextStyle(fontSize: 13)),
@@ -1624,7 +1676,8 @@ class _CompareState extends State<_Compare> {
         ]),
         if (s.frames case final f?) ...[
           const Divider(),
-          Part('Graphs', [
+          Part('Measured in every photo', [
+            const Quiet('Where these jump, the video jumps too.'),
             Graph([(f.sky, Tone.aurora, 'Sky'), (f.ground, Tone.fog, 'Ground'), (f.luma, Tone.snow, 'Whole photo')], s: s, title: 'Brightness'),
             Graph([(f.yaw, Tone.twilight, 'Sideways'), (f.pitch, Tone.aurora, 'Up and down'), (f.roll, Tone.lamp, 'Rotation')], s: s, title: 'Movement in degrees'),
             Graph([(f.match, Tone.twilight, 'Match')], s: s, title: 'How well photos line up'),
@@ -1821,7 +1874,7 @@ class _ManagerTile extends StatelessWidget {
                       Text('Photo manager', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 2),
                       Text(
-                        open ? 'Open beside the picture' : 'Every photo, pick which to use',
+                        'Every photo, pick which to use',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: Tone.fog),

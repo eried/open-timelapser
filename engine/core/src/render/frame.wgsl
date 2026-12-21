@@ -7,7 +7,7 @@ struct Params {
   mode: vec4u,             // projection, layer count, compare mode, unused
   look0: vec4f,            // exposure, contrast, saturation, shadows
   look1: vec4f,            // warmth, tint, LUT amount, LUT size
-  fx0: vec4f,              // covered angle below, trail on, cleanup width, remove passing
+  fx0: vec4f,              // covered angle below, trail on, cleanup width, smallest passing change (0: off)
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
   fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
 }
@@ -201,9 +201,9 @@ fn cleaned(s: Spot, base: vec3f) -> vec3f {
 fn without_passing(s: Spot, base: vec3f) -> vec3f {
   let ground = 1.0 - smoothstep(-0.02, 0.05, s.d.y);
   if (P.fx0.w <= 0.0 || ground <= 0.0) { return base; }
-  var v: array<vec3f, 9>;
+  var v: array<vec3f, 15>;
   var n = 0u;
-  for (var i = 0u; i < P.mode.y && n < 9u; i++) {
+  for (var i = 0u; i < P.mode.y && n < 15u; i++) {
     if (L[i].info.z != 2u) { continue; }
     v[n] = tap(i, s, 0.0);
     n++;
@@ -220,7 +220,8 @@ fn without_passing(s: Spot, base: vec3f) -> vec3f {
   }
   let m = v[n / 2u];
   let d = abs(encode(base) - encode(m));
-  let k = smoothstep(0.008, 0.025, max(d.r, max(d.g, d.b)));
+  let lo = P.fx0.w;
+  let k = smoothstep(lo, lo * 3.0, max(d.r, max(d.g, d.b)));
   return mix(base, m, k * ground);
 }
 

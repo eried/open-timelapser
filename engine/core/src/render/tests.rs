@@ -28,7 +28,7 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         cover: 0.0,
         cover_shape: [1.0, 0.0, 0.0, 0.0, 0.0],
         cleanup: 0.0,
-        passing: false,
+        passing: 0.0,
         trail: None,
         compare: Compare::Off,
         at: 0.0,
@@ -133,9 +133,28 @@ fn passing_object_disappears_and_ground_stays() {
     }
     let mut s = plain((0..7).map(|i| base(i, 1.0, Kind::Passing)).chain([base(3, 1.0, Kind::Base)]).collect());
     let before = off(&draw(&mut r, &s, 1024, 512), &clean, 6);
-    s.passing = true;
+    s.passing = 0.017;
     let after = off(&draw(&mut r, &s, 1024, 512), &clean, 6);
     assert!(before > 0.001 && after < before * 0.05, "before {before}, after {after}");
+}
+
+#[test]
+fn a_longer_reach_removes_things_that_stay_longer() {
+    let clean = frame(&Scene::default(), 1024, 512);
+    let mut r = Renderer::new(gpu(), (1024, 512), 16);
+    // A car parked for five photos, in the middle of fifteen.
+    for i in 0..15 {
+        let lamps = if (5..10).contains(&i) { vec![(20.0, -25.0, 6.0)] } else { vec![] };
+        r.photos.put(&gpu(), i, &rgba(&frame(&Scene { lamps, ..Default::default() }, 1024, 512)), &[]);
+    }
+    let around = |k: usize| plain((7 - k..=7 + k).map(|i| base(i, 1.0, Kind::Passing)).chain([base(7, 1.0, Kind::Base)]).collect());
+    let mut short = around(3);
+    short.passing = 0.017;
+    let mut long = around(7);
+    long.passing = 0.017;
+    let kept = off(&draw(&mut r, &short, 1024, 512), &clean, 6);
+    let gone = off(&draw(&mut r, &long, 1024, 512), &clean, 6);
+    assert!(kept > 0.001 && gone < kept * 0.05, "kept {kept}, gone {gone}");
 }
 
 #[test]

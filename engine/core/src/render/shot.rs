@@ -101,7 +101,7 @@ pub struct Shot {
     pub cover_shape: [f32; 5],
     /// How different a neighbour may be and still be averaged. 0 is off.
     pub cleanup: f32,
-    pub passing: bool,
+    pub passing: f32,
     pub trail: Option<Trail>,
     pub compare: Compare,
     /// Photo position.
@@ -150,7 +150,8 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         layers.extend(extra.map(|i| layer(i, 1.0, Kind::Clean)));
     }
     if p.fx.remove_passing {
-        layers.extend(tl.around(near, 3, 3).into_iter().map(|i| layer(i, 1.0, Kind::Passing)));
+        let k = p.fx.passing_reach.clamp(2, 7) as usize;
+        layers.extend(tl.around(near, k, k).into_iter().map(|i| layer(i, 1.0, Kind::Passing)));
     }
     match compare {
         Compare::Split { with, .. } | Compare::Difference { with, .. } if with < tl.used.len() => layers.push(layer(with, 1.0, Kind::Other)),
@@ -195,7 +196,8 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
             p.fx.mount_shift[1],
         ],
         cleanup: if p.fx.denoise > 0 { 0.25 } else { 0.0 },
-        passing: p.fx.remove_passing,
+        // The smallest change that counts, 0 when off.
+        passing: if p.fx.remove_passing { 0.03 - 0.026 * p.fx.passing_sensitivity.clamp(0.0, 1.0) } else { 0.0 },
         trail,
         compare,
         at: f,

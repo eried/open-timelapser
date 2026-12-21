@@ -290,6 +290,11 @@ pub struct Effects {
     pub denoise: u32,
     /// Removes things that are only there briefly, below the horizon.
     pub remove_passing: bool,
+    /// How many photos on each side are looked at: things that stay longer than about
+    /// this are kept.
+    pub passing_reach: u32,
+    /// 0 removes only clear changes, 1 also faint ones.
+    pub passing_sensitivity: f32,
     /// Degrees from straight down that are covered. 0 is off.
     pub patch_below: f32,
     /// What is hidden: a tripod is round, a car is long.
@@ -332,6 +337,8 @@ impl Default for Effects {
             star_trails: 0,
             denoise: 0,
             remove_passing: false,
+            passing_reach: 3,
+            passing_sensitivity: 0.5,
             patch_below: 0.0,
             mount: Mount::Tripod,
             mount_length: 2.2,
@@ -551,6 +558,8 @@ impl Project {
             j.amount = fix(j.amount, 0.0, 2.0, 1.0);
         }
         self.fx.star_trails = self.fx.star_trails.min(512);
+        self.fx.passing_reach = self.fx.passing_reach.clamp(2, 7);
+        self.fx.passing_sensitivity = fix(self.fx.passing_sensitivity, 0.0, 1.0, 0.5);
         self.fx.denoise = self.fx.denoise.min(6);
         soft(&mut self.view.level_pitch, -45.0, 45.0);
         soft(&mut self.view.level_roll, -45.0, 45.0);

@@ -40,7 +40,8 @@ class PaletteButton extends StatelessWidget {
   Widget build(BuildContext context) => IconButton(
     tooltip: Tone.day ? 'Night colours' : 'Day colours',
     onPressed: () => palette.value = Tone.day ? Palette.night : Palette.day,
-    icon: Icon(Tone.day ? Icons.dark_mode_outlined : Icons.light_mode_outlined, size: 19),
+    // Rarely used, so it stays quiet until pointed at.
+    icon: Icon(Tone.day ? Icons.dark_mode_outlined : Icons.light_mode_outlined, size: 18, color: Tone.fog.withValues(alpha: 0.7)),
   );
 }
 

@@ -106,7 +106,8 @@ impl Timeline {
         let total: f64 = slow.iter().sum();
         let rate = match p.pace {
             Pace::Rate(r) => r,
-            Pace::Length(l) => (total / l as f64) as f32,
+            // However long it is asked to be, between half a photo and 240 photos a second.
+            Pace::Length(l) => ((total / l as f64) as f32).clamp(0.5, 240.0),
         };
         let mut starts = vec![0.0];
         for s in &slow {
@@ -613,6 +614,14 @@ pub(crate) mod tests {
         p.pace = Pace::Length(45.0);
         let t = Timeline::build(&p, &a).unwrap();
         assert!((t.rate - 10.0).abs() < 1e-3 && (t.duration() - 45.0).abs() < 1e-3);
+        // An hour from three photos stays a few seconds; a blink from many stays watchable.
+        let (mut p, a) = project(3);
+        p.pace = Pace::Length(999_999.0);
+        p.tidy();
+        assert!(Timeline::build(&p, &a).unwrap().duration() <= 6.01);
+        let (mut p, a) = project(450);
+        p.pace = Pace::Length(0.2);
+        assert!((Timeline::build(&p, &a).unwrap().rate - 240.0).abs() < 1e-3);
     }
 
     #[test]
