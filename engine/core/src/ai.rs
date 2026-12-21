@@ -36,6 +36,11 @@ pub fn file(cache: &Path, i: usize, full: bool) -> PathBuf {
     cache.join("ai").join(format!("{a}-{b}-{t4:04}{}.jpg", if full { ".full" } else { "" }))
 }
 
+/// Whether a made picture is ready, looked up in this cache.
+pub fn ready_in(cache: &Path) -> impl Fn(usize) -> bool + '_ {
+    move |i| file(cache, i, false).is_file()
+}
+
 /// The in-betweener, when it is installed.
 pub fn tool() -> Option<PathBuf> {
     static T: OnceLock<Option<PathBuf>> = OnceLock::new();

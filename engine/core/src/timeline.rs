@@ -69,8 +69,6 @@ pub struct Timeline {
     /// Every gap in the section: first missing photo, how many, and whether it is filled.
     pub gaps: Vec<(usize, usize, bool)>,
     gap: GapMethod,
-    /// Whether the AI in-betweener is there.
-    ai: bool,
     /// AI pictures that exist, and those still to make, in order.
     made: HashSet<usize>,
     want: Vec<usize>,
@@ -102,11 +100,12 @@ struct Over {
 
 impl Timeline {
     pub fn build(p: &Project, a: &Analysis) -> Result<Timeline> {
-        Self::build_with(p, a, None)
+        Self::build_with(p, a, &|_| false, false)
     }
 
-    /// With the AI in-betweener, `made` says which of its pictures exist.
-    pub fn build_with(p: &Project, a: &Analysis, made: Option<&dyn Fn(usize) -> bool>) -> Result<Timeline> {
+    /// `made` says which AI pictures exist. With the in-betweener (`tool`), AI fills short gaps
+    /// by default, and pictures not made yet are listed to be made.
+    pub fn build_with(p: &Project, a: &Analysis, made: &dyn Fn(usize) -> bool, tool: bool) -> Result<Timeline> {
         let n = a.stats.len().min(p.set.files.len());
         let mut verdicts = judge(&a.stats[..n], &a.matches[..n.min(a.matches.len())], p.threshold);
         // Photos not read yet are simply not there yet.
@@ -147,8 +146,7 @@ impl Timeline {
             rate,
             closed_gaps,
             gaps,
-            gap: p.gap.or(if made.is_some() { Some(GapMethod::Ai) } else { a.gap }).unwrap_or(GapMethod::Blend),
-            ai: made.is_some(),
+            gap: p.gap.or(if tool { Some(GapMethod::Ai) } else { a.gap }).unwrap_or(GapMethod::Blend),
             made: HashSet::new(),
             want: vec![],
             gap_each: p.gaps.clone(),
@@ -157,15 +155,15 @@ impl Timeline {
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
             keys: p.keys.clone(),
         };
-        if let Some(exists) = made {
+        {
             let ids: Vec<usize> = t.slots.iter().filter_map(|s| match *s {
                 Slot::Fill { a, b, t: k } if k > 0.0 && t.uses_ai(a) => Some(crate::ai::made_id(a, b, k)),
                 _ => None,
             }).collect();
             for i in ids {
-                if exists(i) {
+                if made(i) {
                     t.made.insert(i);
-                } else {
+                } else if tool {
                     t.want.push(i);
                 }
             }
@@ -182,9 +180,9 @@ impl Timeline {
         self.gap_each.get(&(a as u32 + 1)).copied()
     }
 
-    /// Whether the gap after photo `a` is filled by AI pictures.
+    /// Whether the gap after photo `a` is filled by AI pictures, once they are made.
     fn uses_ai(&self, a: usize) -> bool {
-        self.ai && self.choice(a).map_or(self.gap == GapMethod::Ai, |c| c == GapChoice::Ai)
+        self.choice(a).map_or(self.gap == GapMethod::Ai, |c| c == GapChoice::Ai)
     }
 
     /// Reference world to photo, for a photo or a made picture between two.
@@ -877,12 +875,12 @@ pub(crate) mod tests {
         let (mut p, a) = ai_gap();
         p.gaps.insert(10, GapChoice::Ai);
         let ids = vec![crate::ai::made_id(9, 12, 1.0 / 3.0), crate::ai::made_id(9, 12, 2.0 / 3.0)];
-        let t = Timeline::build_with(&p, &a, Some(&|_| false)).unwrap();
+        let t = Timeline::build_with(&p, &a, &|_| false, true).unwrap();
         assert_eq!(t.wanted_ai(), ids);
         // Until they are made, motion stands in.
         let l = t.layers(t.time_of(10.0));
         assert!(l.iter().all(|l| l.warp.is_some() && !crate::ai::is_made(l.frame)), "{l:?}");
-        let t = Timeline::build_with(&p, &a, Some(&|_| true)).unwrap();
+        let t = Timeline::build_with(&p, &a, &|_| true, true).unwrap();
         assert!(t.wanted_ai().is_empty());
         assert_eq!(t.layers(t.time_of(10.0)), vec![Layer { frame: ids[0], weight: 1.0, warp: None }]);
         // Without the in-betweener nothing is asked for.
@@ -892,10 +890,10 @@ pub(crate) mod tests {
     #[test]
     fn ai_is_the_default_for_short_gaps_only_when_it_is_there() {
         let (mut p, a) = ai_gap();
-        assert_eq!(Timeline::build_with(&p, &a, Some(&|_| false)).unwrap().wanted_ai().len(), 2);
+        assert_eq!(Timeline::build_with(&p, &a, &|_| false, true).unwrap().wanted_ai().len(), 2);
         assert!(Timeline::build(&p, &a).unwrap().wanted_ai().is_empty());
         p.gap = Some(GapMethod::Blend);
-        assert!(Timeline::build_with(&p, &a, Some(&|_| false)).unwrap().wanted_ai().is_empty());
+        assert!(Timeline::build_with(&p, &a, &|_| false, true).unwrap().wanted_ai().is_empty());
     }
 
     #[test]

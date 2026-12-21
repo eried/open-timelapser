@@ -524,7 +524,7 @@ impl Painter {
         }
         let ids = s.frames();
         if full && ids.len() <= 8 && s.flows().is_empty() && s.trail.is_none() {
-            let f = &c.project.set.files[ids[0]];
+            let Some(f) = c.project.set.files.get(ids[0]).or(c.project.set.files.first()) else { return };
             let size = (f.width, f.height);
             if size.0 as usize > self.r.photos.size().0 as usize && self.big.as_ref().is_none_or(|b| b.photos.size() != size) {
                 let mut b = Renderer::new(self.gpu.clone(), size, 9);
@@ -537,7 +537,7 @@ impl Painter {
             for i in miss {
                 let key = (1, i, 0);
                 if !self.broken.contains(&key) && self.loading.insert(key) {
-                    let path = c.project.set.files[i].path.clone();
+                    let path = crate::export::source(&c.project.set, &c.cache, i, true);
                     self.start(move |turn, g, u| Done::Full(turn, i, std::fs::read(&path).map_err(Into::into).and_then(|b| rgba(&b, size)).and_then(|p| u.fill(g, &p))));
                 }
             }

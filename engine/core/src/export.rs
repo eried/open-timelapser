@@ -100,7 +100,17 @@ fn full(g: &Gpu, up: &Arc<Uploads>, f: &Path, size: (u32, u32)) -> Result<Upload
 }
 
 pub fn preview_image(cache: &Path, i: usize, size: (u32, u32)) -> Result<Image> {
-    rgba(&std::fs::read(ingest::preview_path(cache, i))?, size)
+    let f = if crate::ai::is_made(i) { crate::ai::file(cache, i, false) } else { ingest::preview_path(cache, i) };
+    rgba(&std::fs::read(f)?, size)
+}
+
+/// The file for a photo or a made picture: full size, or the preview in the cache.
+pub fn source(set: &crate::catalog::SetInfo, cache: &Path, i: usize, full: bool) -> std::path::PathBuf {
+    match (crate::ai::is_made(i), full) {
+        (true, _) => crate::ai::file(cache, i, full),
+        (false, true) => set.files[i].path.clone(),
+        (false, false) => ingest::preview_path(cache, i),
+    }
 }
 
 /// Motion between two photos, both turned to the steady direction.
@@ -159,7 +169,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let mut p = job.project.clone();
     job.preset.apply(&mut p);
     let a = job.analysis;
-    let tl = Arc::new(Timeline::build(&p, a)?);
+    let tl = Arc::new(Timeline::build_with(&p, a, &crate::ai::ready_in(job.cache), false)?);
     let total = ((tl.duration() * FPS as f64).round() as u64).max(1);
     let at = |n: u64| n as f64 / FPS as f64;
     let first = p.set.files.iter().find(|f| f.width > 0).context("The set has no readable photos.")?;
@@ -254,7 +264,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
                 let w = wanted.entry(i).or_default();
                 *w += 1;
                 if *w == 1 && !r.photos.has(i as u64) {
-                    let (f, g, u) = (p.set.files[i].path.clone(), gpu.clone(), uploads.clone());
+                    let (f, g, u) = (source(&p.set, job.cache, i, true), gpu.clone(), uploads.clone());
                     photos.start(i, move || full(&g, &u, &f, size));
                 }
             }
@@ -282,7 +292,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             let img = match timed(&mut waits.photos, || photos.take(i)) {
                 Some(v) => v?,
                 // Was in the store when planned, and has been replaced since.
-                None => full(gpu, &uploads, &p.set.files[i].path, size)?,
+                None => full(gpu, &uploads, &source(&p.set, job.cache, i, true), size)?,
             };
             let keep: Vec<u32> = ids.iter().filter_map(|i| r.photos.layer(*i as u64)).collect();
             timed(&mut waits.upload, || {
@@ -427,6 +437,30 @@ mod tests {
         let want = frame(&Scene::default(), 1280, 640);
         let mean = raw.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
         assert!(raw.len() == want.px.len() && mean < 4.0, "mean difference {mean}");
+    }
+
+    #[test]
+    fn exports_with_an_ai_gap() {
+        let mut f = fixture(12);
+        f.project.pace = Pace::Length(2.0);
+        f.project.decisions.insert(4, false);
+        f.project.gaps.insert(4, crate::project::GapChoice::Ai);
+        // A made picture that is plainly not a mix of its photos.
+        let cache = f.dir.path().join("cache");
+        let i = crate::ai::made_id(3, 5, 0.5);
+        let red: Vec<u8> = (0..1280 * 640).flat_map(|_| [230u8, 20, 20]).collect();
+        std::fs::create_dir_all(cache.join("ai")).unwrap();
+        for full in [true, false] {
+            std::fs::write(crate::ai::file(&cache, i, full), jpeg::encode(&red, 1280, 640, 95).unwrap()).unwrap();
+        }
+        let r = f.go(Preset::Full360, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(r.frames, 60);
+        // The fifth of twelve steps shows it.
+        let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&r.path).args(["-vf", "select=eq(n\\,20)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let n = (raw.len() / 3).max(1) as u64;
+        let (red, green) = raw.chunks(3).fold((0u64, 0u64), |(r, g), p| (r + p[0] as u64, g + p[1] as u64));
+        let (red, green) = (red / n, green / n);
+        assert!(red > 180 && green < 70, "red {red} green {green}");
     }
 
     #[test]
