@@ -514,3 +514,33 @@ fn gap_look_renders_each_choice() {
     // A gap that does not exist is a plain error.
     assert!(r.ask(json!({"op": "gap_look", "at": 9, "k": 0.5, "w": 320, "h": 180})).is_err());
 }
+
+#[cfg(windows)]
+#[test]
+fn a_video_is_imported_as_a_set() {
+    let r = Rig::new(0);
+    let v = r.dir.path().join("clip.mp4");
+    {
+        let (w, h) = (512, 256);
+        let mut e = crate::encode::open(&crate::encode::Spec { w, h, fps: 30, codec: crate::encode::Codec::H264, bitrate: 4_000_000, sound: false }, &v).unwrap();
+        for k in 0..20u64 {
+            e.picture(&vec![(40 + k * 5) as u8; (w * h * 3 / 2) as usize], k).unwrap();
+        }
+        e.finish().unwrap();
+    }
+    assert_eq!(r.go(json!({"op": "video_info", "path": v}))["frames"], 20);
+    r.go(json!({"op": "import_video", "path": v, "every": 2}));
+    let s = r.wait("sets", |v| v["event"] == "sets");
+    assert_eq!(s["sets"][0]["count"], 10, "{s}");
+    assert!(r.events.lock().unwrap().iter().any(|v| v["event"] == "import_video" && v["state"] == "running"));
+    // The photos live in the library, and the set opens like any other.
+    let dir = r.wait("done", |v| v["event"] == "import_video" && v["state"] == "done");
+    assert!(dir["folder"].as_str().unwrap().contains("library"), "{dir}");
+    r.go(json!({"op": "open", "set": s["sets"][0]["id"], "copy": false}));
+    r.event("ready");
+    // A file that is not a video says so.
+    r.forget();
+    r.go(json!({"op": "import_video", "path": r.dir.path().join("none.mp4"), "every": 2}));
+    let f = r.wait("failed", |v| v["event"] == "import_video" && v["state"] == "failed");
+    assert!(f["message"].as_str().unwrap().contains("could not be opened"), "{f}");
+}

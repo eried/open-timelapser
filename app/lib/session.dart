@@ -178,6 +178,9 @@ class Session extends ChangeNotifier {
   final export = ValueNotifier(const ExportState());
   final ai = ValueNotifier(const AiState());
 
+  /// The last news about a video being turned into photos.
+  final video = ValueNotifier<Json>(const {});
+
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
 
@@ -245,6 +248,9 @@ class Session extends ChangeNotifier {
         pad.value = e['name'] as String?;
       case 'export':
         _exportEvent(e);
+      case 'import_video':
+        video.value = e;
+        if (e['state'] == 'failed') notice.value = e['message'] as String;
       case 'ai':
         switch (e['state']) {
           case 'running':

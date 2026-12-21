@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -66,6 +67,16 @@ class _HomeState extends State<Home> {
     if (d != null) s.scan([d]);
   }
 
+  Future<void> _video() async {
+    final f = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv']),
+      ],
+      confirmButtonText: 'Open',
+    );
+    if (f != null && mounted) await VideoImport.show(context, s, f.path);
+  }
+
   /// The sets not opened before, and how many were.
   (List<Json>, int) _split(List<Json> all) {
     final ids = {for (final p in s.projects) p['id']};
@@ -100,6 +111,8 @@ class _HomeState extends State<Home> {
                 runSpacing: 10,
                 children: [
                   FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
+                  if (Platform.isWindows)
+                    OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
                   for (final c in _cards)
                     OutlinedButton.icon(
                       onPressed: s.scanning ? null : () => s.scan([c]),
@@ -418,6 +431,109 @@ class _BringDialogState extends State<BringDialog> {
             _ => 'Copy and open',
           }),
         ),
+      ],
+    );
+  }
+}
+
+/// Turns a video into photos in the library, keeping one picture in every few.
+class VideoImport extends StatefulWidget {
+  const VideoImport(this.s, this.path, {super.key});
+  final Session s;
+  final String path;
+
+  static Future<void> show(BuildContext context, Session s, String path) => showDialog(context: context, barrierDismissible: false, builder: (_) => VideoImport(s, path));
+
+  @override
+  State<VideoImport> createState() => _VideoImportState();
+}
+
+class _VideoImportState extends State<VideoImport> {
+  static const _every = {1: 'Every picture', 2: '1 in 2', 5: '1 in 5', 10: '1 in 10', 30: '1 in 30'};
+  int _keep = 5;
+  Json? _info;
+  String? _problem;
+  bool _running = false;
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _info = widget.s.engine.call('video_info', {'path': widget.path}) as Json;
+    } on EngineError catch (e) {
+      _problem = e.message;
+    }
+    widget.s.video.addListener(_news);
+  }
+
+  @override
+  void dispose() {
+    widget.s.video.removeListener(_news);
+    super.dispose();
+  }
+
+  void _news() {
+    final e = widget.s.video.value;
+    switch (e['state']) {
+      case 'done':
+        Navigator.of(context).pop();
+      case 'failed' || 'cancelled':
+        setState(() => _running = false);
+      default:
+        setState(() {});
+    }
+  }
+
+  void _start() {
+    widget.s.video.value = const {};
+    try {
+      widget.s.engine.call('import_video', {'path': widget.path, 'every': _keep});
+      setState(() => _running = true);
+    } on EngineError catch (e) {
+      setState(() => _problem = e.message);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i = _info;
+    final frames = i == null ? 0 : (i['frames'] as num).toInt();
+    final secs = i == null ? 0 : (frames / math.max(1, (i['fps'] as num).toDouble())).round();
+    final e = widget.s.video.value;
+    final name = widget.path.split(RegExp(r'[\\/]')).last;
+    return AlertDialog(
+      title: const Text('Video to photos'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(i == null ? name : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.', style: const TextStyle(fontSize: 13)),
+            const SizedBox(height: 6),
+            const Quiet('Keeps one picture in every few. Each becomes a photo in your library, as if a camera had taken it, and the set opens like any other.'),
+            const SizedBox(height: 12),
+            if (_problem != null)
+              Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13))
+            else if (_running) ...[
+              LinearProgressIndicator(value: e['total'] == null ? null : num_(e['done']) / math.max(1, num_(e['total'])), minHeight: 6, borderRadius: BorderRadius.circular(3)),
+              const SizedBox(height: 8),
+              Quiet(e['total'] == null ? 'Reading the video' : 'Reading the video, ${e['done']} of ${e['total']}'),
+            ] else ...[
+              Choice<int>(_every, _keep, (v) => setState(() => _keep = v)),
+              const SizedBox(height: 6),
+              if (frames > 0) Quiet('Makes ${(frames / _keep).ceil()} photos.'),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        if (_running)
+          TextButton(onPressed: () => widget.s.run('import_video_stop'), child: const Text('Stop'))
+        else ...[
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          if (_problem == null) FilledButton(onPressed: _start, child: const Text('Make photos')),
+        ],
       ],
     );
   }

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/gap_explorer.dart';
+import 'package:opentimelapser/home.dart';
 import 'package:opentimelapser/histogram.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
@@ -59,6 +62,35 @@ void main() {
     await t.pumpAndSettle();
     expect(e.made('open').single, {'op': 'open', 'set': 'a', 'copy': true, 'move': true});
     expect(find.byType(TimelineView), findsOneWidget);
+  });
+
+  testWidgets('a video becomes photos: how many to keep, progress, stop', (t) async {
+    await start(t, open: false);
+    expect(find.text('Open a video'), findsOneWidget);
+    final s = t.widget<Home>(find.byType(Home)).session;
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('300 pictures, 10 s'), findsOneWidget);
+    await t.tap(find.text('1 in 10'));
+    await t.pump();
+    expect(find.text('Makes 30 photos.'), findsOneWidget);
+    await t.tap(find.text('Make photos'));
+    await t.pump();
+    expect(e.made('import_video').single, {'op': 'import_video', 'path': r'C:\v\clip.mp4', 'every': 10});
+    e.emit({'event': 'import_video', 'state': 'running', 'done': 30, 'total': 300});
+    await t.pump();
+    expect(find.text('Reading the video, 30 of 300'), findsOneWidget);
+    await t.tap(find.text('Stop'));
+    await t.pump();
+    expect(e.made('import_video_stop'), isNotEmpty);
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pump();
+    expect(find.text('Make photos'), findsOneWidget);
+    await t.tap(find.text('Make photos'));
+    await t.pump();
+    e.emit({'event': 'import_video', 'state': 'done', 'folder': r'C:\lib\clip'});
+    await t.pumpAndSettle();
+    expect(find.byType(VideoImport), findsNothing);
   });
 
   testWidgets('a card can be opened where it is', (t) async {

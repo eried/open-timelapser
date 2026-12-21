@@ -143,6 +143,8 @@ class FakeEngine implements Engine {
         return [
           {'name': 'Arial', 'path': r'C:\Windows\Fonts\arial.ttf'},
         ];
+      case 'video_info':
+        return {'frames': 300, 'fps': 30.0, 'w': 3840, 'h': 1920};
       case 'gap_look':
         return {
           'files': {'blend': 'nowhere/b.jpg', 'motion': 'nowhere/m.jpg', if (ai) 'ai': 'nowhere/a.jpg'},

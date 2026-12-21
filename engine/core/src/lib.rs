@@ -23,4 +23,5 @@ pub mod studio;
 pub mod synth;
 pub mod timeline;
 pub mod tools;
+pub mod video_in;
 pub mod viewer;

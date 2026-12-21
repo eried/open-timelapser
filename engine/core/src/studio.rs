@@ -66,6 +66,8 @@ struct Inner {
     /// The sky of every photo, kept for the sky strip.
     dome: Mutex<Option<(u64, Arc<tools::SkyDome>)>>,
     export: Mutex<Option<Arc<AtomicBool>>>,
+    /// A video being turned into photos.
+    importing: Mutex<Option<Arc<AtomicBool>>>,
     /// The AI in-betweener, when it is there.
     maker: Mutex<Option<crate::ai::Maker>>,
     ai: Mutex<AiWork>,
@@ -142,6 +144,7 @@ impl Studio {
             steer: Default::default(),
             dome: Default::default(),
             export: Default::default(),
+            importing: Default::default(),
             maker: Mutex::new(crate::ai::tool().map(crate::ai::rife)),
             ai: Default::default(),
             making: Default::default(),
@@ -220,6 +223,45 @@ impl Inner {
                     *me.sets.lock().unwrap() = s;
                     me.emit(json!({"event": "sets", "sets": list}));
                 });
+            }
+            "import_video" => {
+                let (path, every): (PathBuf, u32) = (arg(v, "path")?, arg(v, "every")?);
+                let stop = Arc::new(AtomicBool::new(false));
+                {
+                    let mut g = self.importing.lock().unwrap();
+                    if g.is_some() {
+                        bail!("A video is already being read.");
+                    }
+                    *g = Some(stop.clone());
+                }
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    let mut told = Instant::now() - Duration::from_secs(1);
+                    let r = crate::video_in::to_photos(&path, every, &me.root.join("photos"), &stop, &mut |n, total| {
+                        if told.elapsed() > Duration::from_millis(100) {
+                            told = Instant::now();
+                            me.emit(json!({"event": "import_video", "state": "running", "done": n, "total": total}));
+                        }
+                    });
+                    *me.importing.lock().unwrap() = None;
+                    match r {
+                        Ok(dir) => {
+                            me.emit(json!({"event": "import_video", "state": "done", "folder": dir}));
+                            let s = catalog::scan(std::slice::from_ref(&dir));
+                            let list: Vec<Value> = s.iter().map(set_model).collect();
+                            *me.sets.lock().unwrap() = s;
+                            me.emit(json!({"event": "sets", "sets": list}));
+                        }
+                        Err(_) if stop.load(Ordering::Relaxed) => me.emit(json!({"event": "import_video", "state": "cancelled"})),
+                        Err(e) => me.emit(json!({"event": "import_video", "state": "failed", "message": format!("{e:#}")})),
+                    }
+                });
+            }
+            "video_info" => return Ok(json!(crate::video_in::info(&arg::<PathBuf>(v, "path")?)?)),
+            "import_video_stop" => {
+                if let Some(s) = self.importing.lock().unwrap().as_ref() {
+                    s.store(true, Ordering::Relaxed);
+                }
             }
             "strip" => {
                 let set = self.set(&arg::<String>(v, "set")?)?;
