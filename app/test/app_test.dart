@@ -470,6 +470,18 @@ void main() {
     expect(e.made('take').single, {'op': 'take', 'id': 2, 'join': 'mix'});
   });
 
+  testWidgets('trim: Reset is an icon on the same line and brings every photo back', (t) async {
+    e.edit['section'] = [10, 90];
+    await start(t);
+    final reset = find.byTooltip('Reset to every photo');
+    await t.ensureVisible(reset);
+    await t.pump();
+    expect((t.getCenter(reset).dy - t.getCenter(find.text('End here')).dy).abs(), lessThan(4));
+    await t.tap(reset);
+    await t.pump();
+    expect(e.edit['section'], [0, FakeEngine.n]);
+  });
+
   testWidgets('a single move has no join choice', (t) async {
     (e.edit['takes'] as List).add({'id': 1, 'name': 'Pan', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 0.0, 'to': 90.0, 'speed': 1.0});
     await start(t);

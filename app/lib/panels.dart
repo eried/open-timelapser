@@ -195,6 +195,7 @@ class _Section extends StatelessWidget {
         return Wrap(
           spacing: 8,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             SmallButton(
               'Start here',
@@ -214,14 +215,17 @@ class _Section extends StatelessWidget {
                   : null,
               icon: Icons.last_page,
             ),
-            SmallButton(
-              'Reset',
-              m.from > 0 || m.to < m.count
+            // Rarely needed, so only an icon, on the same line.
+            IconButton(
+              tooltip: 'Reset to every photo',
+              visualDensity: VisualDensity.compact,
+              iconSize: 18,
+              onPressed: m.from > 0 || m.to < m.count
                   ? () => s.edit({
                       'section': [0, m.count],
                     })
                   : null,
-              icon: Icons.restart_alt,
+              icon: const Icon(Icons.restart_alt),
             ),
           ],
         );
