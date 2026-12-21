@@ -6,17 +6,10 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'editor.dart' show shapeOf;
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
-
-const presets = <String, (String, String)>{
-  'vertical': ('Vertical 9:16', 'For Instagram and phones. 1080 x 1920.'),
-  'flat': ('Flat 16:9', '1920 x 1080.'),
-  'flat4k': ('Flat 16:9 in 4K', '3840 x 2160.'),
-  'planet': ('Tiny planet', 'Square, 1080 x 1080.'),
-  'full360': ('Full 360', 'Steady and clean, not framed. For reframing later in another app.'),
-};
 
 /// Where videos go unless the user picks another place.
 String defaultFolder() {
@@ -35,7 +28,8 @@ class ExportSheet extends StatefulWidget {
 }
 
 class _ExportSheetState extends State<ExportSheet> {
-  static Set<String> _chosen = {'vertical'};
+  static int _short = 1080;
+  static bool _also360 = false;
   static String? _folder;
   Session get s => widget.s;
 
@@ -43,7 +37,6 @@ class _ExportSheetState extends State<ExportSheet> {
   void initState() {
     super.initState();
     _folder ??= defaultFolder();
-    if (!s.model!.is360) _chosen = _chosen.difference({'planet', 'full360'});
     // Results of an earlier export are old news.
     if (!s.export.value.running) s.export.value = const ExportState();
   }
@@ -69,27 +62,54 @@ class _ExportSheetState extends State<ExportSheet> {
     ),
   );
 
+  /// The video's size for a short side, keeping the shape chosen at the top.
+  static (int, int) sizeFor(String shape, double aspect, int short) {
+    int even(double v) => (v / 2).round() * 2;
+    if (shape == 'Tiny planet') return (short, short);
+    return aspect < 1 ? (short, even(short / aspect)) : (even(short * aspect), short);
+  }
+
+  static const _shorts = {720: '720p', 1080: '1080p', 1440: '1440p', 2160: '4K'};
+
   Widget _choose(BuildContext context) {
     final m = s.model;
     if (m == null) return const SizedBox();
+    final shape = shapeOf(m.view);
+    final full = shape == 'Full 360';
+    final aspect = num_(m.view['aspect'], 9 / 16);
+    final (w, h) = sizeFor(shape, aspect, _short);
+    final items = <Object>[
+      if (full) 'full360' else {'preset': shape == 'Tiny planet' ? 'planet' : 'vertical', 'w': w, 'h': h},
+      if (!full && _also360 && m.is360) 'full360',
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text('Export', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-        Quiet('${clock(m.duration)} long, from photos ${m.from + 1} to ${m.to}.'),
-        const SizedBox(height: 8),
-        for (final p in presets.entries)
-          if (m.is360 || (p.key != 'planet' && p.key != 'full360'))
+        Quiet('$shape, ${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}. The shape is the one chosen at the top.'),
+        const SizedBox(height: 14),
+        if (full)
+          const Quiet('Full 360 at the photos\' own size, steady and clean, for reframing later in another app.')
+        else ...[
+          const Text('Size', style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 6),
+          Choice<int>(_shorts, _short, (v) => setState(() => _short = v)),
+          const SizedBox(height: 4),
+          Quiet('$w x $h${w * h > 2560 * 1440 ? ', saved as HEVC' : ''}.'),
+          if (m.is360) ...[
+            const SizedBox(height: 6),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
               dense: true,
-              value: _chosen.contains(p.key),
-              onChanged: (v) => setState(() => v! ? _chosen.add(p.key) : _chosen.remove(p.key)),
-              title: Text(p.value.$1, style: const TextStyle(fontSize: 14)),
-              subtitle: Text(p.value.$2, style: quiet),
+              value: _also360,
+              onChanged: (v) => setState(() => _also360 = v!),
+              title: const Text('Also the full 360', style: TextStyle(fontSize: 14)),
+              subtitle: Text('Steady and clean, not framed. For reframing later in another app.', style: quiet),
             ),
+          ],
+        ],
         const SizedBox(height: 8),
         Row(
           children: [
@@ -99,41 +119,13 @@ class _ExportSheetState extends State<ExportSheet> {
             TextButton(onPressed: _pick, child: const Text('Change')),
           ],
         ),
-        if (m.review.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-            decoration: BoxDecoration(
-              border: Border.all(color: Tone.lamp.withValues(alpha: 0.6)),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    m.review.length == 1 ? '1 photo still waits for review and stays in.' : '${m.review.length} photos still wait for review and stay in.',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ),
-                TextButton(onPressed: () => s.run('exclude_review'), child: const Text('Leave them out')),
-              ],
-            ),
-          ),
         const SizedBox(height: 16),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
             const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _chosen.isEmpty
-                  ? null
-                  : () => s.startExport([
-                      for (final k in presets.keys)
-                        if (_chosen.contains(k)) k,
-                    ], _folder!),
-              child: Text(_chosen.length > 1 ? 'Export ${_chosen.length} videos' : 'Export video'),
-            ),
+            FilledButton(onPressed: () => s.startExport(items, _folder!), child: Text(items.length > 1 ? 'Export ${items.length} videos' : 'Export video')),
           ],
         ),
       ],

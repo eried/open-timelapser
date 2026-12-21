@@ -417,19 +417,23 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('export: review hint, start, progress, result', (t) async {
+  testWidgets('export: the chosen shape at a chosen size, plus the 360, progress, result', (t) async {
     await start(t);
     await t.tap(find.text('Export'));
     await t.pumpAndSettle();
-    expect(find.text('2 photos still wait for review and stay in.'), findsOneWidget);
-    await t.tap(find.text('Leave them out'));
-    await t.pump();
     expect(find.textContaining('wait for review'), findsNothing);
-    await t.tap(find.text('Full 360'));
+    expect(find.textContaining('9:16,'), findsOneWidget);
+    await t.tap(find.text('4K'));
+    await t.pump();
+    expect(find.textContaining('2160 x 3840'), findsOneWidget);
+    await t.tap(find.text('Also the full 360'));
     await t.pump();
     await t.tap(find.text('Export 2 videos'));
     await t.pump();
-    expect(e.made('export').single['presets'], ['vertical', 'full360']);
+    expect(e.made('export').single['presets'], [
+      {'preset': 'vertical', 'w': 2160, 'h': 3840},
+      'full360',
+    ]);
     e.emit({'event': 'export', 'state': 'running', 'item': 1, 'items': 2, 'done': 30, 'total': 100, 'left': 12.0});
     await t.pump();
     expect(find.textContaining('Video 1 of 2. 30% done, about 12 s left'), findsOneWidget);

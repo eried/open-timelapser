@@ -278,7 +278,7 @@ impl Inner {
             "size" => self.viewer.size(arg(v, "w")?, arg(v, "h")?),
             "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
             "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
-            "export" => self.export(arg(v, "presets")?, arg(v, "folder")?)?,
+            "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect(), arg(v, "folder")?)?,
             "export_cancel" => {
                 if let Some(c) = self.export.lock().unwrap().as_ref() {
                     c.store(true, Ordering::Relaxed);
@@ -743,7 +743,7 @@ impl Inner {
         })
     }
 
-    fn export(self: &Arc<Self>, presets: Vec<Preset>, folder: PathBuf) -> Result<()> {
+    fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>)>, folder: PathBuf) -> Result<()> {
         let (p, a, cache) = self.with(|o| {
             if o.busy {
                 bail!("Photos are still being read. Export works when that is done.");
@@ -762,16 +762,20 @@ impl Inner {
         let me = self.clone();
         std::thread::spawn(move || {
             let items = presets.len();
-            for (k, preset) in presets.into_iter().enumerate() {
+            for (k, (preset, size)) in presets.into_iter().enumerate() {
                 let tell = |state: &str, more: Value| {
                     let mut v = json!({"event": "export", "state": state, "preset": preset, "item": k + 1, "items": items});
                     patch(&mut v, more);
                     me.emit(v);
                 };
-                let out = free_name(&folder, &format!("{} {}", clean(&p.name), tag(preset)));
+                let label = match size {
+                    Some((w, h)) if preset != Preset::Full360 => format!("{w}x{h}"),
+                    _ => tag(preset).to_string(),
+                };
+                let out = free_name(&folder, &format!("{} {}", clean(&p.name), label));
                 let begun = Instant::now();
                 let mut told = begun;
-                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, out: &out };
+                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out };
                 let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
                     if told.elapsed() > Duration::from_millis(100) || n == total {
                         told = Instant::now();
@@ -914,6 +918,23 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
                 Press::Forward => v.seek_photo(now.photo.round() + 1.0),
                 _ => {}
             }
+        }
+    }
+}
+
+/// One video to export: a preset, or a preset at a chosen size.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Item {
+    Plain(Preset),
+    Sized { preset: Preset, w: u32, h: u32 },
+}
+
+impl Item {
+    fn split(self) -> (Preset, Option<(u32, u32)>) {
+        match self {
+            Item::Plain(p) => (p, None),
+            Item::Sized { preset, w, h } => (preset, Some((w, h))),
         }
     }
 }

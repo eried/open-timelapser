@@ -69,7 +69,7 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     }
     let preset: Preset = serde_json::from_value(a[3].as_str().into())?;
     let gpu = Gpu::new()?;
-    let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, out: &PathBuf::from(&a[4]) };
+    let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, size: None, out: &PathBuf::from(&a[4]) };
     let r = run(&gpu, &job, &Default::default(), &mut |_, _| {})?;
     println!("{}: {} pictures, {:.1} s of video in {:.1} s ({:.0} per second), {:.0} MB, on {}", r.path.display(), r.frames, r.seconds, r.took, r.frames as f64 / r.took, r.bytes as f64 / 1e6, gpu.name);
     println!("{:.1?}", r.waits);

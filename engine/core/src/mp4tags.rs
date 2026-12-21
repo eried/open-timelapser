@@ -212,3 +212,22 @@ mod tests {
         }
     }
 }
+
+/// The picture size a video says it has, from its first track with one.
+pub fn size(path: &Path) -> Result<(u32, u32)> {
+    let b = std::fs::read(path)?;
+    let mut i = 4;
+    while let Some(k) = b[i..].windows(4).position(|w| w == b"tkhd") {
+        let at = i + k;
+        let len = u32::from_be_bytes(b[at - 4..at].try_into()?) as usize;
+        let end = at - 4 + len;
+        if end <= b.len() && len >= 16 {
+            let (w, h) = (u32::from_be_bytes(b[end - 8..end - 4].try_into()?) >> 16, u32::from_be_bytes(b[end - 4..end].try_into()?) >> 16);
+            if w > 0 && h > 0 {
+                return Ok((w, h));
+            }
+        }
+        i = at + 4;
+    }
+    anyhow::bail!("no picture size in {}", path.display())
+}

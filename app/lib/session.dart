@@ -439,7 +439,7 @@ class Session extends ChangeNotifier {
     }
   }
 
-  void startExport(List<String> presets, String folder) {
+  void startExport(List<Object> presets, String folder) {
     export.value = ExportState(running: true, items: presets.length);
     try {
       engine.call('export', {'presets': presets, 'folder': folder});

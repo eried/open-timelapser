@@ -185,6 +185,21 @@ fn walk(d: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn exports_at_a_chosen_size() {
+    let r = Rig::new(8);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 1.0}, "view": {"aspect": 0.8}}}));
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 720, "h": 900}], "folder": out}));
+    let done = r.wait("finished export", |v| v["state"] == "done" || v["state"] == "failed");
+    assert_eq!(done["state"], "done", "{done}");
+    let path = PathBuf::from(done["report"]["path"].as_str().unwrap());
+    assert!(path.file_name().unwrap().to_string_lossy().contains("720x900"), "{path:?}");
+    let (w, h) = crate::mp4tags::size(&path).unwrap();
+    assert_eq!((w, h), (720, 900));
+}
+
+#[test]
 fn preview_plays_records_and_replays_the_move() {
     let r = Rig::new(20);
     r.open(false);

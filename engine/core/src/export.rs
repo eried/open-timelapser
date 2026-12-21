@@ -131,6 +131,8 @@ pub struct Job<'a> {
     /// Folder with the previews of this set.
     pub cache: &'a Path,
     pub preset: Preset,
+    /// A size of the user's choosing, instead of the preset's.
+    pub size: Option<(u32, u32)>,
     pub out: &'a Path,
 }
 
@@ -161,6 +163,13 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let first = p.set.files.iter().find(|f| f.width > 0).context("The set has no readable photos.")?;
     let size = (first.width, first.height);
     let mut spec = job.preset.spec(size);
+    if let Some((w, h)) = job.size {
+        let (w, h) = (w.clamp(64, 8192) & !1, h.clamp(64, 8192) & !1);
+        // H.264 stops at about 4K wide; past that, or above 1440p, HEVC keeps quality per bit.
+        let big = w.max(h) > 2560;
+        let px = (w * h) as f64 / (1080.0 * 1920.0);
+        spec = Spec { w, h, codec: if big { Codec::Hevc } else { Codec::H264 }, bitrate: ((24_000_000.0 * px.powf(0.8)) as u32).clamp(6_000_000, 160_000_000), ..spec };
+    }
     let song = match &p.music.path {
         Some(f) if !p.music.mute => Some(audio::load(Path::new(f))?),
         _ => None,
@@ -364,7 +373,7 @@ mod tests {
         fn go(&self, preset: Preset, cancel: &AtomicBool, f: &mut dyn FnMut(u64, u64)) -> Result<Report> {
             let cache = self.dir.path().join("cache");
             let out = self.dir.path().join("out/video.mp4");
-            run(&self.gpu, &Job { project: &self.project, analysis: &self.analysis, cache: &cache, preset, out: &out }, cancel, f)
+            run(&self.gpu, &Job { project: &self.project, analysis: &self.analysis, cache: &cache, preset, size: None, out: &out }, cancel, f)
         }
         fn files(&self) -> usize {
             std::fs::read_dir(self.dir.path().join("out")).map_or(0, |d| d.count())
@@ -437,7 +446,7 @@ mod tests {
         // A path that cannot be written.
         let bad = f.dir.path().join("cache/analysis.json/x.mp4");
         f.project.decisions.clear();
-        let r = run(&f.gpu, &Job { project: &f.project, analysis: &f.analysis, cache: &f.dir.path().join("cache"), preset: Preset::Vertical, out: &bad }, &AtomicBool::new(false), &mut |_, _| {});
+        let r = run(&f.gpu, &Job { project: &f.project, analysis: &f.analysis, cache: &f.dir.path().join("cache"), preset: Preset::Vertical, size: None, out: &bad }, &AtomicBool::new(false), &mut |_, _| {});
         assert!(r.is_err());
     }
 }
