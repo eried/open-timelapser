@@ -94,12 +94,18 @@ class Frames {
       yaw = _col(j['yaw']),
       roll = _col(j['roll']),
       match = _col(j['match']),
+      fixPitch = _col(j['fix_pitch'] ?? const []),
+      fixYaw = _col(j['fix_yaw'] ?? const []),
+      fixRoll = _col(j['fix_roll'] ?? const []),
       used = List<bool>.from(j['used'] as List),
       time = List<int>.from(j['time'] as List),
       verdicts = List<Json>.from(j['verdicts'] as List),
       errors = j['errors'] as Json;
   static Float32List _col(dynamic v) => Float32List.fromList([for (final x in v as List) num_(x)]);
   final Float32List luma, sky, ground, sharp, gain, pitch, yaw, roll, match;
+
+  /// The turn each photo gets to steady it, in degrees.
+  final Float32List fixPitch, fixYaw, fixRoll;
   final List<bool> used;
   final List<int> time;
   final List<Json> verdicts;
@@ -150,6 +156,9 @@ class Session extends ChangeNotifier {
 
   /// The name of the game controller in use, or null.
   final pad = ValueNotifier<String?>(null);
+
+  /// Draws how each photo is turned to steady it, over the picture.
+  final showSteady = ValueNotifier(false);
 
   /// Short text about background work, or null.
   String? working;
@@ -373,7 +382,7 @@ class Session extends ChangeNotifier {
 
   /// Looks somewhere else. Recorded while recording.
   void look(double yaw, double pitch, double fov, [double roll = 0]) {
-    engine.look((yaw + 180) % 360 - 180, pitch.clamp(-90, 90), roll, fov.clamp(15, 140));
+    engine.look((yaw + 180) % 360 - 180, pitch.clamp(-90, 90), roll, fov.clamp(2, 170));
     poke();
   }
 

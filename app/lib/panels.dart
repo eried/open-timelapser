@@ -8,24 +8,23 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'phone_sheet.dart';
 import 'session.dart';
 import 'style.dart';
 
 enum PanelKind {
-  photos('Photos', Icons.photo_library_outlined, Icons.photo_library),
-  steady('Steady', Icons.panorama_horizontal_outlined, Icons.panorama_horizontal),
-  light('Light', Icons.wb_twilight_outlined, Icons.wb_twilight),
-  move('Camera', Icons.threesixty, Icons.threesixty),
-  speed('Timing', Icons.schedule_outlined, Icons.schedule),
-  look('Look', Icons.palette_outlined, Icons.palette),
-  effects('Effects', Icons.auto_awesome_outlined, Icons.auto_awesome),
-  compare('Compare', Icons.vertical_split_outlined, Icons.vertical_split);
+  photos('Photos', Icons.photo_library_outlined),
+  steady('Steady', Icons.panorama_horizontal_outlined),
+  light('Light', Icons.wb_twilight_outlined),
+  move('Camera', Icons.videocam_outlined),
+  speed('Timing', Icons.schedule_outlined),
+  look('Look', Icons.palette_outlined),
+  effects('Effects', Icons.auto_awesome_outlined),
+  compare('Compare', Icons.vertical_split_outlined);
 
-  const PanelKind(this.label, this.icon, this.open);
+  const PanelKind(this.label, this.icon);
   final String label;
-
-  /// Shown closed, and when open.
-  final IconData icon, open;
+  final IconData icon;
 }
 
 class SidePanel extends StatelessWidget {
@@ -279,6 +278,8 @@ class _Steady extends StatelessWidget {
             _ => 'Keeps everything below the sky still.',
           }),
           if (kind == 'area') AreaPicker(s, anchor),
+          ValueListenableBuilder(valueListenable: s.showSteady, builder: (context, on, _) => Toggle('Show the correction on the picture', on, (v) => s.showSteady.value = v)),
+          const Quiet('Each photo is turned, never stretched or shifted: sideways, up and down, and around the centre. The trail shows the last photos\' turns, ten times larger.'),
         ]),
         const Divider(),
         Part('How much', [
@@ -486,9 +487,24 @@ class _Takes extends StatelessWidget {
           const SizedBox(height: 8),
           if (takes.isEmpty)
             const Quiet(
-              'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone can steer too: the phone button at the top.',
+              'Press Record, then drag the picture while it plays. Slow the sky down with the speed slider to follow it calmly. A phone or a game controller can steer too.',
             ),
           if (takes.isNotEmpty) const Quiet('Drag the ends of the chosen move in the Camera lane to trim it, its name bar to slide it.'),
+          if (!(Platform.isAndroid || Platform.isIOS))
+            ValueListenableBuilder(
+              valueListenable: s.phone,
+              builder: (context, linked, _) => Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => showDialog<void>(context: context, builder: (_) => PhoneSheet(s)),
+                    icon: Icon(Icons.phone_android, size: 18, color: linked ? Tone.lamp : null),
+                    label: Text(linked ? 'Phone connected' : 'Steer with your phone'),
+                  ),
+                ),
+              ),
+            ),
           ValueListenableBuilder(
             valueListenable: s.pad,
             builder: (context, name, _) => name == null
@@ -658,8 +674,8 @@ class _View extends StatelessWidget {
       Dial(
         label: 'Zoom',
         value: num_(m.view['fov']),
-        min: 15,
-        max: 140,
+        min: 2,
+        max: 170,
         reset: 80,
         show: (v) => '${v.round()}°',
         onChanged: (v) => s.edit({
@@ -1076,8 +1092,8 @@ class _EffectsState extends State<_Effects> {
             Dial(
               label: 'Moon size',
               value: num_(fx['moon_size'], 1),
-              min: 0.4,
-              max: 3,
+              min: 0.2,
+              max: 6,
               reset: 1,
               show: (v) => '${(v * 100).round()}%',
               onChanged: (v) => set({'moon_size': v}, 'moon size'),
@@ -1160,8 +1176,8 @@ class _ClockState extends State<_Clock> {
           Dial(
             label: 'Time size',
             value: num_(fx['clock_size'], 1),
-            min: 0.4,
-            max: 3,
+            min: 0.2,
+            max: 6,
             reset: 1,
             show: (v) => '${(v * 100).round()}%',
             onChanged: (v) => set({'clock_size': v}, 'clock size'),

@@ -100,7 +100,7 @@ impl Steer {
             self.cam.pitch = (self.cam.pitch + y).clamp(-90.0, 90.0);
         }
         if let Some(z) = s.zoom.filter(|z| z.is_finite() && *z > 0.01) {
-            self.cam.fov = (self.cam.fov / z).clamp(15.0, 140.0);
+            self.cam.fov = (self.cam.fov / z).clamp(2.0, 170.0);
             self.base.fov = self.cam.fov;
         }
         if let Some((yaw, pitch)) = s.q.filter(|_| self.aim).and_then(heading) {

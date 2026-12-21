@@ -240,7 +240,7 @@ impl Timeline {
             c.yaw += k.yaw;
             c.pitch = (c.pitch + k.pitch).clamp(-90.0, 90.0);
             c.roll += k.roll;
-            c.fov = (c.fov * 2f32.powf(-k.zoom)).clamp(5.0, 170.0);
+            c.fov = (c.fov * 2f32.powf(-k.zoom)).clamp(2.0, 170.0);
             c.warmth = k.warmth;
         }
         c

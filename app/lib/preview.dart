@@ -8,7 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
-import 'panels.dart' show changes, keyHere, spots;
+import 'panels.dart' show changes, keyHere;
 import 'session.dart';
 import 'style.dart';
 
@@ -82,7 +82,7 @@ class _PreviewState extends State<Preview> {
     final per = _fov / box.longestSide;
     _yaw -= d.focalPointDelta.dx * per / math.max(0.25, math.cos(_pitch * math.pi / 180));
     _pitch = (_pitch + d.focalPointDelta.dy * per).clamp(-90, 90);
-    if (d.scale != 1) _fov = (_startFov / d.scale).clamp(15, 140);
+    if (d.scale != 1) _fov = (_startFov / d.scale).clamp(2, 170);
     s.look(_yaw, _pitch, _fov);
   }
 
@@ -90,7 +90,7 @@ class _PreviewState extends State<Preview> {
     if (e is! PointerScrollEvent || m.view['projection'] == 'full') return;
     GestureBinding.instance.pointerSignalResolver.register(e, (_) {
       _take();
-      s.look(_yaw, _pitch, (_fov * math.pow(1.0012, e.scrollDelta.dy)).clamp(15, 140).toDouble());
+      s.look(_yaw, _pitch, (_fov * math.pow(1.0018, e.scrollDelta.dy)).clamp(2, 170).toDouble());
       _resize?.cancel();
       _resize = Timer(const Duration(milliseconds: 350), s.lookEnded);
     });
@@ -132,12 +132,21 @@ class _PreviewState extends State<Preview> {
                 if (s.compare['mode'] == 'split' || s.compare['mode'] == 'before') _divider(box),
                 ValueListenableBuilder(valueListenable: s.status, builder: (context, st, _) => _badges(st, m)),
                 ValueListenableBuilder(
+                  valueListenable: s.showSteady,
+                  builder: (context, on, _) => !on || s.frames == null || s.frames!.fixYaw.isEmpty
+                      ? const SizedBox()
+                      : Positioned.fill(
+                          child: IgnorePointer(
+                            child: ValueListenableBuilder(
+                              valueListenable: s.status,
+                              builder: (context, st, _) => CustomPaint(painter: SteadyTrail(s.frames!, st.photo, num_(m.view['fov'], 80))),
+                            ),
+                          ),
+                        ),
+                ),
+                ValueListenableBuilder(
                   valueListenable: s.arranging,
-                  builder: (context, on, _) => on && m.raw['view']?['projection'] != 'full'
-                      ? Stack(
-                          children: [if (m.fx['clock'] == true || '${m.fx['place'] ?? ''}'.trim().isNotEmpty) _mover(box, 'clock'), if (m.fx['moon'] == true) _mover(box, 'moon')],
-                        )
-                      : const SizedBox(),
+                  builder: (context, on, _) => on && m.raw['view']?['projection'] != 'full' ? Positioned.fill(child: _Arranger(s, box)) : const SizedBox(),
                 ),
               ],
             );
@@ -154,81 +163,6 @@ class _PreviewState extends State<Preview> {
     textStyle: const TextStyle(fontSize: 12.5),
     visualDensity: VisualDensity.compact,
   );
-
-  /// Where a snapping spot is, as the engine places it.
-  static Offset spotAt(String c, Size box) {
-    final m = math.min(box.width, box.height) * 0.06;
-    final (x, y) = (m / box.width, m / box.height);
-    final bottom = box.height > box.width ? 0.80 : 1 - y;
-    return Offset(c.endsWith('left') ? x : (c.endsWith('right') ? 1 - x : 0.5), c.startsWith('top') ? y : bottom);
-  }
-
-  Offset? _dragging;
-
-  /// A handle to drag the clock or the moon. It snaps to the spots when let go near one.
-  Widget _mover(Size box, String what) {
-    final fx = s.model!.fx;
-    Offset where() {
-      final xy = fx['${what}_xy'];
-      if (xy is List) return Offset(num_(xy[0]), num_(xy[1]));
-      final at = spotAt('${fx['${what}_at']}', box);
-      // The moon sitting with the clock is drawn next to it.
-      if (what == 'moon' && fx['moon_at'] == fx['clock_at'] && fx['clock_xy'] == null && fx['clock'] == true) {
-        return at + Offset(0, at.dy < 0.5 ? 0.14 : -0.16);
-      }
-      return at;
-    }
-
-    final p = _dragging != null && _moving == what ? _dragging! : where();
-    return Positioned(
-      left: p.dx * box.width - 14,
-      top: p.dy * box.height - 14,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.move,
-        child: GestureDetector(
-          onPanStart: (_) => setState(() {
-            _moving = what;
-            _dragging = where();
-          }),
-          onPanUpdate: (d) => setState(() {
-            final n = _dragging! + Offset(d.delta.dx / box.width, d.delta.dy / box.height);
-            _dragging = Offset(n.dx.clamp(0.0, 1.0), n.dy.clamp(0.0, 1.0));
-            s.edit({
-              'fx': {
-                '${what}_xy': [_dragging!.dx, _dragging!.dy],
-              },
-            }, label: '$what place');
-          }),
-          onPanEnd: (_) {
-            final at = _dragging!;
-            final near = spots.keys.map((k) => (k, (spotAt(k, box) - at).distance)).reduce((a, b) => a.$2 < b.$2 ? a : b);
-            if (near.$2 < 0.08) {
-              s.edit({
-                'fx': {'${what}_at': near.$1, '${what}_xy': null},
-              }, label: '$what place');
-            }
-            s.settle();
-            setState(() => _dragging = null);
-          },
-          child: Tooltip(
-            message: what == 'clock' ? 'Drag the clock' : 'Drag the moon',
-            child: Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: Tone.lamp,
-                shape: BoxShape.circle,
-                border: Border.all(color: Tone.dusk, width: 2),
-              ),
-              child: Icon(what == 'clock' ? Icons.schedule : Icons.dark_mode, size: 15, color: Tone.dusk),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _moving = '';
 
   /// The handle follows the divider the engine draws, wherever it was set.
   Widget _divider(Size box) {
@@ -354,4 +288,203 @@ class _PreviewState extends State<Preview> {
       ],
     );
   }
+}
+
+/// The clock and the moon, each in a box that can be dragged anywhere and resized by its corner.
+class _Arranger extends StatefulWidget {
+  const _Arranger(this.s, this.box);
+  final Session s;
+  final Size box;
+
+  @override
+  State<_Arranger> createState() => _ArrangerState();
+}
+
+class _ArrangerState extends State<_Arranger> {
+  /// While dragging: which one, where its box is now, and where it started.
+  String? _what;
+  Rect? _live, _from;
+  double _size = 1;
+  Offset _pull = Offset.zero;
+
+  Session get s => widget.s;
+  Size get box => widget.box;
+
+  /// Where the engine draws them, each side 0 to 1 of the picture.
+  Map<String, Rect> _boxes() {
+    try {
+      final r = s.engine.call('overlay_boxes', {'w': box.width.round(), 'h': box.height.round()}) as Map;
+      return {
+        for (final k in ['clock', 'moon'])
+          if (r[k] case final List b) k: Rect.fromLTWH(num_(b[0]), num_(b[1]), num_(b[2]), num_(b[3])),
+      };
+    } on Object {
+      return const {};
+    }
+  }
+
+  /// The point the engine hangs a box from, so the box lands where it was put.
+  /// Boxes on the left hang from their left edge, on the right from their right, in between from their middle.
+  static List<double> anchor(Rect b) {
+    final x = b.left < 0.34 ? b.left : (b.right > 0.66 ? b.right : b.center.dx);
+    final y = b.top < 0.5 ? b.top : b.bottom;
+    return [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
+  }
+
+  Rect _inside(Rect r) => Rect.fromLTWH(r.left.clamp(0.0, math.max(0.0, 1 - r.width)), r.top.clamp(0.0, math.max(0.0, 1 - r.height)), r.width, r.height);
+
+  void _begin(String what, Rect b, bool sizing) {
+    _what = what;
+    _from = b;
+    _live = b;
+    _pull = Offset.zero;
+    _size = num_(s.model!.fx['${what}_size'], 1);
+    if (sizing) _size = -_size;
+  }
+
+  void _move(Offset d) {
+    _pull += Offset(d.dx / box.width, d.dy / box.height);
+    final f = _from!;
+    final sizing = _size < 0;
+    if (sizing) {
+      // The top left corner stays; the far corner follows the pointer.
+      final k = ((f.width + _pull.dx) / f.width).clamp(0.2 / -_size, 6 / -_size);
+      _live = _inside(Rect.fromLTWH(f.left, f.top, f.width * k, f.height * k));
+      s.edit({
+        'fx': {'${_what}_size': -_size * k, '${_what}_xy': anchor(_live!)},
+      }, label: '$_what size');
+    } else {
+      _live = _inside(f.shift(_pull));
+      s.edit({
+        'fx': {'${_what}_xy': anchor(_live!)},
+      }, label: '$_what place');
+    }
+    setState(() {});
+  }
+
+  void _end() {
+    s.settle();
+    setState(() => _what = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final boxes = _boxes();
+    if (_what != null && _live != null) boxes[_what!] = _live!;
+    return Stack(children: [for (final MapEntry(key: what, value: b) in boxes.entries) ..._frame(what, b)]);
+  }
+
+  List<Widget> _frame(String what, Rect b) {
+    final r = Rect.fromLTWH(b.left * box.width, b.top * box.height, b.width * box.width, b.height * box.height).inflate(4);
+    final name = what == 'clock' ? 'Clock' : 'Moon';
+    return [
+      Positioned.fromRect(
+        rect: r,
+        child: Tooltip(
+          message: 'Drag to move the ${what == 'clock' ? 'clock' : 'moon'}',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.move,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => _begin(what, b, false),
+              onPanUpdate: (d) => _move(d.delta),
+              onPanEnd: (_) => _end(),
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Tone.lamp.withValues(alpha: _what == what ? 1 : 0.7)),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        left: r.left,
+        top: r.top - 18,
+        child: IgnorePointer(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            decoration: BoxDecoration(color: Tone.lamp, borderRadius: BorderRadius.circular(3)),
+            child: Text(
+              name,
+              style: TextStyle(fontSize: 10.5, color: onLamp, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        left: r.right - 7,
+        top: r.bottom - 7,
+        child: Tooltip(
+          message: 'Drag to resize the ${what == 'clock' ? 'clock' : 'moon'}',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.resizeDownRight,
+            child: GestureDetector(
+              onPanStart: (_) => _begin(what, b, true),
+              onPanUpdate: (d) => _move(d.delta),
+              onPanEnd: (_) => _end(),
+              child: Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: Tone.lamp,
+                  border: Border.all(color: Tone.dusk, width: 2),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+}
+
+/// How each photo is turned to steady it: a trail of the last photos' turns around the
+/// centre, ten times larger, with the current one as a ring and its roll as a tick.
+class SteadyTrail extends CustomPainter {
+  SteadyTrail(this.f, this.photo, this.fov);
+  final Frames f;
+  final double photo, fov;
+  static const zoom = 10.0, length = 40;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = f.fixYaw.length;
+    if (n == 0) return;
+    final now = photo.round().clamp(0, n - 1);
+    final c = size.center(Offset.zero);
+    final px = size.width / fov * zoom;
+    Offset at(int i) => c + Offset(f.fixYaw[i] - f.fixYaw[now], -(f.fixPitch[i] - f.fixPitch[now])) * px;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    for (var i = math.max(1, now - length); i <= now; i++) {
+      final fade = 1 - (now - i) / length;
+      line.color = Tone.lamp.withValues(alpha: 0.15 + 0.85 * fade);
+      canvas.drawLine(at(i - 1), at(i), line);
+      if (!f.used[i]) canvas.drawCircle(at(i), 2.5, Paint()..color = Tone.brake.withValues(alpha: fade));
+    }
+    // The current photo, and which way it is rolled.
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = Tone.snow;
+    canvas.drawCircle(c, 9, ring);
+    final r = f.fixRoll[now] * zoom * math.pi / 180;
+    canvas.drawLine(c + Offset(math.sin(r), -math.cos(r)) * 9, c + Offset(math.sin(r), -math.cos(r)) * 18, ring);
+    final text = TextPainter(
+      text: TextSpan(
+        text: 'Sideways ${f.fixYaw[now].toStringAsFixed(2)}°  Up ${f.fixPitch[now].toStringAsFixed(2)}°  Roll ${f.fixRoll[now].toStringAsFixed(2)}°',
+        style: TextStyle(fontSize: 11, color: Tone.snow, shadows: const [Shadow(blurRadius: 3)]),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: size.width - 16);
+    text.paint(canvas, Offset((size.width - text.width) / 2, size.height - text.height - 10));
+  }
+
+  @override
+  bool shouldRepaint(SteadyTrail old) => old.photo != photo || old.f != f || old.fov != fov;
 }

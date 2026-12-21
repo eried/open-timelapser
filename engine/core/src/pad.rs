@@ -70,11 +70,11 @@ impl Pad {
         let moved = lx != 0.0 || ly != 0.0 || rx != 0.0 || ry != 0.0 || zoom != 0.0;
         let view = moved.then(|| {
             // Narrow views turn slower, so a zoomed-in picture does not race past.
-            let k = (cam.fov / 80.0).clamp(0.25, 1.5) * dt;
+            let k = (cam.fov / 80.0).clamp(0.02, 1.5) * dt;
             Camera {
                 yaw: (cam.yaw + (lx * TURN + rx * AIM) * k + 540.0).rem_euclid(360.0) - 180.0,
                 pitch: (cam.pitch + (ly * TURN + ry * AIM) * k).clamp(-90.0, 90.0),
-                fov: (cam.fov * ZOOM.powf(zoom * dt)).clamp(10.0, 170.0),
+                fov: (cam.fov * ZOOM.powf(zoom * dt)).clamp(2.0, 170.0),
                 ..cam
             }
         });
@@ -182,7 +182,7 @@ mod tests {
         let up = p.step(&Input { left: [0.0, 1.0], ..Default::default() }, 10.0, cam()).0.unwrap();
         assert_eq!(up.pitch, 90.0);
         let z = p.step(&Input { zoom_in: 1.0, ..Default::default() }, 1.0, cam()).0.unwrap();
-        assert!(z.fov < 50.0 && z.fov >= 10.0);
+        assert!(z.fov < 50.0 && z.fov >= 2.0);
         // Turning wraps around.
         let w = p.step(&full, 1.0, Camera { yaw: 170.0, ..cam() }).0.unwrap();
         assert!((w.yaw - -100.0).abs() < 0.01, "{}", w.yaw);

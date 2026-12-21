@@ -168,6 +168,15 @@ impl Inner {
     fn run(self: &Arc<Self>, v: &Value) -> Result<Value> {
         let op: String = arg(v, "op")?;
         match op.as_str() {
+            "overlay_boxes" => {
+                let (w, h): (u32, u32) = (arg(v, "w")?, arg(v, "h")?);
+                let at = self.viewer.status().photo;
+                let [c, m] = self.with(|o| {
+                    let p = &o.history.now;
+                    Ok(crate::overlay::boxes(&p.fx, crate::overlay::time_at(p, at), w.clamp(16, 8192), h.clamp(16, 8192)))
+                })?;
+                return Ok(json!({"clock": c, "moon": m}));
+            }
             "fonts" => return Ok(json!(crate::overlay::fonts().into_iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>())),
             "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
             "scan" => {
@@ -664,6 +673,8 @@ impl Inner {
                 "luma": col(&|i| a.stats[i].luma), "sky": col(&|i| a.stats[i].sky), "ground": col(&|i| a.stats[i].ground), "sharp": col(&|i| a.stats[i].sharp),
                 "gain": col(&|i| t.gains[i][1]), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
                 "match": col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.conf)),
+                // The turn each photo gets to steady it, after strength and smoothing.
+                "fix_pitch": col(&|i| t.poses.get(i).map_or(0.0, |p| p.x)), "fix_yaw": col(&|i| t.poses.get(i).map_or(0.0, |p| p.y)), "fix_roll": col(&|i| t.poses.get(i).map_or(0.0, |p| p.z)),
                 "used": t.used, "verdicts": t.verdicts, "errors": errors,
                 "time": o.history.now.set.files[..n].iter().map(|f| f.time_ms).collect::<Vec<_>>(),
             }))

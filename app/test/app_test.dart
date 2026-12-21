@@ -6,6 +6,7 @@ import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/panels.dart';
 import 'package:opentimelapser/preview.dart';
+import 'package:opentimelapser/session.dart' show num_;
 import 'package:opentimelapser/style.dart';
 import 'package:opentimelapser/timeline.dart';
 
@@ -145,6 +146,15 @@ void main() {
     expect(find.textContaining('These stay in until you decide. Click to see one'), findsOneWidget);
   });
 
+  testWidgets('steady can show its correction on the picture', (t) async {
+    await start(t);
+    await panel(t, PanelKind.steady);
+    expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is SteadyTrail), findsNothing);
+    await t.tap(find.text('Show the correction on the picture'));
+    await t.pump();
+    expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is SteadyTrail), findsOneWidget);
+  });
+
   testWidgets('a connected controller shows its guide', (t) async {
     await start(t);
     await panel(t, PanelKind.move);
@@ -243,15 +253,19 @@ void main() {
     await t.tap(find.text('Arial'));
     await t.pumpAndSettle();
     expect((e.edit['fx'] as Map)['clock_font'], r'C:\Windows\Fonts\arial.ttf');
-    // Drag the clock handle to the top right: it snaps there.
-    final h = find.byTooltip('Drag the clock');
+    // Drag the clock anywhere: it lands where it is let go, hanging from its right edge on the right.
+    final h = find.byTooltip('Drag to move the clock');
     expect(h, findsOneWidget);
-    final box = t.getRect(find.byType(Preview));
-    final to = Offset(box.right - 20, box.top + 25);
-    await t.timedDrag(h, to - t.getCenter(h), const Duration(milliseconds: 300));
+    final before = t.getRect(h);
+    await t.timedDrag(h, Offset(before.width * 2, -before.height), const Duration(milliseconds: 300));
     await t.pump();
-    expect((e.edit['fx'] as Map)['clock_xy'], isNull);
-    expect((e.edit['fx'] as Map)['clock_at'], 'top_right');
+    final xy = ((e.edit['fx'] as Map)['clock_xy'] as List).cast<num>();
+    expect(xy[0], greaterThan(0.1));
+    // Pull the corner: it grows.
+    final size = num_((e.edit['fx'] as Map)['clock_size']);
+    await t.timedDrag(find.byTooltip('Drag to resize the clock'), const Offset(40, 10), const Duration(milliseconds: 300));
+    await t.pump();
+    expect(num_((e.edit['fx'] as Map)['clock_size']), greaterThan(size));
   });
 
   testWidgets('a take: recorded speed is off and can be switched on', (t) async {

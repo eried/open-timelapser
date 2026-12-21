@@ -148,7 +148,11 @@ void main() {
     await t.pumpWidget(App(e));
     e.call('open', {'set': 'a'});
     await t.pump(const Duration(seconds: 1));
-    await t.tap(find.byIcon(Icons.phone_android));
+    // Steering lives in the Camera panel, not the top bar.
+    expect(find.byIcon(Icons.phone_android), findsNothing);
+    await t.tap(find.byIcon(Icons.videocam_outlined).last);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Steer with your phone'));
     await t.pumpAndSettle();
     expect(e.made('remote').single['on'], true);
     expect(find.text('http://192.168.1.20:5000/$key'), findsOneWidget);
@@ -156,13 +160,16 @@ void main() {
     await t.pumpAndSettle();
     expect(e.made('remote').last['on'], false);
     // With a phone it stays open.
-    await t.tap(find.byIcon(Icons.phone_android));
+    await t.tap(find.text('Steer with your phone'));
     await t.pumpAndSettle();
     e.emit({'event': 'remote', 'linked': true});
     await t.pump();
-    expect(find.text('Phone connected'), findsOneWidget);
+    expect(find.text('Phone connected'), findsWidgets);
     await t.tap(find.text('Done'));
     await t.pumpAndSettle();
+    // Connected: the top bar and the panel both say so.
+    expect(find.byTooltip('Phone connected'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Phone connected'), findsOneWidget);
     expect(e.made('remote').last['on'], true);
   });
 }

@@ -153,39 +153,14 @@ class _EditorState extends State<Editor> {
     final comparing = s.compare['mode'] != 'off';
     final items = [
       for (final k in PanelKind.values)
-        Semantics(
-          button: true,
-          selected: k == _panel,
-          label: k.label,
-          excludeSemantics: true,
-          child: InkWell(
-            onTap: () => setState(() => _panel = _panel == k ? null : k),
-            child: Container(
-              width: 68,
-              height: 52,
-              decoration: BoxDecoration(color: k == _panel ? Tone.slate : null),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Badge(
-                    isLabelVisible: (k == PanelKind.photos && s.model!.review.isNotEmpty) || (k == PanelKind.compare && comparing),
-                    smallSize: 7,
-                    backgroundColor: Tone.lamp,
-                    textColor: onLamp,
-                    label: k == PanelKind.photos ? Text('${s.model!.review.length}') : null,
-                    child: Container(
-                      width: 40,
-                      height: 24,
-                      decoration: BoxDecoration(color: k == _panel ? Tone.lamp.withValues(alpha: 0.18) : null, borderRadius: BorderRadius.circular(12)),
-                      child: Icon(k == _panel ? k.open : k.icon, size: 19, color: k == _panel || (k == PanelKind.compare && comparing) ? Tone.lamp : Tone.fog),
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(k.label, style: TextStyle(fontSize: 11, color: k == _panel ? Tone.snow : Tone.fog)),
-                ],
-              ),
-            ),
-          ),
+        _RailItem(
+          kind: k,
+          open: k == _panel,
+          axis: axis,
+          lit: k == PanelKind.compare && comparing,
+          badge: (k == PanelKind.photos && s.model!.review.isNotEmpty) || (k == PanelKind.compare && comparing),
+          count: k == PanelKind.photos ? s.model!.review.length : null,
+          onTap: () => setState(() => _panel = _panel == k ? null : k),
         ),
     ];
     return SingleChildScrollView(
@@ -307,15 +282,17 @@ class _TopBar extends StatelessWidget {
           IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: m.raw['undo'] == true ? () => s.run('undo') : null, icon: const Icon(Icons.undo, size: 19)),
           IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: m.raw['redo'] == true ? () => s.run('redo') : null, icon: const Icon(Icons.redo, size: 19)),
           const SizedBox(width: 8),
-          if (!narrow)
-            ValueListenableBuilder(
-              valueListenable: s.phone,
-              builder: (context, linked, _) => IconButton(
-                tooltip: linked ? 'Phone connected' : 'Steer with your phone',
-                onPressed: () => showDialog<void>(context: context, builder: (_) => PhoneSheet(s)),
-                icon: Icon(Icons.phone_android, size: 19, color: linked ? Tone.lamp : null),
-              ),
-            ),
+          // Linking lives in the Camera panel; up here it only says a phone is connected.
+          ValueListenableBuilder(
+            valueListenable: s.phone,
+            builder: (context, linked, _) => !linked
+                ? const SizedBox()
+                : IconButton(
+                    tooltip: 'Phone connected',
+                    onPressed: () => showDialog<void>(context: context, builder: (_) => PhoneSheet(s)),
+                    icon: Icon(Icons.phone_android, size: 19, color: Tone.lamp),
+                  ),
+          ),
           PopupMenuButton<String>(
             tooltip: 'Shape of the video',
             initialValue: shape,
@@ -450,4 +427,67 @@ class _NoticesState extends State<Notices> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// One panel button. Calm on purpose: no ripple, the same icon open or closed,
+/// and a thin amber bar on the side that faces the panel.
+class _RailItem extends StatefulWidget {
+  const _RailItem({required this.kind, required this.open, required this.axis, required this.lit, required this.badge, required this.count, required this.onTap});
+  final PanelKind kind;
+  final bool open, lit, badge;
+  final Axis axis;
+  final int? count;
+  final VoidCallback onTap;
+
+  @override
+  State<_RailItem> createState() => _RailItemState();
+}
+
+class _RailItemState extends State<_RailItem> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final w = widget;
+    final edge = BorderSide(color: w.open ? Tone.lamp : Colors.transparent, width: 2);
+    return Semantics(
+      button: true,
+      selected: w.open,
+      label: w.kind.label,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: w.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 68,
+            height: 52,
+            decoration: BoxDecoration(
+              color: w.open ? Tone.slate : (_hover ? Tone.slate.withValues(alpha: 0.5) : null),
+              border: w.axis == Axis.vertical ? Border(left: edge) : Border(top: edge),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Badge(
+                  isLabelVisible: w.badge,
+                  smallSize: 7,
+                  backgroundColor: Tone.lamp,
+                  textColor: onLamp,
+                  label: w.count != null ? Text('${w.count}') : null,
+                  child: Icon(w.kind.icon, size: 20, color: w.open || w.lit ? Tone.lamp : (_hover ? Tone.snow : Tone.fog)),
+                ),
+                const SizedBox(height: 4),
+                Text(w.kind.label, style: TextStyle(fontSize: 11, color: w.open || _hover ? Tone.snow : Tone.fog)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

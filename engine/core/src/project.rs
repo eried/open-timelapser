@@ -168,7 +168,7 @@ impl Take {
                 yaw: my + (s.yaw - my) * j.amount + j.yaw,
                 pitch: (mp + (s.pitch - mp) * j.amount + j.pitch).clamp(-90.0, 90.0),
                 roll: s.roll * j.amount,
-                fov: (s.fov * (-j.zoom).exp2()).clamp(10.0, 150.0),
+                fov: (s.fov * (-j.zoom).exp2()).clamp(2.0, 170.0),
                 ..s
             })
             .collect()
@@ -488,8 +488,8 @@ impl Project {
         soft(&mut self.fx.patch_below, 0.0, 80.0);
         self.fx.mount_length = fix(self.fx.mount_length, 1.0, 5.0, 2.2);
         soft(&mut self.fx.mount_turn, -180.0, 180.0);
-        self.fx.clock_size = fix(self.fx.clock_size, 0.4, 3.0, 1.0);
-        self.fx.moon_size = fix(self.fx.moon_size, 0.4, 3.0, 1.0);
+        self.fx.clock_size = fix(self.fx.clock_size, 0.2, 6.0, 1.0);
+        self.fx.moon_size = fix(self.fx.moon_size, 0.2, 6.0, 1.0);
         self.fx.date_size = fix(self.fx.date_size, 0.15, 1.0, 0.38);
         self.fx.mount_shift = self.fx.mount_shift.map(|v| fix(v, -40.0, 40.0, 0.0));
         for xy in [&mut self.fx.clock_xy, &mut self.fx.moon_xy].into_iter().flatten() {
@@ -502,7 +502,7 @@ impl Project {
             soft(&mut j.shift, -1e6, 1e6);
             soft(&mut j.yaw, -360.0, 360.0);
             soft(&mut j.pitch, -90.0, 90.0);
-            soft(&mut j.zoom, -3.0, 3.0);
+            soft(&mut j.zoom, -3.0, 6.0);
             j.amount = fix(j.amount, 0.0, 2.0, 1.0);
         }
         self.fx.star_trails = self.fx.star_trails.min(512);
@@ -513,7 +513,7 @@ impl Project {
         self.align.strength = fix(self.align.strength, 0.0, 1.0, 1.0);
         self.light.strength = fix(self.light.strength, 0.0, 1.0, 1.0);
         self.view.aspect = fix(self.view.aspect, 0.2, 5.0, 1.0);
-        self.view.fov = fix(self.view.fov, 10.0, 150.0, 80.0);
+        self.view.fov = fix(self.view.fov, 2.0, 170.0, 80.0);
         self.speed.points.retain(|p| p.f.is_finite() && p.speed.is_finite());
         self.speed.points.iter_mut().for_each(|p| p.speed = p.speed.clamp(0.05, 20.0));
         self.speed.points.sort_by(|a, b| a.f.total_cmp(&b.f));

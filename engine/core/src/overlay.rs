@@ -196,60 +196,41 @@ fn font(path: &str) -> FontArc {
     }
 }
 
-/// RGBA with colour already multiplied by alpha. A soft shadow keeps it readable.
-pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
-    let font = font(&fx.clock_font);
-    let mut ink = vec![0f32; (w * h) as usize];
+/// Where the words and the moon go, in pixels.
+struct Placed {
+    words: Vec<String>,
+    sizes: Vec<f32>,
+    widths: Vec<f32>,
+    /// The point the words hang from, and how they line up with it.
+    px: f32,
+    ax: f32,
+    top: f32,
+    tall: f32,
+    wide: f32,
+    /// Centre and radius.
+    moon: Option<(f32, f32, f32)>,
+}
+
+fn place(fx: &Effects, time_ms: i64, w: u32, h: u32, font: &FontArc) -> Placed {
     let unit = w.min(h) as f32;
     let words = lines(fx, time_ms);
     let big = unit * 0.1 * fx.clock_size;
-    let size = |i: usize| if i == 0 && fx.clock { big } else if fx.clock { big * fx.date_size } else { unit * 0.038 * fx.clock_size };
+    let sizes: Vec<f32> = (0..words.len()).map(|i| if i == 0 && fx.clock { big } else if fx.clock { big * fx.date_size } else { unit * 0.038 * fx.clock_size }).collect();
     let widths: Vec<f32> = words
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let f = font.as_scaled(PxScale::from(size(i)));
+        .zip(&sizes)
+        .map(|(s, &z)| {
+            let f = font.as_scaled(PxScale::from(z));
             s.chars().map(|c| f.h_advance(f.glyph_id(c))).sum()
         })
         .collect();
-    let tall: f32 = (0..words.len()).map(|i| size(i) * 1.25).sum();
+    let tall: f32 = sizes.iter().map(|z| z * 1.25).sum();
     let wide = widths.iter().cloned().fold(0.0, f32::max);
     let at = fx.clock_xy.unwrap_or_else(|| spot(fx.clock_at, w, h));
     let (ax, ay) = align(at);
     let (px, py) = (at[0] * w as f32, at[1] * h as f32);
     let top = if ay < 0.0 { py } else { py - tall };
-    let mut y = top;
-    for (i, s) in words.iter().enumerate() {
-        let f = font.as_scaled(PxScale::from(size(i)));
-        let mut x = match ax as i32 {
-            -1 => px,
-            1 => px - widths[i],
-            _ => px - widths[i] / 2.0,
-        };
-        let base = y + f.ascent();
-        let mut last = None;
-        for c in s.chars() {
-            let id = f.glyph_id(c);
-            if let Some(l) = last {
-                x += f.kern(l, id);
-            }
-            last = Some(id);
-            let g = id.with_scale_and_position(size(i), ab_glyph::point(x, base));
-            x += f.h_advance(id);
-            if let Some(o) = font.outline_glyph(g) {
-                let b = o.px_bounds();
-                o.draw(|gx, gy, a| {
-                    let (px, py) = (gx as i32 + b.min.x as i32, gy as i32 + b.min.y as i32);
-                    if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
-                        let k = &mut ink[(py as u32 * w + px as u32) as usize];
-                        *k = k.max(a);
-                    }
-                });
-            }
-        }
-        y += size(i) * 1.25;
-    }
-    if fx.moon {
+    let moon = fx.moon.then(|| {
         let r = unit * 0.035 * fx.moon_size;
         let (cx, cy) = match fx.moon_xy {
             // With the clock, in the same spot: just above or below the words.
@@ -267,9 +248,68 @@ pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
                 (at[0] * w as f32 - mx * r, at[1] * h as f32 - my * r)
             }
         };
+        (cx, cy, r)
+    });
+    Placed { words, sizes, widths, px, ax, top, tall, wide, moon }
+}
+
+/// Where the clock and the moon are drawn, as left, top, width and height, each 0 to 1 of the picture.
+pub fn boxes(fx: &Effects, time_ms: i64, w: u32, h: u32) -> [Option<[f32; 4]>; 2] {
+    let p = place(fx, time_ms, w, h, &font(&fx.clock_font));
+    let (fw, fh) = (w as f32, h as f32);
+    let clock = (!p.words.is_empty()).then(|| {
+        let left = match p.ax as i32 {
+            -1 => p.px,
+            1 => p.px - p.wide,
+            _ => p.px - p.wide / 2.0,
+        };
+        [left / fw, p.top / fh, p.wide / fw, p.tall / fh]
+    });
+    let moon = p.moon.map(|(x, y, r)| [(x - r) / fw, (y - r) / fh, 2.0 * r / fw, 2.0 * r / fh]);
+    [clock, moon]
+}
+
+/// RGBA with colour already multiplied by alpha. A soft shadow keeps it readable.
+pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let font = font(&fx.clock_font);
+    let mut ink = vec![0f32; (w * h) as usize];
+    let unit = w.min(h) as f32;
+    let p = place(fx, time_ms, w, h, &font);
+    let mut y = p.top;
+    for (i, s) in p.words.iter().enumerate() {
+        let size = p.sizes[i];
+        let f = font.as_scaled(PxScale::from(size));
+        let mut x = match p.ax as i32 {
+            -1 => p.px,
+            1 => p.px - p.widths[i],
+            _ => p.px - p.widths[i] / 2.0,
+        };
+        let base = y + f.ascent();
+        let mut last = None;
+        for c in s.chars() {
+            let id = f.glyph_id(c);
+            if let Some(l) = last {
+                x += f.kern(l, id);
+            }
+            last = Some(id);
+            let g = id.with_scale_and_position(size, ab_glyph::point(x, base));
+            x += f.h_advance(id);
+            if let Some(o) = font.outline_glyph(g) {
+                let b = o.px_bounds();
+                o.draw(|gx, gy, a| {
+                    let (px, py) = (gx as i32 + b.min.x as i32, gy as i32 + b.min.y as i32);
+                    if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                        let k = &mut ink[(py as u32 * w + px as u32) as usize];
+                        *k = k.max(a);
+                    }
+                });
+            }
+        }
+        y += size * 1.25;
+    }
+    if let Some((cx, cy, r)) = p.moon {
         disc(&mut ink, w, h, cx, cy, r, moon(time_ms));
     }
-    let _ = wide;
     let px = shade(&ink, w, h, unit);
     (w, h, px)
 }
@@ -425,5 +465,29 @@ mod tests {
         // The moon on its own, at the top while the clock is at the bottom.
         let moon = Effects { clock: true, moon: true, moon_at: Corner::TopLeft, ..Default::default() };
         assert!(lit_rows(&moon).0 < 40);
+    }
+
+    #[test]
+    fn boxes_cover_what_is_drawn() {
+        let mut fx = Effects { clock: true, moon: true, moon_at: Corner::TopRight, clock_xy: Some([0.2, 0.6]), ..Default::default() };
+        let (w, h) = (360, 640);
+        let [c, m] = boxes(&fx, 1_700_000_000_000, w, h);
+        let (c, m) = (c.unwrap(), m.unwrap());
+        // Hangs from its point: left-aligned, above it because it sits low.
+        assert!((c[0] - 0.2).abs() < 1e-4 && (c[1] + c[3] - 0.6).abs() < 1e-4, "{c:?}");
+        assert!(c[2] > 0.1 && c[3] > 0.05);
+        assert!(m[0] + m[2] <= 1.0 && m[1] >= 0.0 && m[0] > 0.5 && m[1] < 0.2, "{m:?}");
+        // Every inked pixel lies in a box, give or take the shadow.
+        let (_, _, px) = draw(&fx, 1_700_000_000_000, w, h);
+        let inside = |b: [f32; 4], x: f32, y: f32| x >= b[0] - 0.02 && x <= b[0] + b[2] + 0.02 && y >= b[1] - 0.02 && y <= b[1] + b[3] + 0.02;
+        for (i, a) in px.chunks(4).enumerate() {
+            if a[0] > 200 {
+                let (x, y) = ((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+                assert!(inside(c, x, y) || inside(m, x, y), "ink at {x},{y} outside {c:?} {m:?}");
+            }
+        }
+        // Bigger clock, bigger box.
+        fx.clock_size = 2.0;
+        assert!(boxes(&fx, 1_700_000_000_000, w, h)[0].unwrap()[2] > c[2] * 1.8);
     }
 }

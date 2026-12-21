@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:opentimelapser/engine.dart';
+import 'package:opentimelapser/session.dart' show num_;
 
 /// Answers like the real engine for a set of 100 photos and keeps every command.
 class FakeEngine implements Engine {
@@ -93,7 +94,7 @@ class FakeEngine implements Engine {
         };
       case 'frames':
         return {
-          for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match']) k: flat(1),
+          for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match', 'fix_pitch', 'fix_yaw', 'fix_roll']) k: flat(1),
           'used': [for (var i = 0; i < n; i++) i != n - 1],
           'time': [for (var i = 0; i < n; i++) 1775169092000 + i * 10000],
           'verdicts': [
@@ -120,6 +121,17 @@ class FakeEngine implements Engine {
           'qr': [
             for (var y = 0; y < 33; y++) [for (var x = 0; x < 33; x++) (x + y).isEven],
           ],
+        };
+      case 'overlay_boxes':
+        final fx = edit['fx'] as Map;
+        final k = num_(fx['clock_size'], 1).toDouble();
+        final at = (fx['clock_xy'] as List?)?.cast<num>() ?? [0.06, 0.8];
+        final (w, h) = (0.3 * k, 0.08 * k);
+        final x = at[0] < 0.34 ? at[0] : (at[0] > 0.66 ? at[0] - w : at[0] - w / 2);
+        final y = at[1] < 0.5 ? at[1] : at[1] - h;
+        return {
+          'clock': fx['clock'] == true ? [x, y, w, h] : null,
+          'moon': fx['moon'] == true ? [0.8, 0.05, 0.08, 0.045] : null,
         };
       case 'fonts':
         return [
