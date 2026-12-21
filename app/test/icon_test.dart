@@ -30,7 +30,7 @@ void main() {
     for (final e in dens.entries) {
       await File('$res/mipmap-${e.key}/ic_launcher.png').writeAsBytes(await t(48 * e.value));
       // Adaptive foreground: 108 dp, only the middle 66 dp is sure to show.
-      await File('$res/mipmap-${e.key}/ic_launcher_foreground.png').writeAsBytes(await png(108 * e.value, tile: false, art: 0.62));
+      await File('$res/mipmap-${e.key}/ic_launcher_foreground.png').writeAsBytes(await png(108 * e.value, tile: false, art: 0.7));
     }
     Directory('$out/build/icon').createSync(recursive: true);
     for (final s in [16, 20, 24, 32, 40, 48, 64, 128, 256]) {

@@ -26,34 +26,25 @@ void paintAppIcon(Canvas c, double size, {bool tile = true, double art = 1}) {
     ..strokeWidth = w
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
-  // A 360 strip, bent.
+  // A slideshow: the photo playing, its neighbours waiting on each side.
+  const dim = Color(0xFF7A5A2A);
+  final side = Paint()
+    ..color = dim
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5;
+  for (final x in [10.0, 64.0]) {
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, 32, 22, 32), const Radius.circular(3)), side);
+  }
+  final front = RRect.fromRectAndRadius(const Rect.fromLTWH(28, 24, 40, 48), const Radius.circular(4));
+  c.drawRRect(front, Paint()..color = iconBackground);
+  c.drawRRect(front, pen(3.5));
   c.drawPath(
     Path()
-      ..moveTo(16, 34)
-      ..arcToPoint(const Offset(80, 34), radius: const Radius.elliptical(32, 12))
-      ..lineTo(80, 66)
-      ..arcToPoint(const Offset(16, 66), radius: const Radius.elliptical(32, 12), clockwise: false)
+      ..moveTo(42, 38)
+      ..lineTo(58, 48)
+      ..lineTo(42, 58)
       ..close(),
-    pen(4),
+    Paint()..color = _amber,
   );
-  // Mountains, a star arc and a star.
-  c.drawPath(
-    Path()
-      ..moveTo(24, 60)
-      ..relativeLineTo(10, -10)
-      ..relativeLineTo(8, 6)
-      ..relativeLineTo(10, -12)
-      ..relativeLineTo(12, 12)
-      ..relativeLineTo(8, -6)
-      ..relativeLineTo(6, 6),
-    pen(3),
-  );
-  c.drawPath(
-    Path()
-      ..moveTo(34, 44)
-      ..arcToPoint(const Offset(56, 40), radius: const Radius.circular(14)),
-    pen(2, 0.7),
-  );
-  c.drawCircle(const Offset(62, 40), 2, Paint()..color = _amber);
   c.restore();
 }
