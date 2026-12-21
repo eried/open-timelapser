@@ -52,7 +52,8 @@ void main() {
     await wait(12000);
     await snap('editor');
     for (final k in PanelKind.values) {
-      await tapIt(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+      // Photos is already open, and a second tap would close it.
+      if (k != PanelKind.photos) await tapIt(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
       await wait(1500);
       await snap(k.name);
       if (k == PanelKind.compare) {
