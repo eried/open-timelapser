@@ -175,6 +175,9 @@ class Session extends ChangeNotifier {
 
   List<Json> projects = [];
   List<Json>? sets;
+
+  /// Osmo camera clips found by the last look, each turned into photos on request.
+  List<Json> clips = const [];
   bool scanning = false;
   final strips = <String, List<String>>{};
 
@@ -219,6 +222,7 @@ class Session extends ChangeNotifier {
       case 'sets':
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
+        clips = List<Json>.from((e['clips'] as List?) ?? const []);
         for (final s in sets!) {
           run('strip', {'set': s['id']});
         }
@@ -375,6 +379,7 @@ class Session extends ChangeNotifier {
   void scan(List<String> folders) {
     scanning = true;
     sets = null;
+    clips = const [];
     strips.clear();
     notifyListeners();
     run('scan', {'folders': folders});

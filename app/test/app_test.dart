@@ -94,6 +94,53 @@ void main() {
     expect(find.byType(VideoImport), findsNothing);
   });
 
+  testWidgets('osv clips are listed and open the import', (t) async {
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': <Map<String, dynamic>>[],
+      'clips': [
+        {'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'name': 'CAM_20260924220639_0012_D.OSV', 'frames': 1674, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'thumb': 'nowhere.jpg'},
+      ],
+    });
+    await t.pump();
+    expect(find.text('Camera clips'), findsOneWidget);
+    expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
+    await t.tap(find.widgetWithText(OutlinedButton, 'Make photos'));
+    await t.pumpAndSettle();
+    expect(find.text('Osmo clip to 360 photos'), findsOneWidget);
+    expect(find.textContaining('1,674 photos, one every 5 s, from 2026-09-24 22:06'), findsOneWidget);
+    // Every photo of a camera clip is a timelapse photo, so all are kept unless asked.
+    expect(find.text('Makes 1,674 photos.'), findsOneWidget);
+    await t.tap(find.widgetWithText(FilledButton, 'Make photos'));
+    await t.pump();
+    expect(e.made('import_video').single, {'op': 'import_video', 'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'every': 1});
+    e.emit({'event': 'import_video', 'state': 'running', 'done': 30, 'total': 1674});
+    await t.pump();
+    expect(find.text('Joining the two lenses, 30 of 1674'), findsOneWidget);
+  });
+
+  testWidgets('import shows the space needed', (t) async {
+    await start(t, open: false);
+    final s = t.widget<Home>(find.byType(Home)).session;
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'E:\c\CAM_20260924220639_0012_D.OSV'));
+    await t.pumpAndSettle();
+    // 1,674 photos of 10.5 MB, with 5 GB free: too little room, said in the warning colour.
+    final need = find.text('Needs about 17.6 GB, 5.0 GB free.');
+    expect(need, findsOneWidget);
+    expect(t.widget<Text>(need).style?.color, Tone.brake);
+    await t.tap(find.text('1 in 10'));
+    await t.pump();
+    expect(find.text('Needs about 1.8 GB, 5.0 GB free.'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Make photos')).onPressed, isNotNull);
+    Navigator.of(t.element(find.byType(VideoImport))).pop();
+    await t.pumpAndSettle();
+    // An ordinary video: 3840 x 1920 photos at about 0.35 bytes a pixel.
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
+    await t.pumpAndSettle();
+    expect(find.text('Needs about 0.2 GB, 50.0 GB free.'), findsOneWidget);
+  });
+
   testWidgets('a card can be opened where it is', (t) async {
     await start(t, open: false);
     e.emit({

@@ -176,7 +176,10 @@ class FakeEngine implements Engine {
           {'name': 'Arial', 'path': r'C:\Windows\Fonts\arial.ttf'},
         ];
       case 'video_info':
-        return {'frames': 300, 'fps': 30.0, 'w': 3840, 'h': 1920};
+        if ((args['path'] as String).toLowerCase().endsWith('.osv')) {
+          return {'kind': 'osv', 'frames': 1674, 'fps': 0.2, 'w': 7680, 'h': 3840, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'bytes_per_photo': 10500000, 'free': 5000000000};
+        }
+        return {'kind': 'video', 'frames': 300, 'fps': 30.0, 'w': 3840, 'h': 1920, 'free': 50000000000};
       case 'gap_look':
         return {
           'files': {'blend': 'nowhere/b.jpg', 'motion': 'nowhere/m.jpg', if (ai) 'ai': 'nowhere/a.jpg'},

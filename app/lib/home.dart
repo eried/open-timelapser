@@ -70,7 +70,7 @@ class _HomeState extends State<Home> {
   Future<void> _video() async {
     final f = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(label: 'Videos', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv']),
+        XTypeGroup(label: 'Videos and camera clips', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv', 'OSV']),
       ],
       confirmButtonText: 'Open',
     );
@@ -140,6 +140,13 @@ class _HomeState extends State<Home> {
                   const SizedBox(height: 8),
                   for (final f in found) _Found(s, f),
                 ],
+              ],
+              if (s.clips.isNotEmpty) ...[
+                const SizedBox(height: 30),
+                const Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
+                const SizedBox(height: 8),
+                for (final c in s.clips) _Clip(s, c),
               ],
               if (s.projects.isNotEmpty) ...[
                 const SizedBox(height: 34),
@@ -225,6 +232,52 @@ class _Found extends StatelessWidget {
     );
   }
 }
+
+class _Clip extends StatelessWidget {
+  const _Clip(this.s, this.clip);
+  final Session s;
+  final Json clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final thumb = clip['thumb'] as String?;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: Tone.slate,
+        borderRadius: BorderRadius.circular(7),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            SizedBox(
+              width: 128,
+              height: 64,
+              child: thumb == null
+                  ? ColoredBox(color: Tone.ridge)
+                  : Image.file(File(thumb), fit: BoxFit.cover, errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(clip['start'] as String, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text('${thousands(clip['frames'] as int)} photos, one every ${seconds(num_(clip['interval_s']))} s. ${clip['name']}', style: quiet),
+                ],
+              ),
+            ),
+            OutlinedButton(onPressed: () => VideoImport.show(context, s, clip['path'] as String), child: const Text('Make photos')),
+            const SizedBox(width: 14),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// `5` for 5.0, `0.5` for 0.5, `0.03` for a video's 1/30.
+String seconds(double v) => v >= 10 || v == v.roundToDouble() ? '${v.round()}' : (v >= 1 ? v.toStringAsFixed(1) : v.toStringAsFixed(2));
 
 class _Recent extends StatelessWidget {
   const _Recent(this.s, this.p);
@@ -452,6 +505,8 @@ class _VideoImportState extends State<VideoImport> {
   static const _every = {1: 'Every picture', 2: '1 in 2', 5: '1 in 5', 10: '1 in 10', 30: '1 in 30'};
   int _keep = 5;
   Json? _info;
+
+  bool get _osv => _info?['kind'] == 'osv';
   String? _problem;
   bool _running = false;
 
@@ -460,6 +515,8 @@ class _VideoImportState extends State<VideoImport> {
     super.initState();
     try {
       _info = widget.s.engine.call('video_info', {'path': widget.path}) as Json;
+      // Every photo of a camera clip is a timelapse photo.
+      if (_osv) _keep = 1;
     } on EngineError catch (e) {
       _problem = e.message;
     }
@@ -501,28 +558,53 @@ class _VideoImportState extends State<VideoImport> {
     final secs = i == null ? 0 : (frames / math.max(1, (i['fps'] as num).toDouble())).round();
     final e = widget.s.video.value;
     final name = widget.path.split(RegExp(r'[\\/]')).last;
+    final photos = (frames / _keep).ceil();
+    final each = i == null ? 0.0 : (i['bytes_per_photo'] != null ? num_(i['bytes_per_photo']) : num_(i['w']) * num_(i['h']) * 0.35);
+    final need = photos * each;
+    final free = i?['free'] == null ? null : num_(i!['free']);
+    String gb(double b) => (b / 1e9).toStringAsFixed(1);
     return AlertDialog(
-      title: const Text('Video to photos'),
+      title: Text(_osv ? 'Osmo clip to 360 photos' : 'Video to photos'),
       content: SizedBox(
         width: 440,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(i == null ? name : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.', style: const TextStyle(fontSize: 13)),
+            Text(
+              i == null
+                  ? name
+                  : _osv
+                  ? '$name: ${thousands(frames)} photos, one every ${seconds(num_(i['interval_s']))} s, from ${i['start']}.'
+                  : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.',
+              style: const TextStyle(fontSize: 13),
+            ),
             const SizedBox(height: 6),
-            const Quiet('Keeps one picture in every few. Each becomes a photo in your library, as if a camera had taken it, and the set opens like any other.'),
+            Quiet(
+              _osv
+                  ? 'Joins the two lenses into 360 photos, ${i!['w']} x ${i['h']}. They go in your library, dated as the camera took them, and the set opens like any other.'
+                  : 'Keeps one picture in every few. Each becomes a photo in your library, as if a camera had taken it, and the set opens like any other.',
+            ),
             const SizedBox(height: 12),
             if (_problem != null)
               Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13))
             else if (_running) ...[
               LinearProgressIndicator(value: e['total'] == null ? null : num_(e['done']) / math.max(1, num_(e['total'])), minHeight: 6, borderRadius: BorderRadius.circular(3)),
               const SizedBox(height: 8),
-              Quiet(e['total'] == null ? 'Reading the video' : 'Reading the video, ${e['done']} of ${e['total']}'),
+              Quiet(
+                _osv
+                    ? (e['total'] == null ? 'Joining the two lenses' : 'Joining the two lenses, ${e['done']} of ${e['total']}')
+                    : (e['total'] == null ? 'Reading the video' : 'Reading the video, ${e['done']} of ${e['total']}'),
+              ),
             ] else ...[
               Choice<int>(_every, _keep, (v) => setState(() => _keep = v)),
               const SizedBox(height: 6),
-              if (frames > 0) Quiet('Makes ${(frames / _keep).ceil()} photos.'),
+              if (frames > 0) Quiet('Makes ${thousands(photos)} photos.'),
+              if (frames > 0 && each > 0)
+                Text(
+                  free == null ? 'Needs about ${gb(need)} GB.' : 'Needs about ${gb(need)} GB, ${gb(free)} GB free.',
+                  style: TextStyle(fontSize: 13, color: free != null && need > free ? Tone.brake : Tone.fog),
+                ),
             ],
           ],
         ),
