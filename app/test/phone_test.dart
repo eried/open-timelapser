@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/controller.dart';
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
@@ -82,6 +83,66 @@ void main() {
       expect(t.takeException(), isNull, reason: '$size');
       await t.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('the playhead picks the point, and it is changed in the panel, not in a dialog', (t) async {
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 20.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 2.0},
+      ],
+    };
+    for (final size in const [upright, small, sideways]) {
+      await start(t, size: size);
+      await t.ensureVisible(find.byIcon(PanelKind.speed.icon).last);
+      await t.tap(find.byIcon(PanelKind.speed.icon).last);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Edit the points'), findsNothing);
+      // A tap on a point goes there and shows it.
+      final v = t.state<TimelineViewState>(find.byType(TimelineView));
+      final lane = t.getRect(find.byType(TimelineView));
+      // Where the engine will be after it. The app looks again after every command.
+      e.now = const Status(duration: 3.3, photo: 20, fov: 80, drawn: 1);
+      await t.tapAt(Offset(lane.left + 40 + v.xOf(20), lane.top + 22 + 54 + 25));
+      await t.pumpAndSettle();
+      expect(e.made('seek_photo').last.values, contains(20.0));
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('Point 1 of 2'), findsOneWidget);
+      expect(find.text('Speed from here'), findsOneWidget);
+      expect(t.takeException(), isNull, reason: '$size');
+      await t.pumpWidget(const SizedBox());
+    }
+    // Between points one can be added at the playhead.
+    e.now = const Status(duration: 3.3, photo: 10, fov: 80, drawn: 1);
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    e.now = const Status(duration: 3.3, photo: 40, fov: 80, drawn: 1);
+    e.emit({'event': 'edited'});
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump(const Duration(milliseconds: 100));
+    Future<void> press(Finder f) async {
+      await Scrollable.ensureVisible(t.element(f), alignment: 0.4);
+      await t.pump();
+      await t.tap(f);
+      await t.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.text('2 points, none here'), findsOneWidget);
+    await press(find.text('Add a point here'));
+    List<Object?> at() => [for (final p in (e.edit['speed'] as Map)['points'] as List) (p as Map)['f']];
+    expect(at(), [20.0, 40.0, 60.0]);
+    expect(find.text('Point 2 of 3'), findsOneWidget);
+    await press(find.byTooltip('A photo later'));
+    expect(at(), [20.0, 41.0, 60.0]);
+    e.now = const Status(duration: 3.3, photo: 41, fov: 80, drawn: 1);
+    e.emit({'event': 'edited'});
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump(const Duration(milliseconds: 100));
+    await press(find.text('Remove'));
+    expect(at(), [20.0, 60.0]);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('a length chosen from the menu wins over the one typed', (t) async {

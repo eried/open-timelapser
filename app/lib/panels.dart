@@ -12,6 +12,7 @@ import 'ease.dart';
 import 'engine.dart';
 import 'histogram.dart';
 import 'phone_sheet.dart';
+import 'point_card.dart';
 import 'session.dart';
 import 'style.dart';
 import 'timing_editor.dart' show KeysEditor, NumberField, TimingEditor;
@@ -410,8 +411,11 @@ String _deg(double v) => '${v.toStringAsFixed(1)}°';
 
 /// A setting that scrolls into view and lights up for a moment when asked for by [name].
 class Found extends StatefulWidget {
-  const Found(this.s, this.name, {super.key, required this.child});
+  const Found(this.s, this.name, {super.key, required this.child, this.align = 0.3});
   final Session s;
+
+  /// How far down it ends up.
+  final double align;
   final String name;
   final Widget child;
   @override
@@ -440,7 +444,7 @@ class _FoundState extends State<Found> with SingleTickerProviderStateMixin {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.s.found.value = null;
-      Scrollable.ensureVisible(context, alignment: 0.3, duration: const Duration(milliseconds: 200));
+      Scrollable.ensureVisible(context, alignment: widget.align, duration: const Duration(milliseconds: 200));
       _light.forward(from: 0);
     });
   }
@@ -847,7 +851,8 @@ class _Keys extends StatelessWidget {
                 ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${onPhone ? '' : ' (K)'}.'
                 : 'Go to a moment, frame it by dragging, then Add keyframe${onPhone ? '' : ' (K)'}. The camera glides between keyframes.',
           ),
-        for (final (i, k) in m.keys.indexed)
+        if (onPhone) Found(s, 'keyframe', align: 0, child: KeyCard(s)),
+        for (final (i, k) in onPhone ? const <(int, Json)>[] : m.keys.indexed)
           InkWell(
             onTap: () {
               s.seekPhoto(num_(k['f']));
@@ -871,7 +876,7 @@ class _Keys extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 6),
-        Wrap(
+        if (!onPhone) Wrap(
           spacing: 6,
           runSpacing: 6,
           children: [
@@ -1055,9 +1060,12 @@ class _Speed extends StatelessWidget {
               },
             });
           }),
-          if (on) Quiet(onPhone ? 'Drag points in the Timing lane. Double-tap adds one, holding one shows more.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more.'),
+          if (on) Quiet(onPhone ? 'The playhead picks the point: move it, or tap a point in the lane.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more.'),
           const SizedBox(height: 6),
-          SmallButton('Edit the points', () => showDialog<void>(context: context, builder: (_) => TimingEditor(s)), icon: Icons.edit_outlined),
+          if (!onPhone)
+            SmallButton('Edit the points', () => showDialog<void>(context: context, builder: (_) => TimingEditor(s)), icon: Icons.edit_outlined)
+          else if (on)
+            Found(s, 'point', align: 0, child: PointCard(s)),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,

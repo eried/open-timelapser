@@ -14,6 +14,7 @@ import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/panels.dart';
+import 'package:opentimelapser/point_card.dart';
 import 'package:opentimelapser/style.dart';
 
 import 'fake.dart';
@@ -66,6 +67,10 @@ void main() {
           'beat': {...(e.edit['music'] as Json)['beat'] as Json, 'every': 2},
         };
         (e.edit['light'] as Map)['preset'] = 'custom';
+        e.edit['keys'] = <Json>[
+          {'f': 30.0, 'yaw': 12.0, 'pitch': 4.0, 'roll': 0.0, 'zoom': 0.4},
+          {'f': 70.0, 'yaw': -20.0, 'pitch': 0.0, 'roll': 0.0, 'zoom': 0.0},
+        ];
         (e.edit['fx'] as Map)['clock'] = true;
         (e.edit['fx'] as Map)['moon'] = true;
         await t.pumpWidget(App(e));
@@ -95,6 +100,13 @@ void main() {
             await t.tap(find.byTooltip('Playback speed'));
           }
           await shoot(t, '${p.name}-$label-${k.name}');
+          if (label == 'phone' && (k == PanelKind.speed || k == PanelKind.move)) {
+            final card = find.byType(k == PanelKind.speed ? PointCard : KeyCard);
+            e.now = Status(duration: 3.3, photo: k == PanelKind.speed ? 18 : 30, fov: 80, drawn: 1);
+            await t.pump(const Duration(milliseconds: 100));
+            await Scrollable.ensureVisible(t.element(card));
+            await shoot(t, '${p.name}-$label-card-${k.name}');
+          }
           if (k == PanelKind.speed) {
             await t.scrollUntilVisible(find.text('Tune'), 80, scrollable: find.descendant(of: find.byType(SidePanel), matching: find.byType(Scrollable)).first);
             await t.tap(find.text('Tune'));

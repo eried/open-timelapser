@@ -48,6 +48,10 @@ class TimelineViewState extends State<TimelineView> {
   _Grab _grab = _Grab.none;
   int _point = -1;
 
+  /// Where the pointer went down, and whether what it holds has stayed there.
+  Offset _pressed = Offset.zero;
+  bool _still = false;
+
   /// While changing a take: the take, and the photo the pointer went down on.
   Take? _take;
   double _grabbedAt = 0;
@@ -133,14 +137,26 @@ class TimelineViewState extends State<TimelineView> {
     'speed': {'points': pts},
   }, label: 'timing');
 
-  void _editKeys([double? at]) => showDialog<void>(
-    context: context,
-    builder: (_) => KeysEditor(s, at: at),
-  );
-  void _editPoints([double? at]) => showDialog<void>(
-    context: context,
-    builder: (_) => TimingEditor(s, at: at),
-  );
+  void _editKeys([double? at]) => onPhone
+      ? _pick('keyframe', at)
+      : showDialog<void>(
+          context: context,
+          builder: (_) => KeysEditor(s, at: at),
+        );
+  void _editPoints([double? at]) => onPhone
+      ? _pick('point', at)
+      : showDialog<void>(
+          context: context,
+          builder: (_) => TimingEditor(s, at: at),
+        );
+
+  /// Goes to a point. A phone shows its settings in the panel, with the picture still in view.
+  void _pick(String what, double? at) {
+    if (at != null) s.seekPhoto(at);
+    if (!onPhone) return;
+    s.found.value = what;
+    s.panelAsked.value = what == 'point' ? 'speed' : 'move';
+  }
 
   /// What can be done with one keyframe or point, right where it is.
   Future<void> _options(Offset at, {required int key, required int point}) async {
@@ -198,6 +214,7 @@ class TimelineViewState extends State<TimelineView> {
     if (m == null) return;
     final p = e.localPosition;
     _fingers[e.pointer] = p;
+    _pressed = p;
     if (_fingers.length > 1) {
       _up(e);
       _fingers[e.pointer] = p;
@@ -216,11 +233,13 @@ class TimelineViewState extends State<TimelineView> {
     if (k >= 0 && !s.status.value.recording) {
       _grab = _Grab.key;
       _point = k;
+      _still = true;
       return;
     }
     if (i >= 0) {
       _grab = _Grab.point;
       _point = i;
+      _still = true;
       return;
     }
     if (compareWith case final w? when p.dy < _ruler && (p.dx - xOf(w.toDouble())).abs() < 10 * _reach) {
@@ -272,6 +291,11 @@ class TimelineViewState extends State<TimelineView> {
     if (_fingers.length > 1) {
       _pinch(e);
       return;
+    }
+    // A finger is never quite still.
+    if (_still && (_grab == _Grab.point || _grab == _Grab.key)) {
+      if ((e.localPosition - _pressed).distance < (onPhone ? 8 : 3)) return;
+      _still = false;
     }
     final x = e.localPosition.dx;
     final f = photoAt(x);
@@ -355,6 +379,13 @@ class TimelineViewState extends State<TimelineView> {
   }, label: 'section');
 
   void _up(PointerEvent e) {
+    // Pressed without moving it: go there. On a phone the playhead also goes along with a move,
+    // so its settings are the ones in the panel.
+    if (e is PointerUpEvent && (_still || onPhone) && (_grab == _Grab.point || _grab == _Grab.key)) {
+      final isKey = _grab == _Grab.key;
+      final list = isKey ? _keys : _points;
+      if (_point < list.length) _pick(isKey ? 'keyframe' : 'point', num_(list[_point]['f']));
+    }
     if (_grab case _Grab.point || _Grab.key || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
     _take = null;
     _grab = _Grab.none;
