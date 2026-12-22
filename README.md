@@ -1,8 +1,8 @@
 # Open Timelapser
 
-[![Latest release](https://img.shields.io/github/v/release/eried/timelapse-maker)](https://github.com/eried/timelapse-maker/releases)
-[![License](https://img.shields.io/github/license/eried/timelapse-maker)](LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/eried/timelapse-maker/total)](https://github.com/eried/timelapse-maker/releases)
+[![Latest release](https://img.shields.io/github/v/release/eried/open-timelapser)](https://github.com/eried/open-timelapser/releases)
+[![License](https://img.shields.io/github/license/eried/open-timelapser)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/eried/open-timelapser/total)](https://github.com/eried/open-timelapser/releases)
 [![Donate](https://img.shields.io/badge/Donate-PayPal-00457C?logo=paypal&logoColor=white)](https://www.paypal.com/donate/?hosted_button_id=AEB2RPZHNRTKG)
 
 ![Open Timelapser on a PC, steered with a phone](docs/main.jpg)
