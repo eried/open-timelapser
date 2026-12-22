@@ -10,21 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub fn to_photos(video: &Path, every: u32, out: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
     let every = every.max(1) as u64;
     let start = std::fs::metadata(video).and_then(|m| m.modified()).unwrap_or(SystemTime::now());
-    let secs = start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let (y, mo, d) = crate::overlay::civil(secs.div_euclid(86_400));
-    let s = secs.rem_euclid(86_400);
-    let stamp = format!("{y:04}{mo:02}{d:02}_{:02}{:02}{:02}", s / 3600, s / 60 % 60, s % 60);
+    let stamp = stamp_of(start.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64);
     let name = video.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    // Always a folder of its own, so importing the same video again never touches an earlier set.
-    std::fs::create_dir_all(out).with_context(|| format!("The folder {} could not be made.", out.display()))?;
-    let mut dir = out.join(format!("{name} {stamp}"));
-    for n in 2.. {
-        match std::fs::create_dir(&dir) {
-            Ok(()) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => dir = out.join(format!("{name} {stamp} {n}")),
-            Err(e) => return Err(e).with_context(|| format!("The folder {} could not be made.", dir.display())),
-        }
-    }
+    let dir = new_folder(out, &name, &stamp)?;
     let mut kept = 0u64;
     let r = frames(video, &mut |n, total, at, f| {
         if stop.load(Ordering::Relaxed) {
@@ -50,6 +38,27 @@ pub fn to_photos(video: &Path, every: u32, out: &Path, stop: &AtomicBool, progre
     Ok(dir)
 }
 
+/// `20260924_220639` for a time in seconds since 1970.
+pub(crate) fn stamp_of(secs: i64) -> String {
+    let (y, mo, d) = crate::overlay::civil(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!("{y:04}{mo:02}{d:02}_{:02}{:02}{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Always a folder of its own, so importing the same video again never touches an earlier set.
+pub(crate) fn new_folder(out: &Path, name: &str, stamp: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(out).with_context(|| format!("The folder {} could not be made.", out.display()))?;
+    let mut dir = out.join(format!("{name} {stamp}"));
+    for n in 2.. {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => dir = out.join(format!("{name} {stamp} {n}")),
+            Err(e) => return Err(e).with_context(|| format!("The folder {} could not be made.", dir.display())),
+        }
+    }
+    Ok(dir)
+}
+
 /// What a video holds, read without decoding it.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Info {
@@ -60,7 +69,7 @@ pub struct Info {
 }
 
 #[cfg(windows)]
-mod mf {
+pub(crate) mod mf {
     use super::Info;
     use anyhow::{Context, Result};
     use std::path::Path;
@@ -68,7 +77,21 @@ mod mf {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-    struct Started(bool);
+    /// Media Foundation running on this thread; stopped when dropped.
+    pub struct Started(bool);
+
+    pub fn start() -> Result<Started> {
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+                if com {
+                    CoUninitialize();
+                }
+                return Err(e).context("Windows has no media support installed.");
+            }
+            Ok(Started(com))
+        }
+    }
     impl Drop for Started {
         fn drop(&mut self) {
             unsafe {
@@ -93,14 +116,7 @@ mod mf {
 
     pub fn open(video: &Path) -> Result<Reader> {
         unsafe {
-            let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
-                if com {
-                    CoUninitialize();
-                }
-                return Err(e).context("Windows has no media support installed.");
-            }
-            let started = Started(com);
+            let started = start()?;
             let mut a = None;
             MFCreateAttributes(&mut a, 1)?;
             let a = a.context("no attributes")?;

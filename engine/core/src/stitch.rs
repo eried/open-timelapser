@@ -207,7 +207,7 @@ fn circle_through(pts: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
 
 /// A first guess from the pictures alone: circles found, lens 1 facing back.
 pub fn seed(fish: [&Rgb; 2]) -> Rig {
-    let reach = 97.5f32;
+    let reach = 95.0f32;
     let lens = |p: &Rgb, yaw: f32| {
         let (cx, cy, r) = find_circle(p);
         Lens { cx, cy, f: r / reach.to_radians(), k: 0.0, turn: [yaw, 0.0, 0.0], gain: 1.0, reach }

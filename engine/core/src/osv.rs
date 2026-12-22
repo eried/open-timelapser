@@ -6,6 +6,11 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use crate::jpeg::Rgb;
+use crate::render::Gpu;
+use crate::stitch::Rig;
 
 /// What a clip holds, from its headers alone.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -175,6 +180,290 @@ pub fn local_stamp(name: &str) -> Option<i64> {
     Some(crate::catalog::days_from_civil(n(0, 4), mo, day) * 86400 + h * 3600 + mi * 60 + s)
 }
 
+/// The size of the photos a clip becomes.
+pub const OUT: (u32, u32) = (7680, 3840);
+
+/// A cover darker than this (0 to 1) says too little to line the lenses up with.
+pub const DARK_COVER: f32 = 0.08;
+
+/// One frame of both lenses, 4 bytes a pixel, rows packed.
+pub struct Fish {
+    pub w: u32,
+    pub h: u32,
+    /// Blue, green, red, unused; else red, green, blue, unused.
+    pub bgra: bool,
+    pub px: [Vec<u8>; 2],
+}
+
+impl Fish {
+    pub fn rgb(&self, i: usize) -> Rgb {
+        let (r, b) = if self.bgra { (2, 0) } else { (0, 2) };
+        Rgb { w: self.w as usize, h: self.h as usize, px: self.px[i].chunks_exact(4).flat_map(|p| [p[r], p[1], p[b]]).collect() }
+    }
+}
+
+/// Where a clip's pictures come from: the real file, or a made-up one in tests.
+pub trait Source {
+    fn clip(&self) -> &Clip;
+    /// Every `every`-th frame from the first, with its number.
+    fn frames(&mut self, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<()>) -> Result<()>;
+    /// The first frame, the one the cover shows.
+    fn first(&mut self) -> Result<Fish>;
+    /// The camera's own stitched picture.
+    fn cover(&mut self) -> Result<Rgb>;
+}
+
+/// Stitches every `every`-th photo of the clip into a new folder inside `out`, named and dated
+/// like a camera's, lens values from `lenses` (fitted and saved there when missing).
+#[allow(clippy::too_many_arguments)]
+pub fn to_photos(src: &mut dyn Source, every: u32, size: (u32, u32), out: &Path, lenses: &Path, gpu: Arc<Gpu>, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
+    let clip = src.clip().clone();
+    let every = every.max(1) as u64;
+    let photos = clip.frames.div_ceil(every);
+    if photos < crate::catalog::MIN_FRAMES as u64 {
+        bail!("This clip gives only {photos} {} this way; a timelapse needs at least 3.", if photos == 1 { "photo" } else { "photos" });
+    }
+    if !clip.has_preview {
+        bail!("This clip has no preview to line the lenses up with.");
+    }
+    let rig = lens_values(src, lenses)?;
+    let local = clip.start_local.unwrap_or(clip.start_utc);
+    let stamp = crate::video_in::stamp_of(local);
+    let name = clip.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let dir = crate::video_in::new_folder(out, &name, &stamp)?;
+    let r = stitch_all(src, every, size, &dir, &stamp, &rig, gpu, stop, progress);
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    r?;
+    Ok(dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stitch_all(src: &mut dyn Source, every: u64, size: (u32, u32), dir: &Path, stamp: &str, rig: &Rig, gpu: Arc<Gpu>, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    let clip = src.clip().clone();
+    let local_ms = clip.start_local.unwrap_or(clip.start_utc) * 1000;
+    let utc = UNIX_EPOCH + std::time::Duration::from_secs(clip.start_utc.max(0) as u64);
+    let failed: std::sync::Mutex<Option<anyhow::Error>> = Default::default();
+    let broken = AtomicBool::new(false);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Rgb)>(2);
+    let rx = std::sync::Mutex::new(rx);
+    // JPEG writing is the slow part, so three writers work while the next photo is stitched.
+    let write = |k: u64, p: Rgb| -> Result<()> {
+        let at = (k as f64 * clip.interval_s * 1000.0).round() as i64;
+        let s = crate::jpeg::Stamp { local_ms: local_ms + at, model: "Osmo 360 II".into(), w: p.w as u32, h: p.h as u32 };
+        let path = dir.join(format!("IMG_{stamp}_00_{:05}.jpg", k / every + 1));
+        std::fs::write(&path, crate::jpeg::encode_stamped(&p.px, p.w, p.h, 92, &s)?).with_context(|| format!("{} could not be written.", path.display()))?;
+        std::fs::File::options().write(true).open(&path)?.set_modified(utc + std::time::Duration::from_millis(at.max(0) as u64))?;
+        Ok(())
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let Ok((k, p)) = rx.lock().unwrap().recv() else { return };
+                if let Err(e) = write(k, p) {
+                    failed.lock().unwrap().get_or_insert(e);
+                    broken.store(true, Ordering::Relaxed);
+                }
+            });
+        }
+        let mut stitcher: Option<crate::render::stitch::Stitcher> = None;
+        let r = src.frames(every, &mut |k, f| {
+            if stop.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            if broken.load(Ordering::Relaxed) {
+                bail!("a photo could not be written");
+            }
+            progress(k, clip.frames);
+            if stitcher.is_none() {
+                stitcher = Some(crate::render::stitch::Stitcher::new(gpu.clone(), (f.w, f.h), size, f.bgra)?);
+            }
+            let p = stitcher.as_ref().unwrap().run(rig, [&f.px[0], &f.px[1]])?;
+            tx.send((k, p)).map_err(|_| anyhow::anyhow!("a photo could not be written"))?;
+            Ok(())
+        });
+        drop(tx);
+        r
+    })
+    .and_then(|()| failed.lock().unwrap().take().map_or(Ok(()), Err))
+    .map_err(|e| failed.lock().unwrap().take().unwrap_or(e))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Camera {
+    rig: Rig,
+    /// How bright the cover it was fitted on was, 0 to 1.
+    light: f32,
+}
+
+/// The clip's saved lens values; else fitted on its cover, or borrowed from the camera's best
+/// fit when the cover is too dark to say much.
+fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
+    let c = src.clip().clone();
+    let own = dir.join(fit_name(&c));
+    if let Some(r) = std::fs::read(&own).ok().and_then(|b| serde_json::from_slice::<Rig>(&b).ok()) {
+        return Ok(r);
+    }
+    let cover = src.cover()?;
+    let light = (cover.px.iter().map(|v| *v as f64).sum::<f64>() / cover.px.len().max(1) as f64 / 255.0) as f32;
+    let camera = dir.join(format!("camera-{}.json", c.lens.0));
+    let best = std::fs::read(&camera).ok().and_then(|b| serde_json::from_slice::<Camera>(&b).ok());
+    std::fs::create_dir_all(dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
+    let rig = match best {
+        Some(b) if light < DARK_COVER => b.rig,
+        _ => {
+            let f = src.first()?;
+            let fish = [f.rgb(0), f.rgb(1)];
+            let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)]);
+            if light >= DARK_COVER && best.is_none_or(|b| b.light < light) {
+                std::fs::write(&camera, serde_json::to_vec(&Camera { rig: r, light })?)?;
+            }
+            r
+        }
+    };
+    std::fs::write(&own, serde_json::to_vec(&rig)?)?;
+    Ok(rig)
+}
+
+/// The cover as a small JPEG, for lists.
+pub fn thumb(path: &Path, out: &Path) -> Result<()> {
+    let j = crate::jpeg::decode(&cover(&read(path)?)?)?.resize(480, 240);
+    std::fs::write(out, crate::jpeg::encode(&j.px, j.w, j.h, 85)?)?;
+    Ok(())
+}
+
+/// The file the lens values of a clip are saved in.
+pub fn fit_name(c: &Clip) -> String {
+    format!("{}-{}.json", c.path.file_name().unwrap_or_default().to_string_lossy(), c.bytes)
+}
+
+/// Both lens videos read in step: `f` gets every `every`-th pair and says whether to go on.
+#[cfg(windows)]
+fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    use std::collections::VecDeque;
+    use windows::core::HSTRING;
+    use windows::Win32::Media::MediaFoundation::*;
+    let every = every.max(1);
+    unsafe {
+        let _started = crate::video_in::mf::start()?;
+        let mut a = None;
+        MFCreateAttributes(&mut a, 1)?;
+        let a = a.context("no attributes")?;
+        a.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        let r = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &a).with_context(|| format!("{} could not be opened as a video.", path.display()))?;
+        let mut lenses = Vec::new();
+        for i in 0..64u32 {
+            match r.GetNativeMediaType(i, 0) {
+                Ok(t) if t.GetGUID(&MF_MT_MAJOR_TYPE)? == MFMediaType_Video && t.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_HEVC => lenses.push(i),
+                Ok(_) => {}
+                Err(e) if e.code() == MF_E_INVALIDSTREAMNUMBER => break,
+                Err(_) => {}
+            }
+        }
+        if lenses.len() < 2 {
+            bail!("This clip's lens videos could not be found. Windows may need the HEVC video extension.");
+        }
+        let lenses = [lenses[0], lenses[1]];
+        r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        let mut size = (0u32, 0u32);
+        let mut stride = [0i32; 2];
+        for (i, &s) in lenses.iter().enumerate() {
+            r.SetStreamSelection(s, true)?;
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            r.SetCurrentMediaType(s, None, &t).context("This clip's lens videos could not be decoded. Windows may need the HEVC video extension.")?;
+            let t = r.GetCurrentMediaType(s)?;
+            let v = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            size = ((v >> 32) as u32, v as u32);
+            stride[i] = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(size.0 as i32 * 4, |s| s as i32);
+        }
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let mut count = [0u64; 2];
+        let mut ended = [false; 2];
+        let mut queue: [VecDeque<(u64, Vec<u8>)>; 2] = Default::default();
+        while !(ended[0] && ended[1]) {
+            let (mut at, mut flags, mut sample) = (0u32, 0u32, None);
+            r.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut at), Some(&mut flags), None, Some(&mut sample))?;
+            let Some(slot) = lenses.iter().position(|&s| s == at) else { continue };
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                ended[slot] = true;
+            }
+            let Some(sample) = sample else { continue };
+            let k = count[slot];
+            count[slot] += 1;
+            if k % every != 0 {
+                continue;
+            }
+            let b = sample.ConvertToContiguousBuffer()?;
+            let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
+            b.Lock(&mut p, None, Some(&mut len))?;
+            let bytes = std::slice::from_raw_parts(p, len as usize);
+            let row = stride[slot].unsigned_abs() as usize;
+            let mut px = vec![0u8; w * h * 4];
+            for y in 0..h {
+                let from = if stride[slot] < 0 { h - 1 - y } else { y } * row;
+                if from + w * 4 <= bytes.len() {
+                    px[y * w * 4..(y + 1) * w * 4].copy_from_slice(&bytes[from..from + w * 4]);
+                }
+            }
+            b.Unlock()?;
+            queue[slot].push_back((k, px));
+            while let (Some(x), Some(y)) = (queue[0].front(), queue[1].front()) {
+                if x.0 != y.0 {
+                    // One lens lost a picture: drop the older one.
+                    let older = if x.0 < y.0 { 0 } else { 1 };
+                    queue[older].pop_front();
+                    continue;
+                }
+                let (k, a) = queue[0].pop_front().unwrap();
+                let (_, b) = queue[1].pop_front().unwrap();
+                if !f(k, Fish { w: size.0, h: size.1, bgra: true, px: [a, b] })? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn pairs(_: &Path, _: u64, _: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    bail!("Reading .OSV clips is not available on this system yet.")
+}
+
+/// A real clip read through Windows' video decoders.
+pub struct MfSource {
+    clip: Clip,
+}
+
+impl MfSource {
+    pub fn open(path: &Path) -> Result<MfSource> {
+        Ok(MfSource { clip: read(path)? })
+    }
+}
+
+impl Source for MfSource {
+    fn clip(&self) -> &Clip {
+        &self.clip
+    }
+    fn frames(&mut self, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<()>) -> Result<()> {
+        pairs(&self.clip.path, every, &mut |k, fish| f(k, fish).map(|()| true))
+    }
+    fn first(&mut self) -> Result<Fish> {
+        let mut got = None;
+        pairs(&self.clip.path, 1, &mut |_, fish| {
+            got = Some(fish);
+            Ok(false)
+        })?;
+        got.context("No pictures could be read from this clip.")
+    }
+    fn cover(&mut self) -> Result<Rgb> {
+        crate::jpeg::decode(&cover(&self.clip)?)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     //! Hand-made clips with real headers and no pictures, for tests.
@@ -304,6 +593,220 @@ mod tests {
         let created = secs(2026, 10, 21, 16, 35, 57) as u64 + FROM_1904;
         let c = read(&fake::clip(d.path(), "CAM_20261021183557_0021_D.OSV", 3814, true, created, true, 30515)).unwrap();
         assert_eq!((c.start_utc, c.interval_s), (secs(2026, 10, 21, 16, 35, 57), 8.0));
+    }
+
+    use std::sync::atomic::AtomicUsize;
+
+    /// A clip of the grid world: `frames` photos 5 s apart from 2026-09-24 22:06:39 local.
+    struct Made {
+        clip: Clip,
+        fish: Fish,
+        cover: Rgb,
+        firsts: Arc<AtomicUsize>,
+        /// Removes the photo folders after this many frames, like a card pulled out.
+        yank: Option<(u64, PathBuf)>,
+    }
+
+    fn made(name: &str, frames: u64, dark: bool) -> Made {
+        let rig = crate::stitch::tests::true_rig();
+        let (f, mut cover) = crate::synth::fisheye_pair(&rig, 1024);
+        if dark {
+            cover.px.iter_mut().for_each(|v| *v /= 20);
+        }
+        let px = |p: &Rgb| p.px.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect::<Vec<u8>>();
+        let start_utc = secs(2026, 9, 24, 20, 6, 39);
+        Made {
+            clip: Clip { path: PathBuf::from(name), frames, lens: (1024, 1024), has_preview: true, cover_at: Some((0, 1)), start_utc, start_local: local_stamp(name), interval_s: 5.0, bytes: 1000 + frames },
+            fish: Fish { w: 1024, h: 1024, bgra: false, px: [px(&f[0]), px(&f[1])] },
+            cover,
+            firsts: Arc::new(AtomicUsize::new(0)),
+            yank: None,
+        }
+    }
+
+    impl Source for Made {
+        fn clip(&self) -> &Clip {
+            &self.clip
+        }
+        fn frames(&mut self, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<()>) -> Result<()> {
+            for k in (0..self.clip.frames).step_by(every as usize) {
+                if let Some((at, out)) = &self.yank {
+                    if k >= *at {
+                        for d in std::fs::read_dir(out)? {
+                            std::fs::remove_dir_all(d?.path())?;
+                        }
+                    }
+                }
+                f(k, Fish { w: self.fish.w, h: self.fish.h, bgra: false, px: self.fish.px.clone() })?;
+            }
+            Ok(())
+        }
+        fn first(&mut self) -> Result<Fish> {
+            self.firsts.fetch_add(1, Ordering::Relaxed);
+            Ok(Fish { w: self.fish.w, h: self.fish.h, bgra: false, px: self.fish.px.clone() })
+        }
+        fn cover(&mut self) -> Result<Rgb> {
+            if !self.clip.has_preview {
+                bail!("This clip has no preview to line the lenses up with.");
+            }
+            Ok(self.cover.clone())
+        }
+    }
+
+    fn gpu() -> Arc<Gpu> {
+        static G: std::sync::OnceLock<Arc<Gpu>> = std::sync::OnceLock::new();
+        G.get_or_init(|| Gpu::new().unwrap()).clone()
+    }
+
+    /// Saves the true lens values for a clip, so a test skips the fit.
+    fn known(lenses: &Path, c: &Clip) {
+        std::fs::create_dir_all(lenses).unwrap();
+        std::fs::write(lenses.join(fit_name(c)), serde_json::to_vec(&crate::stitch::tests::true_rig()).unwrap()).unwrap();
+    }
+
+    const SMALL: (u32, u32) = (960, 480);
+    const NAME: &str = "CAM_20260924220639_0012_D.OSV";
+
+    fn run(m: &mut Made, every: u32, size: (u32, u32), d: &Path) -> Result<PathBuf> {
+        to_photos(m, every, size, &d.join("photos"), &d.join("lenses"), gpu(), &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    #[test]
+    fn a_clip_becomes_stamped_photos() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 12, false);
+        known(&d.path().join("lenses"), &m.clip);
+        let mut seen = Vec::new();
+        let dir = to_photos(&mut m, 2, OUT, &d.path().join("photos"), &d.path().join("lenses"), gpu(), &AtomicBool::new(false), &mut |n, t| seen.push((n, t))).unwrap();
+        assert_eq!(seen.last(), Some(&(10, 12)));
+        let sets = crate::catalog::scan(&[dir]);
+        assert_eq!(sets.len(), 1);
+        let s = &sets[0];
+        assert_eq!((s.files.len(), s.interval_s, s.camera.as_str(), s.is_360), (6, 10.0, "Osmo 360 II", true));
+        assert_eq!((s.files[0].width, s.files[0].height), OUT);
+        assert_eq!(s.files[0].time_ms, secs(2026, 9, 24, 22, 6, 39) * 1000);
+        let p = crate::jpeg::decode(&std::fs::read(&s.files[0].path).unwrap()).unwrap();
+        assert_eq!((p.w, p.h), (7680, 3840));
+    }
+
+    #[test]
+    fn stopping_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 12, false);
+        known(&d.path().join("lenses"), &m.clip);
+        let stop = AtomicBool::new(false);
+        let e = to_photos(&mut m, 1, SMALL, &d.path().join("photos"), &d.path().join("lenses"), gpu(), &stop, &mut |n, _| stop.store(n >= 4, Ordering::Relaxed)).unwrap_err();
+        assert_eq!(e.to_string(), "cancelled");
+        assert_eq!(std::fs::read_dir(d.path().join("photos")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn importing_again_makes_a_new_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 6, false);
+        known(&d.path().join("lenses"), &m.clip);
+        let a = run(&mut m, 1, SMALL, d.path()).unwrap();
+        let b = run(&mut m, 2, SMALL, d.path()).unwrap();
+        assert_ne!(a, b);
+        let count = |p: &Path| std::fs::read_dir(p).unwrap().count();
+        assert_eq!((count(&a), count(&b)), (6, 3));
+    }
+
+    #[test]
+    fn the_fit_is_saved_and_reused() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 3, false);
+        run(&mut m, 1, SMALL, d.path()).unwrap();
+        assert_eq!(m.firsts.load(Ordering::Relaxed), 1);
+        let saved: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&m.clip))).unwrap()).unwrap();
+        assert!((saved.lenses[1].turn[0] - 181.0).abs() < 0.3 || (saved.lenses[1].turn[0] + 179.0).abs() < 0.3, "{:?}", saved.lenses[1].turn);
+        run(&mut m, 1, SMALL, d.path()).unwrap();
+        assert_eq!(m.firsts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_dark_cover_borrows_the_cameras_fit() {
+        let d = tempfile::tempdir().unwrap();
+        // With nothing to borrow, a dark clip is still fitted.
+        let mut night = made("CAM_20260924230000_0013_D.OSV", 3, true);
+        run(&mut night, 1, SMALL, d.path()).unwrap();
+        assert_eq!(night.firsts.load(Ordering::Relaxed), 1);
+        // A bright clip's fit becomes the camera's, and the next dark clip uses it.
+        let mut day = made(NAME, 3, false);
+        run(&mut day, 1, SMALL, d.path()).unwrap();
+        let mut later = made("CAM_20260925010000_0014_D.OSV", 3, true);
+        run(&mut later, 1, SMALL, d.path()).unwrap();
+        assert_eq!(later.firsts.load(Ordering::Relaxed), 0);
+        let a: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day.clip))).unwrap()).unwrap();
+        let b: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&later.clip))).unwrap()).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_clip_without_preview_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 6, false);
+        m.clip.has_preview = false;
+        let e = run(&mut m, 1, SMALL, d.path()).unwrap_err().to_string();
+        assert_eq!(e, "This clip has no preview to line the lenses up with.");
+        assert!(!d.path().join("photos").exists() || std::fs::read_dir(d.path().join("photos")).unwrap().count() == 0);
+    }
+
+    #[test]
+    fn tiny_clips_import_or_say_why() {
+        let d = tempfile::tempdir().unwrap();
+        for (frames, every) in [(1, 1), (2, 1), (12, 5)] {
+            let mut m = made(NAME, frames, false);
+            known(&d.path().join("lenses"), &m.clip);
+            let r = run(&mut m, every, SMALL, d.path());
+            if frames < 3 {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("at least 3"), "{e}");
+            } else {
+                assert_eq!(std::fs::read_dir(r.unwrap()).unwrap().count(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_error_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = made(NAME, 8, false);
+        known(&d.path().join("lenses"), &m.clip);
+        m.yank = Some((3, d.path().join("photos")));
+        assert!(run(&mut m, 1, SMALL, d.path()).is_err());
+        assert_eq!(std::fs::read_dir(d.path().join("photos")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_thumb_comes_from_the_cover() {
+        let d = tempfile::tempdir().unwrap();
+        let p = fake::clip(d.path(), NAME, 12, true, secs(2026, 9, 24, 20, 6, 39) as u64 + FROM_1904, false, 60);
+        let t = d.path().join("t.jpg");
+        thumb(&p, &t).unwrap();
+        let j = crate::jpeg::decode(&std::fs::read(&t).unwrap()).unwrap();
+        assert_eq!((j.w, j.h), (480, 240));
+    }
+
+    /// Run with OTL_OSV naming a real clip; OTL_SEAM names where to save a look at the result.
+    #[test]
+    #[ignore]
+    fn real_clip_stitches() {
+        let p = std::env::var("OTL_OSV").expect("OTL_OSV");
+        let d = tempfile::tempdir().unwrap();
+        let mut src = MfSource::open(Path::new(&p)).unwrap();
+        let every = (src.clip().frames / 4).max(1) as u32;
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        let dir = to_photos(&mut src, every, OUT, &d.path().join("photos"), &d.path().join("lenses"), gpu(), &AtomicBool::new(false), &mut |_, _| n += 1).unwrap();
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let bytes: u64 = files.iter().map(|f| std::fs::metadata(f).unwrap().len()).sum();
+        println!("{} photos, {:.2} s each with the fit, {} bytes each", files.len(), t.elapsed().as_secs_f64() / files.len() as f64, bytes / files.len() as u64);
+        println!("lenses: {}", std::fs::read_to_string(d.path().join("lenses").join(fit_name(src.clip()))).unwrap());
+        if let Ok(to) = std::env::var("OTL_SEAM") {
+            let first = crate::jpeg::decode(&std::fs::read(&files[0]).unwrap()).unwrap();
+            std::fs::write(to, crate::jpeg::encode(&first.resize(1920, 960).px, 1920, 960, 90).unwrap()).unwrap();
+        }
     }
 
     /// Run with OTL_OSV naming a real clip.
