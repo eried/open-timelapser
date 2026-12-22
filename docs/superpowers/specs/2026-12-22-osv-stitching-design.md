@@ -59,8 +59,12 @@ Import, like a video import today:
   grading in the app.]** 10-bit is turned to 8-bit with the JPEG step, no tone change.
 
 Engine:
-- `osv.rs`: open the clip, read the two lens streams in step (Media Foundation, 10-bit kept
-  as 16-bit until the stitch), and the preview stream.
+- `osv.rs`: open the clip, read the two lens streams in step (Media Foundation, decoded to
+  8-bit colour: the photos are 8-bit JPEGs, and resampling first changes nothing visible
+  **[my call, amended while planning]**), and the preview stream.
+- Photos carry their time in EXIF (`DateTimeOriginal` + `SubSecTimeOriginal`, camera local
+  time from the clip's file name), model "Osmo 360 II" and size, exactly like a camera's, so
+  the clock overlay and day/night read them unchanged.
 - `stitch.rs` + `stitch.wgsl`: for each output pixel, its direction on the sphere → each
   lens's fisheye position (equidistant model with one distortion term) → colour, blended
   across the overlap by a feathered weight, gains applied. One render per photo.
