@@ -329,6 +329,26 @@ mod tests {
     }
 
     #[test]
+    fn stamped_photos_read_back_like_a_cameras() {
+        let d = tempfile::tempdir().unwrap();
+        let start = (days_from_civil(2026, 9, 24) * 86400 + 22 * 3600 + 6 * 60 + 44) * 1000 + 33;
+        let px = vec![90u8; 64 * 32 * 3];
+        for k in 0..3i64 {
+            let s = crate::jpeg::Stamp { local_ms: start + k * 5000, model: "Osmo 360 II".into(), w: 7680, h: 3840 };
+            fs::write(d.path().join(format!("IMG_20260924_220644_00_{:05}.jpg", k + 1)), crate::jpeg::encode_stamped(&px, 64, 32, 92, &s).unwrap()).unwrap();
+        }
+        let sets = scan(&[d.path().to_path_buf()]);
+        assert_eq!(sets.len(), 1);
+        let s = &sets[0];
+        assert_eq!((s.camera.as_str(), s.files.len(), s.interval_s), ("Osmo 360 II", 3, 5.0));
+        assert_eq!(s.files[0].time_ms, start);
+        assert_eq!((s.files[0].width, s.files[0].height), (7680, 3840));
+        assert!(s.is_360);
+        // Still a picture anyone can open.
+        assert_eq!(crate::jpeg::decode(&fs::read(&s.files[1].path).unwrap()).unwrap().w, 64);
+    }
+
+    #[test]
     fn joins_counter_wrap_across_folders() {
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (t.path().join("Camera02"), t.path().join("Camera03"));

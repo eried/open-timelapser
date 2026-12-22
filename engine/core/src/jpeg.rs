@@ -107,6 +107,61 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What a camera writes about a photo: when (its own local time), which camera, what size.
+pub struct Stamp {
+    pub local_ms: i64,
+    pub model: String,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// A JPEG with the camera's EXIF: `DateTimeOriginal`, `SubSecTimeOriginal`, `Model` and size,
+/// so the photo is dated and sized exactly like one straight from a camera.
+pub fn encode_stamped(rgb: &[u8], w: usize, h: usize, quality: u8, s: &Stamp) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
+    e.add_app_segment(1, &exif(s))?;
+    e.encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
+    Ok(out)
+}
+
+/// A little-endian TIFF block: the first directory names the camera and points to the EXIF one.
+fn exif(s: &Stamp) -> Vec<u8> {
+    let (days, ms) = (s.local_ms.div_euclid(86_400_000), s.local_ms.rem_euclid(86_400_000));
+    let (y, mo, d) = crate::overlay::civil(days);
+    let secs = ms / 1000;
+    let when = format!("{y:04}:{mo:02}:{d:02} {:02}:{:02}:{:02}\0", secs / 3600, secs / 60 % 60, secs % 60);
+    let sub = format!("{:03}\0", ms % 1000);
+    let model = format!("{}\0", s.model);
+    // Header, then two directories (2 and 4 entries), then the longer values.
+    let (first, second) = (8u32, 8 + 2 + 2 * 12 + 4);
+    let data = second + 2 + 4 * 12 + 4;
+    let (model_at, when_at) = (data, data + model.len() as u32);
+    let mut t = b"II*\0".to_vec();
+    t.extend_from_slice(&first.to_le_bytes());
+    let entry = |t: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        t.extend_from_slice(&tag.to_le_bytes());
+        t.extend_from_slice(&kind.to_le_bytes());
+        t.extend_from_slice(&count.to_le_bytes());
+        t.extend_from_slice(&value);
+    };
+    let (ascii, long) = (2u16, 4u16);
+    t.extend_from_slice(&2u16.to_le_bytes());
+    entry(&mut t, 0x0110, ascii, model.len() as u32, model_at.to_le_bytes());
+    entry(&mut t, 0x8769, long, 1, second.to_le_bytes());
+    t.extend_from_slice(&0u32.to_le_bytes());
+    t.extend_from_slice(&4u16.to_le_bytes());
+    entry(&mut t, 0x9003, ascii, when.len() as u32, when_at.to_le_bytes());
+    entry(&mut t, 0x9291, ascii, 4, sub.as_bytes().try_into().unwrap());
+    entry(&mut t, 0xA002, long, 1, s.w.to_le_bytes());
+    entry(&mut t, 0xA003, long, 1, s.h.to_le_bytes());
+    t.extend_from_slice(&0u32.to_le_bytes());
+    debug_assert_eq!(t.len() as u32, data);
+    t.extend_from_slice(model.as_bytes());
+    t.extend_from_slice(when.as_bytes());
+    [b"Exif\0\0".as_slice(), &t].concat()
+}
+
 impl Rgb {
     /// Averages 2 x 2 blocks.
     pub fn half(&self) -> Rgb {
