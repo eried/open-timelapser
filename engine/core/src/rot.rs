@@ -106,6 +106,17 @@ pub fn view(yaw: f32, pitch: f32, roll: f32) -> M3 {
     mul(&mul(&y, &p), &r)
 }
 
+/// Yaw, pitch and roll in degrees of a view rotation, the reverse of `view`.
+pub fn angles(m: &M3) -> [f32; 3] {
+    // The third column is where the view looks; the second row says how it is rolled.
+    let pitch = m[1][2].clamp(-1.0, 1.0).asin();
+    if m[1][0].hypot(m[1][1]) < 1e-6 {
+        // Straight up or down, where yaw and roll turn the same way: all of it is yaw.
+        return [(-m[2][0]).atan2(m[0][0]).to_degrees(), pitch.to_degrees(), 0.0];
+    }
+    [m[0][2].atan2(m[2][2]).to_degrees(), pitch.to_degrees(), (-m[1][0]).atan2(m[1][1]).to_degrees()]
+}
+
 /// Pixel centre to direction in a 360 picture.
 #[inline]
 pub fn dir_of(x: f32, y: f32, w: usize, h: usize) -> V3 {
@@ -126,6 +137,17 @@ pub fn pixel_of(d: V3, w: usize, h: usize) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angles_undo_view() {
+        for (y, p, r) in [(30.0, 20.0, 90.0), (-170.0, -60.0, -45.0), (0.0, 0.0, 0.0), (91.0, 1.0, 179.0), (40.0, 90.0, 0.0)] {
+            let a = angles(&view(y, p, r));
+            let m = view(a[0], a[1], a[2]);
+            let n = view(y, p, r);
+            assert!((0..3).all(|i| (0..3).all(|j| (m[i][j] - n[i][j]).abs() < 1e-5)), "{a:?}");
+            assert!((a[1] - p).abs() < 1e-3, "{a:?}");
+        }
+    }
 
     #[test]
     fn vectors_round_trip() {

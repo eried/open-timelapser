@@ -60,6 +60,7 @@ void main() {
     final row = find.ancestor(of: find.textContaining(name), matching: find.byType(Row)).first;
     final make = find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Make photos'));
     await t.ensureVisible(make);
+    await wait(1000);
     await t.tap(make, warnIfMissed: false);
     await wait(1500);
     await snap('b-dialog');

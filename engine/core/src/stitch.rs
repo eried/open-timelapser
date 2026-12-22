@@ -312,30 +312,106 @@ fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
+/// Fisheyes shrunk to about 960 px across (by the returned factor), with the camera's picture
+/// at 240, 480 and 960 px wide.
+type Work = Vec<([Rgb; 2], [Rgb; 3])>;
+
+fn prepare(frames: &[([Rgb; 2], Rgb)]) -> (f32, Work) {
+    let k = frames.first().map_or(1.0, |f| (960.0 / f.0[0].w as f32).min(1.0));
+    let small = |p: &Rgb| p.resize((p.w as f32 * k).round() as usize, (p.h as f32 * k).round() as usize);
+    (k, frames.iter().map(|(f, p)| ([small(&f[0]), small(&f[1])], [p.resize(240, 120), p.resize(480, 240), p.resize(960, 480)])).collect())
+}
+
+fn scaled(r: &Rig, by: f32) -> Rig {
+    let mut r = *r;
+    for l in &mut r.lenses {
+        (l.cx, l.cy, l.f) = (l.cx * by, l.cy * by, l.f * by);
+    }
+    r
+}
+
+/// How far our stitch is from the camera's pictures, on average per value.
+fn score(work: &Work, r: &Rig, level: usize) -> f64 {
+    work.iter()
+        .map(|(f, p)| {
+            let want = &p[level];
+            let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
+            got.px.iter().zip(&want.px).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum::<u64>() as f64 / got.px.len() as f64
+        })
+        .sum()
+}
+
+/// The rig turned as a whole by `w` (view to world), as the camera standing differently.
+fn turned(r: &Rig, w: &crate::rot::M3) -> Rig {
+    let mut r = *r;
+    for l in &mut r.lenses {
+        l.turn = crate::rot::angles(&crate::rot::mul(w, &turn(l)));
+    }
+    r
+}
+
+/// Lens values borrowed from another clip of the same camera, turned as a whole to match this
+/// clip's own picture: the lens shapes and how they sit on the camera stay, how the camera
+/// stood is found. For clips too dark to fit the lenses on.
+pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
+    if frames.is_empty() {
+        return borrowed;
+    }
+    let (k, work) = prepare(frames);
+    let base = scaled(&borrowed, k);
+    let at = |w: &crate::rot::M3| turned(&base, w);
+    // Every way round, 45 degrees apart.
+    let mut best = (f64::MAX, view(0.0, 0.0, 0.0));
+    for pitch in [-90.0, -45.0, 0.0, 45.0, 90.0] {
+        for yaw in (0..8).map(|i| i as f32 * 45.0) {
+            for roll in (0..8).map(|i| i as f32 * 45.0) {
+                let w = view(yaw, pitch, roll);
+                let s = score(&work, &at(&w), 0);
+                if s < best.0 {
+                    best = (s, w);
+                }
+            }
+        }
+    }
+    // Then small turns about each axis, in ever smaller steps.
+    let (mut now, mut w) = (score(&work, &at(&best.1), 1), best.1);
+    for halving in 0..10 {
+        let step = 16.0 * 0.5f32.powi(halving);
+        for _ in 0..12 {
+            let mut better = false;
+            for axis in 0..3 {
+                for by in [step, -step] {
+                    let mut a = [0.0; 3];
+                    a[axis] = by;
+                    let next = crate::rot::mul(&view(a[0], a[1], a[2]), &w);
+                    let s = score(&work, &at(&next), 1);
+                    if s < now {
+                        (now, w, better) = (s, next, true);
+                        break;
+                    }
+                }
+            }
+            if !better {
+                break;
+            }
+        }
+    }
+    let mut r = turned(&borrowed, &w);
+    for l in &mut r.lenses {
+        l.turn = l.turn.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0);
+    }
+    r
+}
+
 /// Lens values that make our stitch of each pair of fisheyes look like the camera's own
 /// stitched picture of it.
 pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
-    let Some(first) = frames.first() else { return seed };
+    if frames.is_empty() {
+        return seed;
+    }
     // Fisheyes about 960 px across; lens values are scaled to match and back at the end.
-    let k = (960.0 / first.0[0].w as f32).min(1.0);
-    let small = |p: &Rgb| p.resize((p.w as f32 * k).round() as usize, (p.h as f32 * k).round() as usize);
-    let work: Vec<([Rgb; 2], [Rgb; 3])> = frames.iter().map(|(f, p)| ([small(&f[0]), small(&f[1])], [p.resize(240, 120), p.resize(480, 240), p.resize(960, 480)])).collect();
-    let scaled = |r: &Rig, by: f32| {
-        let mut r = *r;
-        for l in &mut r.lenses {
-            (l.cx, l.cy, l.f) = (l.cx * by, l.cy * by, l.f * by);
-        }
-        r
-    };
-    let score = |r: &Rig, level: usize| -> f64 {
-        work.iter()
-            .map(|(f, p)| {
-                let want = &p[level];
-                let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
-                got.px.iter().zip(&want.px).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum::<u64>() as f64 / got.px.len() as f64
-            })
-            .sum()
-    };
+    let (k, work) = prepare(frames);
+    let score = |r: &Rig, level: usize| score(&work, r, level);
     let mut best = scaled(&seed, k);
     // Which way each lens's picture is turned, and which way the camera faced.
     let mut low = f64::MAX;
@@ -467,6 +543,39 @@ pub(crate) mod tests {
                 }
             }
             assert!((diff / n).abs() < 2.0, "seam at {mid} off by {}", diff / n);
+        }
+    }
+
+    /// A rig turned as a whole, as a camera standing differently would be.
+    pub fn tilted(r: Rig, by: [f32; 3]) -> Rig {
+        let w = view(by[0], by[1], by[2]);
+        let mut r = r;
+        for l in &mut r.lenses {
+            l.turn = crate::rot::angles(&crate::rot::mul(&w, &turn(l)));
+        }
+        r
+    }
+
+    #[test]
+    fn level_finds_how_the_camera_stood() {
+        let _lock = crate::test_lock::heavy();
+        let borrowed = true_rig();
+        for by in [[0.0, 0.0, 90.0], [25.0, -35.0, 10.0]] {
+            let t = tilted(borrowed, by);
+            let (fish, truth) = crate::synth::fisheye_pair(&t, 1024);
+            let want = truth.resize(480, 240);
+            let diff = |r: &Rig| {
+                let got = stitch_cpu(r, [&fish[0], &fish[1]], 480, 240);
+                got.px.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / got.px.len() as f32
+            };
+            let got = level(borrowed, &[(fish.clone(), truth.clone())]);
+            assert!(diff(&borrowed) > 20.0, "{by:?} {}", diff(&borrowed));
+            // As close as the true rig, give or take resampling.
+            assert!(diff(&got) < diff(&t) + 1.0, "{by:?} {} {} {got:?}", diff(&got), diff(&t));
+            // Only the turn changes: the lens shape stays as borrowed.
+            for (a, b) in got.lenses.iter().zip(&borrowed.lenses) {
+                assert_eq!((a.cx, a.cy, a.f, a.k, a.gain), (b.cx, b.cy, b.f, b.k, b.gain));
+            }
         }
     }
 

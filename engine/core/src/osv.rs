@@ -227,9 +227,9 @@ pub trait Source {
     fn first(&mut self) -> Result<Fish>;
     /// The camera's own stitched picture.
     fn cover(&mut self) -> Result<Rgb>;
-    /// Another clip from the same camera with a brighter cover, to line the lenses up on
-    /// when this one is too dark.
-    fn brighter(&self) -> Option<Box<dyn Source>> {
+    /// Another clip from the same camera with a cover to line the lenses up on, for when
+    /// this one is too dark.
+    fn neighbour(&self) -> Option<Box<dyn Source>> {
         None
     }
 }
@@ -314,8 +314,8 @@ fn stitch_all(src: &mut dyn Source, every: u64, size: (u32, u32), dir: &Path, st
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Camera {
     rig: Rig,
-    /// How bright the cover it was fitted on was, 0 to 1.
-    light: f32,
+    /// How much detail the cover it was fitted on had (see `detail`).
+    detail: f32,
 }
 
 /// The clip's saved lens values; else fitted on its cover, or borrowed from the camera's best
@@ -327,35 +327,51 @@ fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
         return Ok(r);
     }
     let cover = src.cover()?;
-    let light = lightness(&cover);
+    let detail = detail(&cover);
     let camera = dir.join(format!("camera-{}.json", c.lens.0));
     let best = std::fs::read(&camera).ok().and_then(|b| serde_json::from_slice::<Camera>(&b).ok());
     std::fs::create_dir_all(dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
-    let rig = match (best, light < DARK_COVER) {
-        (Some(b), true) => b.rig,
-        // Too dark and nothing saved: a brighter clip from the same camera is fitted first.
-        (None, true) => match src.brighter() {
-            Some(mut other) => lens_values(other.as_mut(), dir)?,
-            None => fit_own(src, cover, light, &camera, None)?,
+    let rig = match (best, detail.is_none()) {
+        // Too dark to fit the lenses on: their shape comes from a brighter clip of the same
+        // camera (the camera's best, or else the most detailed beside this one) and only how the
+        // camera stood is found here.
+        (Some(b), true) => level(src, b.rig, cover)?,
+        (None, true) => match src.neighbour() {
+            Some(mut other) => {
+                let borrowed = lens_values(other.as_mut(), dir)?;
+                level(src, borrowed, cover)?
+            }
+            None => fit_own(src, cover, detail, &camera, None)?,
         },
-        (best, false) => fit_own(src, cover, light, &camera, best)?,
+        (best, false) => fit_own(src, cover, detail, &camera, best)?,
     };
     std::fs::write(&own, serde_json::to_vec(&rig)?)?;
     Ok(rig)
 }
 
-/// How bright a picture is on average, 0 to 1.
-fn lightness(p: &Rgb) -> f32 {
-    (p.px.iter().map(|v| *v as f64).sum::<f64>() / p.px.len().max(1) as f64 / 255.0) as f32
+/// `borrowed` turned as a whole to match this clip's first frame to its cover.
+fn level(src: &mut dyn Source, borrowed: Rig, cover: Rgb) -> Result<Rig> {
+    let f = src.first()?;
+    Ok(crate::stitch::level(borrowed, &[([f.rgb(0), f.rgb(1)], cover)]))
+}
+
+/// How much there is to line the lenses up on in a cover: the spread of its brightness, 0 to
+/// 1, or none when it is darker on average than `DARK_COVER`. A washed-out cover is bright but
+/// has little spread.
+fn detail(p: &Rgb) -> Option<f32> {
+    let n = p.px.len().max(1) as f64;
+    let mean = p.px.iter().map(|v| *v as f64).sum::<f64>() / n;
+    let spread = (p.px.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt();
+    (mean / 255.0 >= DARK_COVER as f64).then_some((spread / 255.0) as f32)
 }
 
 /// Fits the clip's first frame to its cover; a bright fit better than the camera's becomes it.
-fn fit_own(src: &mut dyn Source, cover: Rgb, light: f32, camera: &Path, best: Option<Camera>) -> Result<Rig> {
+fn fit_own(src: &mut dyn Source, cover: Rgb, detail: Option<f32>, camera: &Path, best: Option<Camera>) -> Result<Rig> {
     let f = src.first()?;
     let fish = [f.rgb(0), f.rgb(1)];
     let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)]);
-    if light >= DARK_COVER && best.is_none_or(|b| b.light < light) {
-        std::fs::write(camera, serde_json::to_vec(&Camera { rig: r, light })?)?;
+    if let Some(detail) = detail.filter(|d| best.is_none_or(|b| b.detail < *d)) {
+        std::fs::write(camera, serde_json::to_vec(&Camera { rig: r, detail })?)?;
     }
     Ok(r)
 }
@@ -496,8 +512,9 @@ impl Source for MfSource {
     fn cover(&mut self) -> Result<Rgb> {
         crate::jpeg::decode(&cover(&self.clip)?)
     }
-    /// The brightest other clip in the same folder with lenses of the same size.
-    fn brighter(&self) -> Option<Box<dyn Source>> {
+    /// The other clip in the same folder, with lenses of the same size, whose cover has the most
+    /// detail.
+    fn neighbour(&self) -> Option<Box<dyn Source>> {
         let dir = self.clip.path.parent()?;
         let mut best: Option<(f32, Clip)> = None;
         for p in crate::catalog::clips(&[dir.to_path_buf()]) {
@@ -508,9 +525,9 @@ impl Source for MfSource {
             if c.lens != self.clip.lens {
                 continue;
             }
-            let Some(light) = cover(&c).ok().and_then(|b| crate::jpeg::decode(&b).ok()).map(|j| lightness(&j)) else { continue };
-            if light >= DARK_COVER && best.as_ref().is_none_or(|b| light > b.0) {
-                best = Some((light, c));
+            let Some(d) = cover(&c).ok().and_then(|b| crate::jpeg::decode(&b).ok()).and_then(|j| detail(&j)) else { continue };
+            if best.as_ref().is_none_or(|b| d > b.0) {
+                best = Some((d, c));
             }
         }
         best.map(|(_, clip)| Box::new(MfSource { clip }) as Box<dyn Source>)
@@ -663,10 +680,16 @@ mod tests {
     }
 
     fn made(name: &str, frames: u64, dark: bool) -> Made {
-        let rig = crate::stitch::tests::true_rig();
-        let (f, mut cover) = crate::synth::fisheye_pair(&rig, 1024);
+        made_with(name, frames, dark, crate::stitch::tests::true_rig())
+    }
+
+    /// A clip from a camera with lenses `rig`; a dark one is dark through the lenses too.
+    fn made_with(name: &str, frames: u64, dark: bool, rig: Rig) -> Made {
+        let (mut f, mut cover) = crate::synth::fisheye_pair(&rig, 1024);
         if dark {
-            cover.px.iter_mut().for_each(|v| *v /= 20);
+            for p in f.iter_mut().chain([&mut cover]) {
+                p.px.iter_mut().for_each(|v| *v /= 12);
+            }
         }
         let px = |p: &Rgb| p.px.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect::<Vec<u8>>();
         let start_utc = secs(2026, 9, 24, 20, 6, 39);
@@ -707,7 +730,7 @@ mod tests {
             }
             Ok(self.cover.clone())
         }
-        fn brighter(&self) -> Option<Box<dyn Source>> {
+        fn neighbour(&self) -> Option<Box<dyn Source>> {
             self.beside.borrow_mut().take().map(|m| m as Box<dyn Source>)
         }
     }
@@ -798,10 +821,59 @@ mod tests {
         run(&mut day, 1, SMALL, d.path()).unwrap();
         let mut later = made("CAM_20260925010000_0014_D.OSV", 3, true);
         run(&mut later, 1, SMALL, d.path()).unwrap();
-        assert_eq!(later.firsts.load(Ordering::Relaxed), 0);
         let a: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day.clip))).unwrap()).unwrap();
         let b: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&later.clip))).unwrap()).unwrap();
-        assert_eq!(a, b);
+        same_shape(&a, &b);
+        same_stance(&a, &b);
+    }
+
+    /// The lens shapes are the same.
+    fn same_shape(a: &Rig, b: &Rig) {
+        for (x, y) in a.lenses.iter().zip(&b.lenses) {
+            assert_eq!((x.cx, x.cy, x.f, x.k, x.gain), (y.cx, y.cy, y.f, y.k, y.gain), "{a:?} {b:?}");
+        }
+    }
+
+    /// Both lenses face the same way, within about half a degree.
+    fn same_stance(a: &Rig, b: &Rig) {
+        for (x, y) in a.lenses.iter().zip(&b.lenses) {
+            let (m, n) = (crate::rot::view(x.turn[0], x.turn[1], x.turn[2]), crate::rot::view(y.turn[0], y.turn[1], y.turn[2]));
+            assert!((0..3).all(|i| (0..3).all(|j| (m[i][j] - n[i][j]).abs() < 0.01)), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_washed_out_clip_does_not_become_the_cameras() {
+        let _lock = crate::test_lock::heavy();
+        let d = tempfile::tempdir().unwrap();
+        let mut day = made(NAME, 3, false);
+        run(&mut day, 1, SMALL, d.path()).unwrap();
+        let camera = d.path().join("lenses").join("camera-1024.json");
+        let before = std::fs::read(&camera).unwrap();
+        // Brighter, but almost white: little to line the lenses up on.
+        let mut white = made("CAM_20261205120631_0022_D.OSV", 3, false);
+        for p in white.fish.px.iter_mut() {
+            p.iter_mut().for_each(|v| *v = 215 + *v / 7);
+        }
+        white.cover.px.iter_mut().for_each(|v| *v = 215 + *v / 7);
+        run(&mut white, 1, SMALL, d.path()).unwrap();
+        assert_eq!(std::fs::read(&camera).unwrap(), before);
+    }
+
+    #[test]
+    fn a_dark_clip_keeps_how_its_camera_stood() {
+        let _lock = crate::test_lock::heavy();
+        let d = tempfile::tempdir().unwrap();
+        let mut day = made(NAME, 3, false);
+        run(&mut day, 1, SMALL, d.path()).unwrap();
+        // The same camera lying on its side for the night.
+        let side = crate::stitch::tests::tilted(crate::stitch::tests::true_rig(), [0.0, 0.0, 90.0]);
+        let mut night = made_with("CAM_20260925010000_0014_D.OSV", 3, true, side);
+        run(&mut night, 1, SMALL, d.path()).unwrap();
+        let a: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day.clip))).unwrap()).unwrap();
+        let b: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&night.clip))).unwrap()).unwrap();
+        same_shape(&a, &b);
+        same_stance(&b, &side);
     }
 
     #[test]
@@ -814,11 +886,12 @@ mod tests {
         let day_clip = day.clip.clone();
         *night.beside.borrow_mut() = Some(Box::new(day));
         run(&mut night, 1, SMALL, d.path()).unwrap();
-        // The bright clip's first frame was fitted, not the dark one's.
-        assert_eq!((night.firsts.load(Ordering::Relaxed), day_firsts.load(Ordering::Relaxed)), (0, 1));
+        // The bright clip was fitted, and the dark one only turned to match its own picture.
+        assert_eq!((night.firsts.load(Ordering::Relaxed), day_firsts.load(Ordering::Relaxed)), (1, 1));
         let r: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&night.clip))).unwrap()).unwrap();
-        let t = crate::stitch::tests::true_rig();
-        assert!((r.lenses[0].cx - t.lenses[0].cx).abs() < 2.0, "{r:?}");
+        let day_rig: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day_clip))).unwrap()).unwrap();
+        same_shape(&r, &day_rig);
+        same_stance(&r, &crate::stitch::tests::true_rig());
         // And it is now the camera's, for the next dark clip.
         assert!(d.path().join("lenses").join(format!("camera-{}.json", day_clip.lens.0)).is_file());
     }
