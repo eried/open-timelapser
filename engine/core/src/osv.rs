@@ -1160,6 +1160,14 @@ mod tests {
                 self.0.cover()
             }
         }
+        // An app has threads that answer the video service; a program from the command line has
+        // to ask for them, or two decoders at once wait for each other.
+        unsafe {
+            let lib = libc::dlopen(c"libbinder_ndk.so".as_ptr(), libc::RTLD_NOW);
+            let begin = libc::dlsym(lib, c"ABinderProcess_startThreadPool".as_ptr());
+            assert!(!begin.is_null());
+            std::mem::transmute::<*mut libc::c_void, extern "C" fn()>(begin)();
+        }
         let (clip, small) = (std::env::var("OTL_OSV").unwrap(), PathBuf::from(std::env::var("OTL_SMALL").unwrap()));
         for every in [1, 5] {
             let (mut a, mut b) = (vec![], vec![]);
@@ -1173,6 +1181,7 @@ mod tests {
                 Ok(true)
             })
             .unwrap();
+            println!("every {every}: {} pictures", a.len());
             assert!(!a.is_empty() && a == b, "{} and {} pictures", a.len(), b.len());
         }
         let out = PathBuf::from(std::env::var("OTL_OUT").unwrap());

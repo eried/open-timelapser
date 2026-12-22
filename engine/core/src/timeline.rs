@@ -372,7 +372,7 @@ impl Timeline {
         let mut c = self.without_keys(f);
         if let Some(k) = key_at(&self.keys, f) {
             c.yaw += k.yaw;
-            c.pitch = (c.pitch + k.pitch).clamp(-90.0, 90.0);
+            c.pitch = crate::rot::tilt(c.pitch + k.pitch);
             c.roll += k.roll;
             c.fov = (c.fov * 2f32.powf(-k.zoom)).clamp(2.0, 170.0);
             c.warmth = k.warmth;
@@ -438,7 +438,7 @@ impl Timeline {
                 Join::Add => {
                     let s0 = sample(&o.path, o.from);
                     c.yaw += (s.yaw - s0.yaw) * w;
-                    c.pitch = (c.pitch + (s.pitch - s0.pitch) * w).clamp(-90.0, 90.0);
+                    c.pitch = crate::rot::tilt(c.pitch + (s.pitch - s0.pitch) * w);
                     c.roll += (s.roll - s0.roll) * w;
                     c.fov = (c.fov * (s.fov / s0.fov.max(0.1)).powf(w)).clamp(2.0, 170.0);
                 }

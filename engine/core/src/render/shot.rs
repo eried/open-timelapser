@@ -286,7 +286,7 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         Projection::Flat if plain => (rot::view(0.0, 0.0, cam.roll), cam.fov),
         Projection::Full => (rot::IDENT, 360.0),
         // A planet looks straight down; looking up or down leans it.
-        Projection::Planet => (rot::view(cam.yaw, (cam.pitch - 90.0).clamp(-180.0, 90.0), cam.roll), (150.0 + cam.fov * 1.4).clamp(120.0, 345.0)),
+        Projection::Planet => (rot::view(cam.yaw, cam.pitch - 90.0, cam.roll), (150.0 + cam.fov * 1.4).clamp(120.0, 345.0)),
         Projection::Wide => (rot::view(cam.yaw, cam.pitch, cam.roll), (cam.fov * 1.4).min(260.0)),
         Projection::Flat => (rot::view(cam.yaw, cam.pitch, cam.roll), cam.fov.min(150.0)),
     };

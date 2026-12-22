@@ -378,7 +378,7 @@ class _KeysEditorState extends State<KeysEditor> {
                                       for (final (field, w, digits, suffix, get, put) in <(String, double, int, String?, double Function(), double Function(double))>[
                                         ('f', 70, 0, null, () => num_(k['f']) + 1, (v) => (v - 1).clamp(m.from.toDouble(), (m.to - 1).toDouble())),
                                         ('yaw', 78, 1, '°', () => num_(k['yaw']), (v) => (v + 180) % 360 - 180),
-                                        ('pitch', 78, 1, '°', () => num_(k['pitch']), (v) => v.clamp(-90, 90)),
+                                        ('pitch', 78, 1, '°', () => num_(k['pitch']), (v) => v.clamp(-720, 720)),
                                         ('roll', 70, 1, '°', () => num_(k['roll']), (v) => v.clamp(-180, 180)),
                                         ('zoom', 70, 2, 'x', () => math.pow(2, num_(k['zoom'])).toDouble(), (v) => math.log(v.clamp(0.1, 64)) / math.ln2),
                                       ]) ...[

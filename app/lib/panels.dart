@@ -810,7 +810,7 @@ class _View extends StatelessWidget {
   Widget build(BuildContext context) {
     final still = m.takes.every((t) => !t.enabled) && m.keys.isEmpty;
     // Flat photos end at their sides.
-    final (side, up) = m.is360 ? (180.0, 90.0) : (m.photoFov / 2, m.photoFov / 2);
+    final (side, up) = m.is360 ? (180.0, 180.0) : (m.photoFov / 2, m.photoFov / 2);
     return Part('View', [
       if (!still) const Quiet('Where the camera rests outside moves and points.'),
       if (!m.is360) const Quiet('Zoom in to have room to pan.'),

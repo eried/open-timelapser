@@ -92,12 +92,12 @@ impl Steer {
         let before = self.cam;
         if let Some(d) = s.drag.filter(|d| d.iter().all(|v| v.is_finite())) {
             // The spot under the finger stays there.
-            let c = self.cam.pitch.to_radians().cos().max(0.25);
+            let c = crate::rot::sideways(self.cam.pitch);
             let (x, y) = (-d[0] * self.cam.fov / c, d[1] * self.cam.fov);
             self.base.yaw += x;
             self.base.pitch += y;
             self.cam.yaw += x;
-            self.cam.pitch = (self.cam.pitch + y).clamp(-90.0, 90.0);
+            self.cam.pitch = crate::rot::tilt(self.cam.pitch + y);
         }
         if let Some(z) = s.zoom.filter(|z| z.is_finite() && *z > 0.01) {
             self.cam.fov = (self.cam.fov / z).clamp(2.0, 170.0);
@@ -106,7 +106,7 @@ impl Steer {
         if let Some((yaw, pitch)) = s.q.filter(|_| self.aim).and_then(heading) {
             let zero = *self.zero.get_or_insert((yaw, pitch));
             self.cam.yaw = self.base.yaw + wrap(yaw - zero.0);
-            self.cam.pitch = (self.base.pitch + pitch - zero.1).clamp(-90.0, 90.0);
+            self.cam.pitch = crate::rot::tilt(self.base.pitch + pitch - zero.1);
         }
         self.cam.yaw = wrap(self.cam.yaw);
         self.cam != before

@@ -542,7 +542,7 @@ class Session extends ChangeNotifier {
 
   /// Looks somewhere else. Recorded while recording.
   void look(double yaw, double pitch, double fov, [double roll = 0]) {
-    engine.look((yaw + 180) % 360 - 180, pitch.clamp(-90, 90), roll, fov.clamp(2, 170));
+    engine.look((yaw + 180) % 360 - 180, pitch.clamp(-720, 720), roll, fov.clamp(2, 170));
     poke();
   }
 
@@ -565,7 +565,8 @@ class Session extends ChangeNotifier {
     if (m.takes.every((t) => !t.enabled) && m.keys.isEmpty) {
       final now = engine.status();
       edit({
-        'view': {'yaw': now.yaw, 'pitch': now.pitch, 'fov': now.fov},
+        // Once around is the same place, and a still view has no way there to remember.
+        'view': {'yaw': now.yaw, 'pitch': (now.pitch + 180) % 360 - 180, 'fov': now.fov},
       }, label: 'view');
       run('look', {'cam': null});
     }

@@ -99,8 +99,12 @@ class _PreviewState extends State<Preview> {
     }
     // The picked spot stays under the finger.
     final per = _fov / box.longestSide;
-    _yaw -= d.focalPointDelta.dx * per / math.max(0.25, math.cos(_pitch * math.pi / 180));
-    _pitch = (_pitch + d.focalPointDelta.dy * per).clamp(-90, 90);
+    final c = math.cos(_pitch * math.pi / 180);
+    // Upside down, sideways is the other way around.
+    _yaw -= d.focalPointDelta.dx * per / (c < 0 ? math.min(-0.25, c) : math.max(0.25, c));
+    // A 360 view goes on over the top and comes down the other side.
+    final far = m.is360 ? 720.0 : 90.0;
+    _pitch = (_pitch + d.focalPointDelta.dy * per).clamp(-far, far);
     if (d.scale != 1) _fov = (_startFov / d.scale).clamp(2, 170);
     s.look(_yaw, _pitch, _fov);
   }

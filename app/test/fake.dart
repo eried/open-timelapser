@@ -119,7 +119,7 @@ class FakeEngine extends Engine {
       case 'open':
         opened = true;
         emit({'event': 'opened'});
-        if (draws) now = Status(t: now.t, duration: now.duration, photo: now.photo, rate: now.rate, fov: now.fov, flags: now.flags, drawn: now.drawn + 1);
+        if (draws) now = Status(t: now.t, duration: now.duration, photo: now.photo, rate: now.rate, yaw: now.yaw, pitch: now.pitch, roll: now.roll, fov: now.fov, flags: now.flags, drawn: now.drawn + 1);
         emit({'event': 'ready'});
       case 'close':
         opened = false;

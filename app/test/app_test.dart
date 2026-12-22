@@ -360,6 +360,26 @@ void main() {
     expect(e.made('key_here'), hasLength(1));
   });
 
+  testWidgets('a 360 view goes on over the top, a flat photo does not', (t) async {
+    double most() => [for (final l in e.made('look')) if (l['pitch'] != null) num_(l['pitch'])].reduce((a, b) => a > b ? a : b);
+    e.now = const Status(duration: 3.3, photo: 10, pitch: 80, fov: 80);
+    await start(t);
+    await t.drag(find.byType(Preview), const Offset(0, 300), touchSlopY: 0);
+    expect(most(), greaterThan(95));
+    // A still view keeps the same place, told the short way.
+    e.now = const Status(duration: 3.3, photo: 10, pitch: 200, fov: 80);
+    await t.drag(find.byType(Preview), const Offset(0, 5), touchSlopY: 0);
+    expect(num_((e.edit['view'] as Map)['pitch']), closeTo(-160, 1));
+
+    await t.pumpWidget(const SizedBox());
+    e = FakeEngine()
+      ..photos = {'is_360': false, 'width': 6000, 'height': 4000, 'fov': 74.0}
+      ..now = const Status(duration: 3.3, photo: 10, pitch: 80, fov: 80);
+    await start(t);
+    await t.drag(find.byType(Preview), const Offset(0, 300), touchSlopY: 0);
+    expect(most(), lessThanOrEqualTo(90));
+  });
+
   testWidgets('a recorded move can be aimed, zoomed and made keyframes', (t) async {
     (e.edit['takes'] as List).add({'id': 1, 'name': 'Aurora', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 5.0, 'to': 60.0, 'speed': 0.5});
     await start(t);

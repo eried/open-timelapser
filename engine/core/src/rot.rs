@@ -90,6 +90,19 @@ pub fn transpose(a: &M3) -> M3 {
 }
 
 #[inline]
+/// How far up or down a view may turn. Past straight up it goes on over the top and comes down
+/// upside down, twice around at most.
+pub fn tilt(pitch: f32) -> f32 {
+    pitch.clamp(-720.0, 720.0)
+}
+
+/// How sideways movement on the screen turns the view: faster near straight up and down, and
+/// the other way around while upside down.
+pub fn sideways(pitch: f32) -> f32 {
+    let c = pitch.to_radians().cos();
+    if c < 0.0 { c.min(-0.25) } else { c.max(0.25) }
+}
+
 pub fn apply(m: &M3, v: V3) -> V3 {
     [
         m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],

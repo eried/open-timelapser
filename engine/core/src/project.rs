@@ -231,7 +231,7 @@ impl Take {
             .filter(|s| s.f >= a - 1e-3 && s.f <= b + 1e-3)
             .map(|s| Sample {
                 yaw: my + (s.yaw - my) * j.amount + j.yaw,
-                pitch: (mp + (s.pitch - mp) * j.amount + j.pitch).clamp(-90.0, 90.0),
+                pitch: crate::rot::tilt(mp + (s.pitch - mp) * j.amount + j.pitch),
                 roll: s.roll * j.amount,
                 fov: (s.fov * (-j.zoom).exp2()).clamp(2.0, 170.0),
                 ..s

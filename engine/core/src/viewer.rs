@@ -198,7 +198,7 @@ impl Viewer {
     }
     pub fn look(&self, aim: Option<Camera>) {
         self.with(|s| {
-            s.aim = aim.map(|c| Camera { pitch: c.pitch.clamp(-90.0, 90.0), fov: c.fov.clamp(2.0, 170.0), ..c });
+            s.aim = aim.map(|c| Camera { pitch: crate::rot::tilt(c.pitch), fov: c.fov.clamp(2.0, 170.0), ..c });
             s.dirty = true;
         })
     }

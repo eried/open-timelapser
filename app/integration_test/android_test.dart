@@ -222,7 +222,14 @@ void main() {
     if (clips.existsSync()) {
       for (final f in clips.listSync().whereType<File>().where((f) => f.path.endsWith('.OSV'))) {
         events.clear();
-        say('clip ${engine.call('video_info', {'path': f.path})}');
+        try {
+          say('clip ${engine.call('video_info', {'path': f.path})}');
+        } on EngineError catch (e) {
+          // Some chips can't decode videos this large, and the app must say so up front.
+          expect(e.message, contains("video chip can't read"));
+          say('clip refused: ${e.message}');
+          continue;
+        }
         engine.call('import_video', {'path': f.path, 'every': 1, 'to': '$own/made'});
         await until('a camera clip into photos', () => seen('import_video', 'done') || seen('import_video', 'failed'), seconds: 1500);
         expect(seen('import_video', 'done'), isTrue, reason: '${events.last}');
@@ -233,6 +240,8 @@ void main() {
     // ---- back home
     await t.binding.handlePopRoute();
     await wait(1500);
+    // Opened again, its picture is there from the start.
+    await until('the opening picture', () => (engine.call('projects') as List).any((p) => (p as Map)['first'] != null), seconds: 20);
     expect(find.byType(Editor), findsNothing);
     await snap('home');
     say('finished');

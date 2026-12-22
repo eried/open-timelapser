@@ -72,8 +72,8 @@ impl Pad {
             // Narrow views turn slower, so a zoomed-in picture does not race past.
             let k = (cam.fov / 80.0).clamp(0.02, 1.5) * dt;
             Camera {
-                yaw: (cam.yaw + (lx * TURN + rx * AIM) * k + 540.0).rem_euclid(360.0) - 180.0,
-                pitch: (cam.pitch + (ly * TURN + ry * AIM) * k).clamp(-90.0, 90.0),
+                yaw: (cam.yaw + (lx * TURN + rx * AIM) * k * crate::rot::sideways(cam.pitch).signum() + 540.0).rem_euclid(360.0) - 180.0,
+                pitch: crate::rot::tilt(cam.pitch + (ly * TURN + ry * AIM) * k),
                 fov: (cam.fov * ZOOM.powf(zoom * dt)).clamp(2.0, 170.0),
                 ..cam
             }
@@ -190,7 +190,10 @@ mod tests {
         let half = p.step(&Input { left: [0.5, 0.0], ..Default::default() }, 1.0, cam()).0.unwrap();
         assert!(half.yaw < TURN * 0.25);
         let up = p.step(&Input { left: [0.0, 1.0], ..Default::default() }, 10.0, cam()).0.unwrap();
-        assert_eq!(up.pitch, 90.0);
+        // Past straight up it goes on, over the top.
+        assert!(up.pitch > 180.0, "{}", up.pitch);
+        let over = p.step(&Input { left: [1.0, 0.0], ..Default::default() }, 1.0, Camera { pitch: 150.0, ..cam() }).0.unwrap();
+        assert!(over.yaw < 0.0);
         let z = p.step(&Input { zoom_in: 1.0, ..Default::default() }, 1.0, cam()).0.unwrap();
         assert!(z.fov < 50.0 && z.fov >= 2.0);
         // Turning wraps around.
