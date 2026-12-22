@@ -8,6 +8,8 @@ struct Rig {
     studio: Studio,
     events: Arc<Mutex<Vec<Value>>>,
     last: Arc<Mutex<(u32, u32, Vec<u8>)>>,
+    /// The size and mean brightness of everything shown.
+    shown: Arc<Mutex<Vec<(u32, u32, f64)>>>,
 }
 
 impl Rig {
@@ -29,9 +31,14 @@ impl Rig {
         let events: Arc<Mutex<Vec<Value>>> = Default::default();
         let last: Arc<Mutex<(u32, u32, Vec<u8>)>> = Default::default();
         let (e, l) = (events.clone(), last.clone());
-        let out = Memory::new(gpu.clone(), move |w, h, b| *l.lock().unwrap() = (w, h, b));
+        let shown: Arc<Mutex<Vec<(u32, u32, f64)>>> = Default::default();
+        let all = shown.clone();
+        let out = Memory::new(gpu.clone(), move |w, h, b| {
+            all.lock().unwrap().push((w, h, b.iter().map(|v| *v as u64).sum::<u64>() as f64 / b.len() as f64));
+            *l.lock().unwrap() = (w, h, b);
+        });
         let studio = Studio::new(dir.path().join("library"), gpu.clone(), gpu, Box::new(out), (1024, 512), 24, Arc::new(move |v| e.lock().unwrap().push(v)));
-        Rig { dir, studio, events, last }
+        Rig { dir, studio, events, last, shown }
     }
     fn ask(&self, v: Value) -> Result<Value, String> {
         let r: Value = serde_json::from_str(&self.studio.call(&v.to_string())).unwrap();
@@ -284,6 +291,32 @@ fn preview_equals_export() {
     assert_eq!(((w * h * 3) as usize, (w, h)), (raw.len(), (1080, 1920)));
     let mean = raw.iter().zip(px.chunks(4).flat_map(|c| &c[..3])).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
     assert!(mean < 3.0, "mean difference {mean}");
+}
+
+#[test]
+fn the_first_picture_is_the_finished_one() {
+    let r = Rig::new(20);
+    r.open(false);
+    // Extras whose drawing programs take a while to get ready.
+    r.go(json!({"op": "edit", "patch": {"fx": {"patch_below": 60.0, "mount_fill": "blur_dark", "denoise": 3, "star_trails": 5}}}));
+    let id = r.go(json!({"op": "projects"}));
+    r.go(json!({"op": "close"}));
+    std::thread::sleep(Duration::from_millis(300));
+    r.forget();
+    r.shown.lock().unwrap().clear();
+    let id = if id.as_array().is_some_and(|a| !a.is_empty()) { id[0]["id"].clone() } else { r.go(json!({"op": "projects"}))[0]["id"].clone() };
+    r.go(json!({"op": "open", "project": id}));
+    std::thread::sleep(Duration::from_millis(120));
+    r.go(json!({"op": "size", "w": 400, "h": 700}));
+    r.event("ready");
+    let until = Instant::now() + Duration::from_secs(30);
+    while r.shown.lock().unwrap().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let all = r.shown.lock().unwrap().clone();
+    let last = *all.last().expect("a picture");
+    assert!(all.iter().all(|p| (p.0, p.1) == (400, 700) && (p.2 - last.2).abs() < 1.0), "{all:?}");
 }
 
 #[test]

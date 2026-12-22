@@ -25,6 +25,8 @@ class _PreviewState extends State<Preview> {
   Size _asked = Size.zero;
   Timer? _resize;
   Timer? _wheel;
+  Timer? _wait;
+  bool _slow = false;
 
   /// Where the view is heading while a finger or the mouse is down.
   double _yaw = 0, _pitch = 0, _fov = 80;
@@ -36,6 +38,7 @@ class _PreviewState extends State<Preview> {
   @override
   void initState() {
     super.initState();
+    _wait = Timer(const Duration(milliseconds: 600), () => setState(() => _slow = true));
     s.engine.texture().then((v) {
       if (mounted) setState(() => _texture = v);
     });
@@ -45,6 +48,7 @@ class _PreviewState extends State<Preview> {
   void dispose() {
     _resize?.cancel();
     _wheel?.cancel();
+    _wait?.cancel();
     super.dispose();
   }
 
@@ -226,8 +230,9 @@ class _PreviewState extends State<Preview> {
         if (s.loading(st))
           Positioned.fill(
             child: ColoredBox(
-              color: Colors.black,
-              child: Center(child: Text('Loading the first photo', style: quiet)),
+              color: Tone.slate,
+              // Said only when it takes a while; most of the time the picture is there at once.
+              child: _slow ? Center(child: Text('Loading the first photo', style: quiet)) : null,
             ),
           ),
         if (st.recording)

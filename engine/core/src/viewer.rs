@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 /// Where finished pictures go: a shared texture, a phone surface, or plain memory.
 pub trait Output: Send {
     fn resize(&mut self, w: u32, h: u32) -> Result<()>;
+    /// Whether its pictures have blue first.
+    fn bgra(&self) -> bool {
+        false
+    }
     /// Calls `draw` with the texture to fill, then makes it visible.
     fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()>;
 }
@@ -54,6 +58,10 @@ struct State {
     aim: Option<Camera>,
     rec: Option<Vec<Sample>>,
     size: (u32, u32),
+    /// The window has said how large the picture of this project is to be.
+    asked: bool,
+    /// When the project came.
+    since: Instant,
     compare: Compare,
     tick: bool,
     dirty: bool,
@@ -96,6 +104,8 @@ impl Viewer {
             aim: None,
             rec: None,
             size: (640, 360),
+            asked: false,
+            since: Instant::now(),
             compare: Compare::Off,
             tick: false,
             dirty: false,
@@ -142,6 +152,10 @@ impl Viewer {
                 s.compare = Compare::Off;
             }
             s.fresh |= reload;
+            if s.scene.is_none() || new.is_none() {
+                s.since = Instant::now();
+                s.asked &= new.is_some();
+            }
             s.scene = new;
             s.dirty = true;
         })
@@ -195,6 +209,7 @@ impl Viewer {
     pub fn size(&self, w: u32, h: u32) {
         self.with(|s| {
             s.size = (w.clamp(16, 4096), h.clamp(16, 4096));
+            s.asked = true;
             s.dirty = true;
         })
     }
@@ -301,6 +316,9 @@ fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
     r
 }
 
+/// How long a project waits for the window to say its size.
+const UNASKED: Duration = Duration::from_millis(500);
+
 const IDLE: Duration = Duration::from_millis(180);
 
 impl Painter {
@@ -333,6 +351,8 @@ impl Painter {
         let mut still = Instant::now();
         let mut sharp = false;
         let mut lut = None;
+        // Nothing of this project has been shown yet.
+        let mut first = true;
         loop {
             let begun;
             let (scene, aim, t, size, compare, playing, rate, lean);
@@ -340,7 +360,16 @@ impl Painter {
                 let (m, c) = (&self.link.0, &self.link.1);
                 let mut s = m.lock().unwrap();
                 let mut waited = false;
-                while !s.quit && !s.dirty && !(s.tick && s.now.playing) && !waited {
+                while !s.quit && !waited {
+                    // The first picture of a project waits for its size, so it comes only once.
+                    let early = if s.asked || s.scene.is_none() { Duration::ZERO } else { UNASKED.saturating_sub(s.since.elapsed()) };
+                    if !early.is_zero() {
+                        s = c.wait_timeout(s, early).unwrap().0;
+                        continue;
+                    }
+                    if s.dirty || s.tick && s.now.playing {
+                        break;
+                    }
                     s.tick = false;
                     if s.scene.is_some() && !sharp && !s.now.playing {
                         let r = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(4))).unwrap();
@@ -361,6 +390,7 @@ impl Painter {
                 s.dirty = false;
                 s.tick = false;
                 if std::mem::take(&mut s.fresh) {
+                    first = true;
                     self.turn += 1;
                     self.loading.clear();
                     self.broken.clear();
@@ -468,7 +498,18 @@ impl Painter {
             // With none of its photos here yet, the last picture stays up.
             let mut plain = false;
             let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
+            // The first picture is shown finished. Later ones don't wait for extras just switched on.
+            r.eager = !first;
+            if ready && first {
+                r.prepare(&s, self.out.bgra());
+                // Another project may have been opened meanwhile; its first picture is not this one.
+                let st = self.link.0.lock().unwrap();
+                if st.fresh || st.scene.is_none() {
+                    continue;
+                }
+            }
             if ready {
+                first = false;
                 if let Err(e) = self.out.show(&mut |to| {
                     r.draw(&s, to);
                 }) {
@@ -689,6 +730,9 @@ impl Shared {
 }
 #[cfg(windows)]
 impl Output for Shared {
+    fn bgra(&self) -> bool {
+        true
+    }
     fn resize(&mut self, w: u32, h: u32) -> Result<()> {
         self.old = self.screen.replace(crate::present::Screen::new(self.gpu.clone(), w, h)?);
         self.size = (w, h);

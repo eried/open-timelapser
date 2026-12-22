@@ -407,7 +407,38 @@ pub struct Renderer {
     empty: wgpu::Texture,
 }
 
+/// Which slow extras a picture needs.
+fn extras_of(s: &Shot) -> usize {
+    let filled = s.cover > 0.0 || s.outline_ground().is_some();
+    let fill = s.cover_shape[2];
+    let mut e = 0;
+    if filled && fill == crate::project::Fill::Smart as u32 as f32 {
+        e |= SMART;
+    }
+    if filled && [0.0, 1.0, 3.0].contains(&fill) {
+        e |= SOFT;
+    }
+    if s.passing > 0.0 {
+        e |= PASSING;
+    }
+    if s.cleanup > 0.0 {
+        e |= CLEAN;
+    }
+    if matches!(s.compare.mode(), 1 | 2) {
+        e |= COMPARE;
+    }
+    e
+}
+
 impl Renderer {
+    /// Waits until everything this picture needs can be drawn.
+    pub fn prepare(&self, s: &Shot, bgra: bool) {
+        let (p, e) = (self.gpu.pipes(), extras_of(s));
+        if p.ready(bgra, e).is_none() {
+            p.main(bgra, e);
+        }
+    }
+
     /// `size` and `room` describe the photo store: preview uses many small photos,
     /// export a few big ones.
     pub fn new(gpu: Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
@@ -698,13 +729,7 @@ impl Renderer {
         {
             let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
             let all = self.gpu.pipes();
-            let filled = s.cover > 0.0 || p.fx5[0] > 0.0;
-            let fill = s.cover_shape[2];
-            let extras = if filled && fill == crate::project::Fill::Smart as u32 as f32 { SMART } else { 0 }
-                | if filled && [0.0, 1.0, 3.0].contains(&fill) { SOFT } else { 0 }
-                | if s.passing > 0.0 { PASSING } else { 0 }
-                | if s.cleanup > 0.0 { CLEAN } else { 0 }
-                | if matches!(s.compare.mode(), 1 | 2) { COMPARE } else { 0 };
+            let extras = extras_of(s);
             let bgra = to.format() == wgpu::TextureFormat::Bgra8Unorm;
             let found = all.ready(bgra, extras);
             self.plain = found.is_none() && self.eager;
