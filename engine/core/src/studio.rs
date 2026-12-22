@@ -122,6 +122,7 @@ impl Studio {
         let late: Arc<Mutex<std::sync::Weak<Inner>>> = Default::default();
         let (l, e) = (late.clone(), emit.clone());
         let viewer = Viewer::new(near, out, photo, room, move |n| match n {
+            Note::Farewell => e(json!({"event": "projects"})),
             Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
             Note::Recorded(s) => {
                 // Not on the preview thread, because adding the take talks to the viewer.
@@ -449,6 +450,7 @@ impl Inner {
                 let mut m = set_model(&p.set);
                 m["name"] = p.name.clone().into();
                 m["id"] = e.file_name().to_string_lossy().into();
+                m["first"] = first_picture(&e.path()).filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned()).into();
                 let cache = e.path().join("cache");
                 let n = p.set.files.len();
                 m["thumb"] = ingest::thumb_path(&cache, n / 2).to_string_lossy().into();
@@ -506,10 +508,15 @@ impl Inner {
             g.failed.clear();
             g.stopped_at = None;
         }
-        if let Some(o) = self.lock().take() {
+        let left = self.lock().take();
+        if let Some(o) = &left {
             o.cancel.store(true, Ordering::Relaxed);
         }
-        self.viewer.set_scene(None, true);
+        match left.filter(|o| !o.busy).and_then(|o| first_picture(&o.dir)) {
+            // Already there from the last time, with the same edit.
+            Some(f) if !f.exists() => self.viewer.leave(f),
+            _ => self.viewer.set_scene(None, true),
+        }
     }
 
     fn open(self: &Arc<Self>, p: Project, bring: Bring) -> Result<()> {
@@ -1452,6 +1459,13 @@ fn tag(p: Preset) -> &'static str {
         Preset::Planet => "planet",
         Preset::Full360 => "360",
     }
+}
+
+/// Where the picture a project opens with is kept. The name belongs to the saved edit, so one
+/// from before a change is never taken for it.
+fn first_picture(dir: &Path) -> Option<PathBuf> {
+    let edit = std::fs::read(dir.join("project.json")).ok()?;
+    Some(dir.join("cache").join(format!("first-{:08x}.jpg", crc32fast::hash(&edit))))
 }
 
 /// Project folders are named by us. Anything that could lead elsewhere is refused.

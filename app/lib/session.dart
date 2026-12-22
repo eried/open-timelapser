@@ -223,6 +223,9 @@ class Session extends ChangeNotifier {
   /// Pictures drawn before this project was opened, until one of its own is.
   int? _drawnBefore;
 
+  /// The picture this project opens with, saved when it was closed.
+  String? first;
+
   /// Nothing of this project has been drawn yet, so the picture is black or an old one.
   bool loading(Status st) {
     if (st.drawn != _drawnBefore) _drawnBefore = null;
@@ -246,7 +249,11 @@ class Session extends ChangeNotifier {
         }
       case 'strip':
         strips[e['set'] as String] = List<String>.from(e['files'] as List);
+      case 'projects':
+        projects = List<Json>.from(engine.call('projects') as List);
       case 'opened':
+        final id = (engine.call('project') as Json)['set']?['id'];
+        first = projects.where((p) => p['id'] == id).firstOrNull?['first'] as String?;
         _drawnBefore = engine.status().drawn;
         compare = const {'mode': 'off'};
         selectedTake = null;

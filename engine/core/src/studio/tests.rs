@@ -320,6 +320,34 @@ fn the_first_picture_is_the_finished_one() {
 }
 
 #[test]
+fn a_closed_project_leaves_the_picture_it_opens_with() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.go(json!({"op": "size", "w": 300, "h": 500}));
+    r.go(json!({"op": "edit", "patch": {"look": {"exposure": 0.5}, "fx": {"clock": true, "star_trails": 5}}}));
+    r.go(json!({"op": "seek", "t": 0.5}));
+    r.still();
+    r.forget();
+    r.go(json!({"op": "close"}));
+    r.event("projects");
+    let p = r.go(json!({"op": "projects"}))[0].clone();
+    let kept = crate::jpeg::decode(&std::fs::read(p["first"].as_str().unwrap()).unwrap()).unwrap();
+    // Opened again, that is what is there first.
+    r.go(json!({"op": "open", "project": p["id"]}));
+    r.go(json!({"op": "size", "w": 300, "h": 500}));
+    r.event("ready");
+    r.still();
+    let (w, h, px) = r.last.lock().unwrap().clone();
+    assert_eq!((kept.w as u32, kept.h as u32), (w, h));
+    let mean = kept.px.iter().zip(px.chunks(4).flat_map(|c| &c[..3])).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / kept.px.len() as f32;
+    assert!(mean < 2.5, "mean difference {mean}");
+    // An edit makes it out of date at once.
+    r.go(json!({"op": "edit", "patch": {"look": {"exposure": -0.5}}}));
+    std::thread::sleep(Duration::from_millis(1600));
+    assert!(r.go(json!({"op": "projects"}))[0]["first"].is_null());
+}
+
+#[test]
 fn every_edit_works_while_playing() {
     let _lock = crate::test_lock::timing();
     let r = Rig::new(20);

@@ -66,6 +66,8 @@ struct State {
     tick: bool,
     dirty: bool,
     lean: bool,
+    /// A project being left, and where its opening picture goes.
+    farewell: Option<(Scene, PathBuf)>,
     quit: bool,
     bench: Option<Vec<[f32; 2]>>,
     /// The last picture's shot, with its first layer only, and its width over height.
@@ -85,6 +87,8 @@ pub struct Tap {
 pub enum Note {
     /// A move was recorded.
     Recorded(Vec<Sample>),
+    /// A project's opening picture was saved.
+    Farewell,
     Trouble(String),
 }
 
@@ -110,6 +114,7 @@ impl Viewer {
             tick: false,
             dirty: false,
             lean: false,
+            farewell: None,
             quit: false,
             bench: None,
             shown: None,
@@ -159,6 +164,11 @@ impl Viewer {
             s.scene = new;
             s.dirty = true;
         })
+    }
+    /// Takes the project away and saves the picture it opens with, to show at once next time.
+    pub fn leave(&self, picture: PathBuf) {
+        self.with(|s| s.farewell = s.scene.clone().map(|c| (c, picture)));
+        self.set_scene(None, true);
     }
     pub fn play(&self, on: bool) {
         self.with(|s| {
@@ -306,6 +316,15 @@ const FEW: u32 = 6;
 /// Full-size photos kept for the sharp picture. Each takes about 90 MB.
 const BIG: u32 = if cfg!(target_os = "android") { 3 } else { 9 };
 
+/// Puts the clock and the moon on the picture, where there are any.
+fn overlay_on(r: &mut Renderer, p: &Project, at: f32, size: (u32, u32)) {
+    if p.view.projection == Projection::Full {
+        return r.set_overlay(0, || (1, 1, vec![0; 4]));
+    }
+    let time = overlay::time_at(p, at);
+    r.set_overlay(overlay::key(&p.fx, time, size.0, size.1), || overlay::draw(&p.fx, time, size.0, size.1));
+}
+
 fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
     let mut r = Renderer::new(gpu.clone(), size, room);
     r.eager = true;
@@ -344,6 +363,52 @@ impl Painter {
         }
     }
 
+    /// Draws what a project shows first, just as it will when it is opened again.
+    fn farewell(&mut self, c: &Scene, to: &std::path::Path) -> Result<()> {
+        let (p, (w, h)) = (&c.project, self.size);
+        anyhow::ensure!(w > 0, "nothing was shown");
+        let s = shot(p, &c.timeline, &c.analysis, 0.0, None, Compare::Off);
+        let store = self.r.photos.size();
+        for i in s.frames() {
+            if !self.r.photos.has(i as u64) {
+                self.r.photos.put(&self.gpu, i as u64, &preview_image(&c.cache, i, store)?.px, &[]);
+            }
+        }
+        for k in s.flows() {
+            self.r.put_flow(k, &motion(&c.cache, &c.timeline, k.0, k.1)?);
+        }
+        self.r.set_lut(p.look.lut.as_deref())?;
+        if let Some(t) = &s.trail {
+            self.trail(t, &c.cache);
+        }
+        overlay_on(&mut self.r, p, s.at, (w, h));
+        let bgra = self.out.bgra();
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+        let t = self.gpu.texture(w, h, if bgra { F::Bgra8Unorm } else { F::Rgba8Unorm }, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        self.r.eager = false;
+        anyhow::ensure!(self.r.draw(&s, &t), "a photo is missing");
+        let px: Vec<u8> = self.gpu.read(&t, 4)?.chunks_exact(4).flat_map(|c| if bgra { [c[2], c[1], c[0]] } else { [c[0], c[1], c[2]] }).collect();
+        let dir = to.parent().ok_or_else(|| anyhow::anyhow!("no folder"))?;
+        for f in std::fs::read_dir(dir)?.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("first-")) {
+            let _ = std::fs::remove_file(f.path());
+        }
+        let part = to.with_extension("part");
+        std::fs::write(&part, crate::jpeg::encode(&px, w as usize, h as usize, 93)?)?;
+        std::fs::rename(part, to)?;
+        Ok(())
+    }
+
+    /// Builds a star trail at once, loading what it needs.
+    fn trail(&mut self, t: &crate::render::Trail, cache: &std::path::Path) {
+        let cache = cache.to_path_buf();
+        let get = move |ids: &[usize]| {
+            use rayon::prelude::*;
+            ids.par_iter().filter_map(|&i| Some((i, preview_image(&cache, i, (2560, 1280)).ok()?))).collect()
+        };
+        let small = self.small.get_or_insert_with(|| Pool::new(&self.gpu, (2560, 1280), if cfg!(target_os = "android") { 16 } else { 24 }, wgpu::TextureFormat::Rgba8UnormSrgb, true));
+        self.r.draw_trail(t, small, &get);
+    }
+
     fn run(mut self, note: &dyn Fn(Note)) {
         let mut last = Instant::now();
         let mut moving = false;
@@ -377,6 +442,17 @@ impl Painter {
                         waited = still.elapsed() >= IDLE;
                     } else {
                         s = c.wait(s).unwrap();
+                    }
+                }
+                if s.scene.is_none() || s.quit {
+                    if let Some((c, to)) = s.farewell.take() {
+                        drop(s);
+                        // Only a convenience, so a failure is not worth a word.
+                        if self.farewell(&c, &to).is_ok() {
+                            note(Note::Farewell);
+                        }
+                        lut = c.project.look.lut.clone();
+                        continue;
                     }
                 }
                 if s.quit {
@@ -479,22 +555,11 @@ impl Painter {
             if let Some(tr) = s.trail.as_ref().filter(|_| smooth) {
                 self.r.draw_trail_from_here(tr);
             } else if let Some(tr) = &s.trail {
-                let cache = scene.cache.clone();
-                let get = move |ids: &[usize]| {
-                    use rayon::prelude::*;
-                    ids.par_iter().filter_map(|&i| Some((i, preview_image(&cache, i, (2560, 1280)).ok()?))).collect()
-                };
-                let small = self.small.get_or_insert_with(|| Pool::new(&self.gpu, (2560, 1280), if cfg!(target_os = "android") { 16 } else { 24 }, wgpu::TextureFormat::Rgba8UnormSrgb, true));
-                self.r.draw_trail(tr, small, &get);
+                self.trail(tr, &scene.cache);
             }
             let full = want_sharp && self.big_ready(&s);
             let r = if full { self.big.as_mut().unwrap() } else { &mut self.r };
-            if p.view.projection != Projection::Full {
-                let time = overlay::time_at(p, s.at);
-                r.set_overlay(overlay::key(&p.fx, time, size.0, size.1), || overlay::draw(&p.fx, time, size.0, size.1));
-            } else {
-                r.set_overlay(0, || (1, 1, vec![0; 4]));
-            }
+            overlay_on(r, p, s.at, size);
             // With none of its photos here yet, the last picture stays up.
             let mut plain = false;
             let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));

@@ -71,7 +71,9 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Let the app read your photos'),
-        content: const Text('Timelapses are whole folders of photos, on the phone or on a camera card. Android has one switch for that, called All files access. The app uses it only for the folders you open and the photos you import.'),
+        content: const Text(
+          'Timelapses are whole folders of photos, on the phone or on a camera card. Android has one switch for that, called All files access. The app uses it only for the folders you open and the photos you import.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open settings')),
@@ -184,6 +186,13 @@ class _HomeState extends State<Home> {
     ),
   );
 
+  /// Opening pictures are read ahead, so a project is there the moment it is pressed.
+  void _ahead() {
+    for (final p in s.projects.take(6)) {
+      if (p['first'] case final String f) precacheImage(FileImage(File(f)), context, onError: (_, _) {});
+    }
+  }
+
   /// What a look found, the camera's clips and the projects, in this order.
   List<Widget> _lists() => [
     if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
@@ -255,39 +264,39 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: s,
-      builder: (context, _) => onPhone ? _phone(context) : Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1060),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(28, 40, 28, 28),
-            children: [
-              _header(context),
-              const SizedBox(height: 4),
-              Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
-              const SizedBox(height: 20),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
-                  if (Platform.isWindows)
-                    OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
-                  for (final c in _cards)
-                    OutlinedButton.icon(
-                      onPressed: s.scanning ? null : () => _card(c),
-                      icon: const Icon(Icons.sd_card_outlined, size: 18),
-                      label: Text(c.name),
-                    ),
-                  ListIcon(Icons.refresh, 'Look for cameras again', _look),
-                ],
-              ),
-              ..._lists(),
-            ],
-          ),
-        ),
-      ),
+      builder: (context, _) {
+        _ahead();
+        return onPhone ? _phone(context) : _desk(context);
+      },
     );
   }
+
+  Widget _desk(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 1060),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(28, 40, 28, 28),
+        children: [
+          _header(context),
+          const SizedBox(height: 4),
+          Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
+              if (Platform.isWindows)
+                OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
+              for (final c in _cards) OutlinedButton.icon(onPressed: s.scanning ? null : () => _card(c), icon: const Icon(Icons.sd_card_outlined, size: 18), label: Text(c.name)),
+              ListIcon(Icons.refresh, 'Look for cameras again', _look),
+            ],
+          ),
+          ..._lists(),
+        ],
+      ),
+    ),
+  );
 }
 
 class _Found extends StatelessWidget {
@@ -382,7 +391,11 @@ class _Clip extends StatelessWidget {
               height: 64,
               child: thumb == null
                   ? ColoredBox(color: Tone.ridge)
-                  : Image.file(File(thumb), fit: BoxFit.cover, errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge)),
+                  : Image.file(
+                      File(thumb),
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
+                    ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -391,7 +404,10 @@ class _Clip extends StatelessWidget {
                 children: [
                   Text(clip['start'] as String, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 2),
-                  Text('${thousands(clip['frames'] as int)} ${clip['frames'] == 1 ? 'photo' : 'photos'}${clip['guessed'] == true || clip['frames'] == 1 ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}', style: quiet),
+                  Text(
+                    '${thousands(clip['frames'] as int)} ${clip['frames'] == 1 ? 'photo' : 'photos'}${clip['guessed'] == true || clip['frames'] == 1 ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}',
+                    style: quiet,
+                  ),
                 ],
               ),
             ),

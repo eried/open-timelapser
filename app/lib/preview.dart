@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -232,7 +233,11 @@ class _PreviewState extends State<Preview> {
             child: ColoredBox(
               color: Tone.slate,
               // Said only when it takes a while; most of the time the picture is there at once.
-              child: _slow ? Center(child: Text('Loading the first photo', style: quiet)) : null,
+              child: s.first != null
+                  ? Image.file(File(s.first!), fit: BoxFit.fill, errorBuilder: (_, _, _) => const SizedBox())
+                  : _slow
+                  ? Center(child: Text('Loading the first photo', style: quiet))
+                  : null,
             ),
           ),
         if (st.recording)
@@ -255,17 +260,17 @@ class _PreviewState extends State<Preview> {
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
-                  IconButton.filledTonal(
-                    tooltip: 'Undo',
-                    style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow, minimumSize: const Size(32, 32), visualDensity: VisualDensity.compact),
-                    onPressed: m.raw['undo'] == true ? () => s.run('undo') : null,
-                    icon: const Icon(Icons.undo, size: 18),
+                  Tooltip(
+                    message: 'Makes this view part of the camera move',
+                    child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
                   ),
-                  FilledButton.tonal(
-                    style: _small.merge(FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow)),
-                    onPressed: s.stopLooking,
-                    child: const Text('Back to the move'),
+                  Tooltip(
+                    message: 'Forgets this view and shows the camera move again',
+                    child: FilledButton.tonal(
+                      style: _small.merge(FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow)),
+                      onPressed: s.stopLooking,
+                      child: const Text('Back to the move'),
+                    ),
                   ),
                 ],
               ),

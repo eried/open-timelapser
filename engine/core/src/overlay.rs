@@ -211,6 +211,29 @@ struct Placed {
     moon: Option<(f32, f32, f32)>,
 }
 
+/// Where each letter goes from the start of a line, and how wide the line is. All digits take the
+/// room of the widest one, whatever the font, so a running clock stands still.
+fn walk(font: &FontArc, size: f32, s: &str) -> (Vec<(ab_glyph::GlyphId, f32)>, f32) {
+    let f = font.as_scaled(PxScale::from(size));
+    let cell = ('0'..='9').map(|c| f.h_advance(f.glyph_id(c))).fold(0.0, f32::max);
+    let (mut out, mut x, mut last) = (vec![], 0.0, None);
+    for c in s.chars() {
+        let id = f.glyph_id(c);
+        let own = f.h_advance(id);
+        if c.is_ascii_digit() {
+            out.push((id, x + (cell - own) / 2.0));
+            x += cell;
+            last = None;
+        } else {
+            x += last.map_or(0.0, |l| f.kern(l, id));
+            out.push((id, x));
+            x += own;
+            last = Some(id);
+        }
+    }
+    (out, x)
+}
+
 fn place(fx: &Effects, time_ms: i64, w: u32, h: u32, font: &FontArc) -> Placed {
     let unit = w.min(h) as f32;
     let words = lines(fx, time_ms);
@@ -219,10 +242,7 @@ fn place(fx: &Effects, time_ms: i64, w: u32, h: u32, font: &FontArc) -> Placed {
     let widths: Vec<f32> = words
         .iter()
         .zip(&sizes)
-        .map(|(s, &z)| {
-            let f = font.as_scaled(PxScale::from(z));
-            s.chars().map(|c| f.h_advance(f.glyph_id(c))).sum()
-        })
+        .map(|(s, &z)| walk(font, z, s).1)
         .collect();
     let tall: f32 = sizes.iter().map(|z| z * 1.25).sum();
     let wide = widths.iter().cloned().fold(0.0, f32::max);
@@ -279,21 +299,14 @@ pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     for (i, s) in p.words.iter().enumerate() {
         let size = p.sizes[i];
         let f = font.as_scaled(PxScale::from(size));
-        let mut x = match p.ax as i32 {
+        let left = match p.ax as i32 {
             -1 => p.px,
             1 => p.px - p.widths[i],
             _ => p.px - p.widths[i] / 2.0,
         };
         let base = y + f.ascent();
-        let mut last = None;
-        for c in s.chars() {
-            let id = f.glyph_id(c);
-            if let Some(l) = last {
-                x += f.kern(l, id);
-            }
-            last = Some(id);
-            let g = id.with_scale_and_position(size, ab_glyph::point(x, base));
-            x += f.h_advance(id);
+        for (id, x) in walk(&font, size, s).0 {
+            let g = id.with_scale_and_position(size, ab_glyph::point(left + x, base));
             if let Some(o) = font.outline_glyph(g) {
                 let b = o.px_bounds();
                 o.draw(|gx, gy, a| {
@@ -448,6 +461,20 @@ mod tests {
         let lit: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4] > 200).collect();
         assert!(lit.len() > 300);
         assert!(lit.iter().all(|i| i / w as usize >= 200 && i / (w as usize) < 390));
+    }
+
+    #[test]
+    fn a_running_clock_stands_still() {
+        // Every font of this system, among them ones with a narrow 1.
+        let fonts = std::iter::once(String::new()).chain(fonts().into_iter().map(|f| f.1).take(40));
+        for path in fonts {
+            let f = font(&path);
+            let line = |s: &str| walk(&f, 100.0, s);
+            let (a, b) = (line("11:11:11.111"), line("20:48:36.950"));
+            assert!((a.1 - b.1).abs() < 0.01, "{path}: {} and {}", a.1, b.1);
+            // The colons stay where they are too.
+            assert!((a.0[2].1 - b.0[2].1).abs() < 0.01 && (a.0[5].1 - b.0[5].1).abs() < 0.01, "{path}");
+        }
     }
 
     #[test]
