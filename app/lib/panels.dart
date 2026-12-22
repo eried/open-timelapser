@@ -1109,9 +1109,7 @@ const musicModes = {
 };
 
 class _MusicState extends State<_Music> {
-  String _mode = 'rush';
-  int _every = 1;
-  double _depth = 0.8;
+  bool _finding = false;
   Session get s => widget.s;
   Model get m => widget.m;
 
@@ -1120,63 +1118,265 @@ class _MusicState extends State<_Music> {
     if (f != null) s.tool('song', 'Listening for the beat', {'path': f});
   }
 
+  void _set(Json v, {bool end = false}) {
+    s.edit({'music': v}, label: 'music');
+    if (end) s.settle();
+  }
+
+  void _beat(Json v, {bool end = false}) => _set({'beat': v}, end: end);
+  void _find(Json v, {bool end = false}) => _set({'find': v}, end: end);
+
+  static String _early(double v) => v.abs() < 0.005 ? 'on the beat' : '${v.abs().toStringAsFixed(2)} s ${v > 0 ? 'early' : 'late'}';
+
   @override
   Widget build(BuildContext context) {
     final song = m.music['path'] as String?;
-    final beats = (m.music['beats'] as List).length;
-    return Part('Music', [
-      if (song == null) ...[
+    if (song == null) {
+      return Part('Music', [
         const Quiet('Plays a song with the video, here and in the export, and can cut the speed to its beat.'),
         SmallButton('Choose a song', _pick, icon: Icons.music_note),
-      ] else ...[
-        Row(
-          children: [
-            Expanded(
-              child: Text(song.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-            ),
-            ListIcon(
-              Icons.close,
-              'Remove the song',
-              () => s.edit({
-                'music': {'path': null, 'beats': <double>[], 'offset': 0},
-              }),
-            ),
-          ],
-        ),
-        Text(beats < 2 ? 'No clear beat was found.' : '$beats beats found', style: quiet),
-        Dial(
-          label: 'Start in the song',
-          value: num_(m.music['offset']),
-          max: 180,
-          reset: 0,
-          show: clock,
-          onChanged: (v) => s.edit({
-            'music': {'offset': v},
-          }, label: 'offset'),
-          onEnd: s.settle,
-        ),
-        if (beats > 1 || (m.music['loud'] as List? ?? const []).isNotEmpty) ...[
-          const SizedBox(height: 10),
-          const Text('Speed from the song', style: TextStyle(fontSize: 13)),
-          const SizedBox(height: 4),
-          Choice<String>({for (final e in musicModes.entries) e.key: e.value.$1}, _mode, (v) => setState(() => _mode = v)),
-          Quiet(musicModes[_mode]!.$2),
-          if (_mode != 'loud') Choice<int>(const {1: 'Every beat', 2: 'Every 2nd', 4: 'Every 4th'}, _every, (v) => setState(() => _every = v)),
-          Dial(label: 'Strength', value: _depth, min: 0.1, max: 1, reset: 0.8, onChanged: (v) => setState(() => _depth = v)),
-          const SizedBox(height: 4),
-          SmallButton('Make the speed curve', () => s.tool('beats', 'Matching the song', {'mode': _mode, 'every': _every, 'depth': _depth}), icon: Icons.graphic_eq),
+      ]);
+    }
+    final long = (m.music['loud'] as List? ?? const []).length / 10;
+    return Part('Music', [
+      Row(
+        children: [
+          Expanded(
+            child: Text(song.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+          ),
+          ListIcon(
+            Icons.close,
+            'Remove the song',
+            () => s.edit({
+              'music': {'path': null, 'beats': <double>[], 'loud': <double>[], 'offset': 0, 'follow': false},
+            }),
+          ),
         ],
-        Toggle(
-          'Leave the song out of the export',
-          m.music['mute'] as bool,
-          (v) => s.edit({
-            'music': {'mute': v},
-          }),
-          note: 'For adding it later in another app',
-        ),
-      ],
+      ),
+      SongStrip(s, m),
+      Dial(
+        label: 'Start in the song',
+        value: num_(m.music['offset']),
+        max: long > 2 ? long - 1 : 180,
+        reset: 0,
+        show: clock,
+        onChanged: (v) => _set({'offset': v}),
+        onEnd: s.settle,
+      ),
+      Toggle(
+        'Leave the song out of the export',
+        m.music['mute'] as bool,
+        (v) => s.edit({
+          'music': {'mute': v},
+        }),
+        note: 'For adding it later in another app',
+      ),
+      const SizedBox(height: 8),
+      ..._speed(),
+      const SizedBox(height: 10),
+      ..._beats(),
     ]);
   }
+
+  /// How the beats become speed.
+  List<Widget> _speed() {
+    final on = m.music['follow'] == true;
+    final b = m.music['beat'] as Json;
+    final mode = b['mode'] as String;
+    final every = (b['every'] as num).toInt();
+    final slow = log2(num_(b['slow'], 0.44)), fast = log2(num_(b['fast'], 2.6));
+    return [
+      Toggle('Cut the speed to the song', on, (v) => _set({'follow': v}, end: true)),
+      Quiet(on ? 'The Timing lane follows by itself. Change it by hand, and it is yours again.' : 'Makes the Timing lane from the song, and keeps it up to date.'),
+      if (on) ...[
+        Choice<String>({for (final e in musicModes.entries) e.key: e.value.$1}, mode, (v) => _beat({'mode': v}, end: true)),
+        Quiet(musicModes[mode]!.$2),
+        if (mode != 'loud') ...[
+          Choice<int>(const {1: 'Every beat', 2: 'Every 2nd', 4: 'Every 4th', 8: 'Every 8th'}, every, (v) => _beat({'every': v, 'first': 0}, end: true)),
+          if (every > 1)
+            Dial(
+              label: 'Begin on beat',
+              value: num_(b['first']) + 1,
+              min: 1,
+              max: every.toDouble(),
+              divisions: every - 1,
+              reset: 1,
+              show: (v) => '${v.round()}',
+              onChanged: (v) => _beat({'first': v.round() - 1}),
+              onEnd: s.settle,
+            ),
+        ],
+        if (mode == 'pulse')
+          Dial(
+            label: 'Speed of the kick',
+            value: fast.clamp(0, 3),
+            max: 3,
+            reset: log2(2.6),
+            show: (v) => times(exp2(v)),
+            onChanged: (v) => _beat({'fast': exp2(v), if (slow > v) 'slow': exp2(v)}),
+            onEnd: s.settle,
+          )
+        else ...[
+          const SizedBox(height: 6),
+          _row('Slowest and fastest', '${times(exp2(slow))} to ${times(exp2(fast))}'),
+          RangeSlider(
+            values: RangeValues(slow.clamp(-3, 3), fast.clamp(-3, 3)),
+            min: -3,
+            max: 3,
+            semanticFormatterCallback: (v) => times(exp2(v)),
+            onChanged: (v) => _beat({'slow': exp2(v.start), 'fast': exp2(v.end)}),
+            onChangeEnd: (_) => s.settle(),
+          ),
+        ],
+        if (mode == 'rush') Dial(label: 'Length of a burst', value: num_(b['burst'], 0.7), min: 0.1, max: 0.95, reset: 0.7, onChanged: (v) => _beat({'burst': v}), onEnd: s.settle),
+        Dial(
+          label: 'Early or late',
+          value: num_(b['early']).clamp(-0.5, 0.5),
+          min: -0.5,
+          max: 0.5,
+          reset: 0,
+          show: _early,
+          onChanged: (v) => _beat({'early': v.abs() < 0.015 ? 0.0 : v}),
+          onEnd: s.settle,
+        ),
+      ],
+    ];
+  }
+
+  /// How the beats are found.
+  List<Widget> _beats() {
+    final f = m.music['find'] as Json;
+    final hits = f['hits'] == true;
+    final tempo = f['tempo'] as List;
+    final at = [for (final b in m.music['beats'] as List) num_(b)];
+    var found = at.length < 2 ? 'No clear beat was found' : '${at.length} beats found';
+    if (at.length > 4 && !hits) {
+      final gaps = [for (var i = 1; i < at.length; i++) at[i] - at[i - 1]]..sort();
+      found += ', about ${(60 / gaps[gaps.length ~/ 2]).round()} a minute';
+    }
+    return [
+      Row(
+        children: [
+          Expanded(child: Text(found, style: quiet)),
+          const SizedBox(width: 8),
+          SmallButton('Tune', () => setState(() => _finding = !_finding), icon: _finding ? Icons.expand_less : Icons.expand_more),
+        ],
+      ),
+      if (_finding) ...[
+        const SizedBox(height: 6),
+        const Quiet('Listen to'),
+        Choice<String>(const {'all': 'Everything', 'low': 'Drum and bass', 'high': 'Claps and hi-hats'}, f['hear'] as String, (v) => _find({'hear': v}, end: true)),
+        const SizedBox(height: 8),
+        const Quiet('Look for'),
+        Choice<bool>(const {false: 'An even beat', true: 'Every hit'}, hits, (v) => _find({'hits': v}, end: true)),
+        if (hits)
+          Dial(label: 'How soft a hit may be', value: num_(f['sense'], 0.5), reset: 0.5, onChanged: (v) => _find({'sense': v}), onEnd: s.settle)
+        else ...[
+          const SizedBox(height: 8),
+          _row('Tempo between', '${num_(tempo[0]).round()} and ${num_(tempo[1]).round()} a minute'),
+          RangeSlider(
+            values: RangeValues(num_(tempo[0]).clamp(40, 240), num_(tempo[1]).clamp(40, 240)),
+            min: 40,
+            max: 240,
+            onChanged: (v) => _find({
+              'tempo': [v.start, math.max(v.start + 5, v.end)],
+            }),
+            onChangeEnd: (_) => s.settle(),
+          ),
+          const Quiet('Twice too fast or too slow? Move the range to where the tempo should be.'),
+        ],
+      ],
+    ];
+  }
+
+  static Widget _row(String label, String value) => Row(
+    children: [
+      Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
+      Text(value, style: quiet.merge(digits)),
+    ],
+  );
+}
+
+/// The part of the song under the video: how loud it is, its beats, and the playhead.
+/// Dragging it moves the song.
+class SongStrip extends StatelessWidget {
+  const SongStrip(this.s, this.m, {super.key});
+  final Session s;
+  final Model m;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) => Semantics(
+      label: 'The song under the video. Drag to move it.',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (d) {
+            final long = (m.music['loud'] as List? ?? const []).length / 10;
+            final now = num_(s.model!.music['offset']);
+            s.edit({
+              'music': {'offset': (now - d.delta.dx / c.maxWidth * m.duration).clamp(0.0, math.max(0.0, long - 1))},
+            }, label: 'music');
+          },
+          onHorizontalDragEnd: (_) => s.settle(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: SizedBox(
+              height: 44,
+              width: double.infinity,
+              child: ValueListenableBuilder(
+                valueListenable: s.status,
+                builder: (context, st, _) => CustomPaint(painter: _SongPaint(m, st.t)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SongPaint extends CustomPainter {
+  _SongPaint(this.m, this.t);
+  final Model m;
+  final double t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (w, h) = (size.width, size.height);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(4)), Paint()..color = Tone.dusk);
+    canvas.clipRect(Offset.zero & size);
+    final from = num_(m.music['offset']), long = math.max(0.1, m.duration);
+    double x(double at) => (at - from) / long * w;
+    final loud = m.music['loud'] as List? ?? const [];
+    final wave = Paint()..color = Tone.twilight.withValues(alpha: 0.55);
+    for (var p = 0.0; p < w; p += 3) {
+      final i = ((from + p / w * long) * 10).round();
+      if (i < 0 || i >= loud.length) continue;
+      final k = 2 + (h - 12) * num_(loud[i]);
+      canvas.drawRect(Rect.fromLTWH(p, (h - k) / 2, 2, k), wave);
+    }
+    final b = m.music['beat'] as Json;
+    final every = (b['every'] as num).toInt(), first = (b['first'] as num).toInt();
+    final follow = m.music['follow'] == true && b['mode'] != 'loud';
+    // The beats that change the speed stand out from the rest.
+    for (final (i, at) in (m.music['beats'] as List).indexed) {
+      final o = x(num_(at));
+      if (o < 0 || o > w) continue;
+      final used = follow && i >= first && (i - first) % every == 0;
+      canvas.drawLine(Offset(o, used ? 0 : h - 8), Offset(o, h), Paint()
+        ..color = used ? Tone.lamp : Tone.fog
+        ..strokeWidth = used ? 1.6 : 1);
+    }
+    final now = t / long * w;
+    canvas.drawLine(Offset(now, 0), Offset(now, h), Paint()
+      ..color = Tone.snow
+      ..strokeWidth = 1.5);
+  }
+
+  @override
+  bool shouldRepaint(_SongPaint o) => o.t != t || !identical(o.m, m);
 }
 
 /// Starting points for the colours.

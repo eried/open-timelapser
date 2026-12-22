@@ -358,16 +358,7 @@ fn the_song_is_heard_while_the_preview_plays() {
     let r = Rig::new(20);
     // Too quiet to notice: 8 of 32768.
     let song = r.dir.path().join("quiet.wav");
-    let data: Vec<u8> = (0..RATE as usize * 6).flat_map(|i| (if i / 50 % 2 == 0 { 8i16 } else { -8 }).to_le_bytes()).collect();
-    let mut w = b"RIFF".to_vec();
-    w.extend((36 + data.len() as u32).to_le_bytes());
-    w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    w.extend(RATE.to_le_bytes());
-    w.extend((RATE * 2).to_le_bytes());
-    w.extend(b"\x02\0\x10\0data");
-    w.extend((data.len() as u32).to_le_bytes());
-    w.extend(data);
-    std::fs::write(&song, w).unwrap();
+    std::fs::write(&song, wav((0..RATE as usize * 6).map(|i| if i / 50 % 2 == 0 { 8 } else { -8 }))).unwrap();
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"music": {"path": song}, "pace": {"length": 5.0}}}));
     r.still();
@@ -389,6 +380,74 @@ fn the_song_is_heard_while_the_preview_plays() {
     let n = HEARD.load(Relaxed);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(HEARD.load(Relaxed), n);
+}
+
+#[test]
+fn the_speed_follows_the_song_until_it_is_changed_by_hand() {
+    let r = Rig::new(100);
+    // Two clicks a second.
+    let song = r.dir.path().join("clicks.wav");
+    std::fs::write(&song, wav(crate::audio::tests::clicks(120.0, 12.0).pcm.chunks(2).map(|c| (c[0] * 20_000.0) as i16))).unwrap();
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 8.0}}}));
+    r.go(json!({"op": "tool", "name": "song", "path": song}));
+    r.event("tool");
+    let edit = || r.go(json!({"op": "project"}))["edit"].clone();
+    let points = || edit()["speed"]["points"].as_array().unwrap().len();
+    let beats = || edit()["music"]["beats"].as_array().unwrap().len();
+    assert_eq!((points(), edit()["speed"]["enabled"].clone()), (0, json!(false)), "nothing changes before it is asked for");
+    let set = |m: Value| r.go(json!({"op": "edit", "label": "music", "patch": {"music": m}}));
+    set(json!({"follow": true}));
+    let each = points();
+    assert!(each > 10, "{each}");
+    set(json!({"beat": {"every": 4}}));
+    assert!(points() < each / 2);
+    // Another way to find beats, another curve; also after the project was opened again.
+    let n = beats();
+    set(json!({"find": {"tempo": [50.0, 70.0]}}));
+    assert!(beats() < n * 2 / 3, "{} of {n}", beats());
+    let id = r.go(json!({"op": "projects"}))[0]["id"].clone();
+    r.go(json!({"op": "close"}));
+    *r.studio.0.song.lock().unwrap() = None;
+    r.forget();
+    r.go(json!({"op": "open", "project": id}));
+    r.event("ready");
+    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"every": 1}, "find": {"tempo": [60.0, 180.0]}}}}));
+    let until = Instant::now() + Duration::from_secs(20);
+    while beats() != n {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let long = points();
+    assert!((long as i64 - each as i64).abs() <= 2, "{long} and {each}");
+    // A shorter video has fewer beats, and keeps its length.
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 4.0}}}));
+    assert!(points() < long * 2 / 3);
+    assert!((r.studio.viewer().status().duration - 4.0).abs() < 0.1 || { r.still(); (r.studio.viewer().status().duration - 4.0).abs() < 0.1 });
+    // By hand.
+    r.go(json!({"op": "edit", "patch": {"speed": {"points": [{"f": 3.0, "speed": 2.0}]}}}));
+    assert_eq!((points(), edit()["music"]["follow"].clone()), (1, json!(false)));
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 9.0}}}));
+    assert_eq!(points(), 1);
+    // Undo brings back the song's own.
+    r.go(json!({"op": "undo"}));
+    r.go(json!({"op": "undo"}));
+    assert_eq!(edit()["music"]["follow"], json!(true));
+    assert!(points() > 5);
+}
+
+fn wav(v: impl Iterator<Item = i16>) -> Vec<u8> {
+    let data: Vec<u8> = v.flat_map(|v| v.to_le_bytes()).collect();
+    let rate = crate::audio::RATE;
+    let mut w = b"RIFF".to_vec();
+    w.extend((36 + data.len() as u32).to_le_bytes());
+    w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    w.extend(rate.to_le_bytes());
+    w.extend((rate * 2).to_le_bytes());
+    w.extend(b"\x02\0\x10\0data");
+    w.extend((data.len() as u32).to_le_bytes());
+    w.extend(data);
+    w
 }
 
 #[test]

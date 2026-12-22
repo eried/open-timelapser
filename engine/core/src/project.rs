@@ -537,6 +537,74 @@ pub struct Music {
     /// How loud the song is, 10 times a second, from 0 for its quiet parts to 1.
     pub loud: Vec<f32>,
     pub mute: bool,
+    /// How the beats are found.
+    pub find: Find,
+    /// The speed follows the song: the Timing lane is made again whenever something changes.
+    pub follow: bool,
+    pub beat: Beat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Hear {
+    #[default]
+    All,
+    /// The kick drum and the bass.
+    Low,
+    /// Hi-hats, claps and voices.
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Find {
+    pub hear: Hear,
+    /// Every clear hit counts, instead of an even beat through the whole song.
+    pub hits: bool,
+    /// Between how many beats a minute the tempo is looked for.
+    pub tempo: [f32; 2],
+    /// How soft a hit may be, from 0 to 1.
+    pub sense: f32,
+}
+impl Default for Find {
+    fn default() -> Self {
+        Find { hear: Hear::All, hits: false, tempo: [60.0, 180.0], sense: 0.5 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatMode {
+    /// Fast on the beat, calm in between.
+    #[default]
+    Rush,
+    /// Fast and slow taking turns.
+    Steps,
+    /// Fast where the song is loud.
+    Loud,
+    /// Steady, with a kick on the beat.
+    Pulse,
+}
+
+/// How the song becomes speed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Beat {
+    pub mode: BeatMode,
+    /// Only every so many beats count, from the `first` on.
+    pub every: u32,
+    pub first: u32,
+    pub slow: f32,
+    pub fast: f32,
+    /// How much of the way to the next beat a burst takes to calm down.
+    pub burst: f32,
+    /// Seconds the speed comes before the beat. Below zero, after it.
+    pub early: f32,
+}
+impl Default for Beat {
+    fn default() -> Self {
+        Beat { mode: BeatMode::Rush, every: 1, first: 0, slow: 0.44, fast: 2.6, burst: 0.7, early: 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -662,6 +730,17 @@ impl Project {
             Pace::Rate(v) => Pace::Rate(fix(v, 0.5, 240.0, 30.0)),
             Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
         };
+        let u = &mut self.music;
+        u.offset = fix(u.offset, 0.0, 36_000.0, 0.0);
+        u.find.tempo[0] = fix(u.find.tempo[0], 40.0, 235.0, 60.0);
+        u.find.tempo[1] = fix(u.find.tempo[1], u.find.tempo[0] + 5.0, 240.0, 180.0);
+        u.find.sense = fix(u.find.sense, 0.0, 1.0, 0.5);
+        u.beat.every = u.beat.every.clamp(1, 16);
+        u.beat.first = u.beat.first.min(u.beat.every - 1);
+        u.beat.slow = fix(u.beat.slow, 0.125, 8.0, 0.44);
+        u.beat.fast = fix(u.beat.fast, u.beat.slow, 8.0, 2.6);
+        u.beat.burst = fix(u.beat.burst, 0.1, 0.95, 0.7);
+        u.beat.early = fix(u.beat.early, -1.0, 1.0, 0.0);
         let soft = |v: &mut f32, lo: f32, hi: f32| *v = fix(*v, lo, hi, 0.0);
         let l = &mut self.look;
         soft(&mut l.exposure, -4.0, 4.0);

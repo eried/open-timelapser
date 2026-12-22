@@ -5,7 +5,7 @@ use crate::align::Anchor;
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
-use crate::project::{History, Key, Pace, Project, Sample, SpeedTrack, Take};
+use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
 use crate::timeline::{speed_at, Camera, Timeline};
@@ -73,6 +73,9 @@ struct Inner {
     ai: Mutex<AiWork>,
     /// One AI picture is made at a time, by the background or by an export.
     making: Mutex<()>,
+    /// The song last read, for finding its beats in other ways.
+    song: Mutex<Option<(String, Arc<crate::audio::Rises>)>>,
+    listening: AtomicBool,
     me: OnceLock<Weak<Inner>>,
     quit: AtomicBool,
 }
@@ -152,6 +155,8 @@ impl Studio {
             maker: Mutex::new(maker),
             ai: Default::default(),
             making: Default::default(),
+            song: Default::default(),
+            listening: Default::default(),
             me: OnceLock::new(),
             quit: AtomicBool::new(false),
         });
@@ -802,11 +807,69 @@ impl Inner {
         let frames = self.with(|o| {
             let mut p = o.history.now.clone();
             f(&mut p)?;
+            p.tidy();
+            self.follow_song(&mut p, o)?;
             o.history.edit(label, p);
             let (new, old) = (&o.history.now, o.history.before());
             Ok(old.is_none_or(|old| new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align))
         })?;
         self.changed(frames)
+    }
+
+    /// Finds the beats again when that is tuned, and keeps the Timing lane with the song.
+    fn follow_song(self: &Arc<Self>, p: &mut Project, o: &Open) -> Result<()> {
+        let old = &o.history.now;
+        if let Some(path) = p.music.path.clone().filter(|_| p.music.find != old.music.find) {
+            let known = self.song.lock().unwrap().clone();
+            match known.filter(|k| k.0 == path) {
+                Some(k) => p.music.beats = crate::audio::beats(&k.1, &p.music.find),
+                // Opened again since the song was read.
+                None => self.listen(path),
+            }
+        }
+        if !p.music.follow {
+            return Ok(());
+        }
+        // Changed by hand, the lane is the user's own again.
+        if old.music.follow && p.speed != old.speed {
+            p.music.follow = false;
+            return Ok(());
+        }
+        let same = p.music == old.music && p.pace == old.pace && p.section == old.section && p.decisions == old.decisions && p.threshold == old.threshold && p.gaps == old.gaps;
+        if same {
+            return Ok(());
+        }
+        match Timeline::build(p, &o.analysis).and_then(|t| tools::speed_to_music(p, &t)) {
+            Ok(s) => p.speed = s,
+            Err(e) if !old.music.follow => return Err(e),
+            // A setting on its way through values that find nothing leaves the lane as it was.
+            Err(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Reads the song again in the background, then finds its beats.
+    fn listen(self: &Arc<Self>, path: String) {
+        if self.listening.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let r = crate::audio::load(Path::new(&path)).map(|s| Arc::new(crate::audio::Rises::of(&s)));
+            me.listening.store(false, Ordering::Relaxed);
+            match r {
+                Ok(r) => {
+                    *me.song.lock().unwrap() = Some((path.clone(), r.clone()));
+                    let _ = me.edit("music", |p| {
+                        if p.music.path.as_ref() == Some(&path) {
+                            p.music.beats = crate::audio::beats(&r, &p.music.find);
+                        }
+                        Ok(())
+                    });
+                }
+                Err(e) => me.emit(json!({"event": "tool", "name": "song", "message": format!("{e:#}")})),
+            }
+        });
     }
 
     fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
@@ -1237,19 +1300,11 @@ impl Inner {
                     }
                     "song" => {
                         let f: String = arg(&v, "path")?;
-                        let sound = crate::audio::load(Path::new(&f))?;
-                        let (beats, loud) = (crate::audio::beats(&sound), crate::audio::loudness(&sound));
+                        let r = Arc::new(crate::audio::Rises::of(&crate::audio::load(Path::new(&f))?));
+                        *me.song.lock().unwrap() = Some((f.clone(), r.clone()));
                         me.edit("", |p| {
-                            (p.music.path, p.music.beats, p.music.loud) = (Some(f), beats, loud);
-                            Ok(())
-                        })
-                    }
-                    "beats" => {
-                        let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("rush");
-                        let (points, steps) = tools::speed_to_music(&p, &tl, mode, arg(&v, "every")?, arg(&v, "depth")?)?;
-                        me.edit("", |p| {
-                            p.pace = Pace::Rate(tl.rate);
-                            p.speed = SpeedTrack { enabled: true, steps, points };
+                            p.music.beats = crate::audio::beats(&r, &p.music.find);
+                            (p.music.path, p.music.loud) = (Some(f), r.loud.clone());
                             Ok(())
                         })
                     }

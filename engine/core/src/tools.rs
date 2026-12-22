@@ -4,7 +4,7 @@ use crate::analyze::{CELLS_X, CELLS_Y};
 use crate::catalog::SetInfo;
 use crate::ingest::{self, Analysis};
 use crate::jpeg::{self, Rgb};
-use crate::project::{Project, Sample, SpeedPoint};
+use crate::project::{BeatMode, Music, Pace, Project, Sample, SpeedPoint, SpeedTrack};
 use crate::rot::{apply, Span};
 use crate::timeline::Timeline;
 use anyhow::{bail, Result};
@@ -315,60 +315,133 @@ fn solve(mut m: [[f32; 3]; 3], mut r: [f32; 3]) -> Option<[f32; 3]> {
     Some([r[0] / m[0][0], r[1] / m[1][1], r[2] / m[2][2]])
 }
 
-/// A speed curve from the song. `rush`: fast on every `every`th beat, calm in between.
-/// `steps`: switches between fast and slow every `every` beats. `loud`: fast where the song
-/// is loud. `pulse`: steady with a kick on each beat. Returns the points and whether they are blocks.
-pub fn speed_to_music(p: &Project, tl: &Timeline, mode: &str, every: usize, depth: f32) -> Result<(Vec<SpeedPoint>, bool)> {
-    let depth = depth.clamp(0.1, 1.0);
-    let (fast, slow) = (1.0 + 2.0 * depth, 1.0 - 0.7 * depth);
-    let beats: Vec<f32> = p.music.beats.iter().map(|b| b - p.music.offset).filter(|b| *b >= 0.0).step_by(every.max(1)).collect();
-    // Moments in the video, in seconds, and the speed reached there.
-    let marks: Vec<(f32, f32)> = match mode {
-        "loud" => {
-            let l = &p.music.loud;
-            if l.len() < 20 {
-                bail!("This song is too short to follow.");
-            }
-            let skip = (p.music.offset * 10.0).max(0.0) as usize;
-            l.iter().skip(skip).step_by(5).enumerate().map(|(i, v)| (i as f32 * 0.5, (slow.ln() + (fast.ln() - slow.ln()) * v).exp())).collect()
+/// Moments in the video, in seconds, and the speed reached there.
+fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
+    let b = &m.beat;
+    let (slow, fast) = (b.slow, b.fast.max(b.slow));
+    let from = m.offset + b.early;
+    if b.mode == BeatMode::Loud {
+        if m.loud.len() < 20 {
+            bail!("This song is too short to follow.");
         }
-        _ if beats.len() < 2 => bail!("No clear beat was found in this song."),
-        "pulse" => std::iter::once((0.0, 1.0))
-            .chain(beats.iter().filter(|b| **b > 0.15).flat_map(|b| [(b - 0.08, 1.0), (*b, 1.0 + 1.5 * depth), (b + 0.25, 1.0)]))
-            .collect(),
-        "steps" => beats.iter().enumerate().map(|(i, b)| (*b, if i % 2 == 0 { fast } else { slow })).collect(),
-        _ => std::iter::once((0.0, slow)).chain(beats.windows(2).flat_map(|w| [(w[0], fast), (w[0] + (w[1] - w[0]) * 0.7, slow)])).collect(),
-    };
-    let steps = mode == "steps";
-    let end = (p.section[1].min(tl.used.len() as u32) - 1) as f32;
-    let mut out: Vec<SpeedPoint> = vec![];
-    let mut f = p.section[0] as f32;
-    let (mut t, mut now) = (0.0, marks[0].1);
-    // Time per photo over a stretch. Curves glide evenly in their logarithm, as the timeline does.
-    let glide = |a: f32, b: f32| {
-        if steps {
-            return 1.0 / a;
-        }
-        (0..64).map(|i| { let x = (i as f32 + 0.5) / 64.0; let s = x * x * (3.0 - 2.0 * x); 1.0 / (a.ln() + (b.ln() - a.ln()) * s).exp() }).sum::<f32>() / 64.0
-    };
-    out.push(SpeedPoint { f, speed: now, ease: None });
-    for &(at, to) in &marks[1..] {
-        if at - t < 0.02 {
-            continue;
-        }
-        f += (at - t) * tl.rate / glide(now, to);
-        if f > end {
-            break;
-        }
-        out.push(SpeedPoint { f, speed: to, ease: None });
-        (t, now) = (at, to);
+        return Ok(std::iter::once((0.0, slow))
+            .chain(m.loud.iter().enumerate().step_by(5).map(|(i, v)| (i as f32 * 0.1 - from, (slow.ln() + (fast.ln() - slow.ln()) * v).exp())).filter(|m| m.0 >= 0.0))
+            .collect());
     }
-    Ok((out, steps))
+    let beats: Vec<f32> = m.beats.iter().skip(b.first as usize).step_by(b.every.max(1) as usize).map(|t| t - from).filter(|t| *t >= 0.0).collect();
+    if beats.len() < 2 {
+        bail!("No clear beat was found in this song. How the beats are found can be tuned below.");
+    }
+    Ok(match b.mode {
+        BeatMode::Pulse => std::iter::once((0.0, 1.0)).chain(beats.iter().filter(|b| **b > 0.15).flat_map(|b| [(b - 0.08, 1.0), (*b, fast), (b + 0.25, 1.0)])).collect(),
+        BeatMode::Steps => std::iter::once((0.0, slow)).chain(beats.iter().enumerate().map(|(i, b)| (*b, if i % 2 == 0 { fast } else { slow }))).collect(),
+        _ => std::iter::once((0.0, slow)).chain(beats.windows(2).flat_map(|w| [(w[0], fast), (w[0] + (w[1] - w[0]) * b.burst, slow)])).collect(),
+    })
+}
+
+/// The Timing lane as the song asks for it. The changes fall on their moments in the finished
+/// video, also where photos are left out, and a length that was asked for stays.
+pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
+    let marks = marks(&p.music)?;
+    let steps = p.music.beat.mode == BeatMode::Steps;
+    let n = tl.slots.len();
+    let place = |u: f32| {
+        let i = (u.max(0.0) as usize).min(n - 1);
+        let (a, b) = (tl.slots[i].pos(), tl.slots[(i + 1).min(n - 1)].pos());
+        if i == n - 1 { a } else { a + (b - a) * (u - i as f32).max(0.0) }
+    };
+    let track = |points| SpeedTrack { enabled: true, steps, points };
+    // Where photos are left out for good, the next one shown stands far from the last.
+    let gaps: Vec<usize> = (0..n - 1).filter(|i| tl.slots[i + 1].pos() - tl.slots[*i].pos() > 1.5).collect();
+    let point = |f: f32, speed: f32| SpeedPoint { f, speed, ease: None };
+    // How long the photos from `u` to `v` are shown, each at the speed where it stands.
+    let shown = |t: &SpeedTrack, at: &dyn Fn(f32) -> f32, u: f32, v: f32| {
+        let (mut sum, mut j) = (0.0, u.floor());
+        while j < v {
+            sum += ((j + 1.0).min(v) - j.max(u)) / crate::timeline::track_at(t, at(j));
+            j += 1.0;
+        }
+        sum
+    };
+    // Counted in photos shown. How the speed goes between two points depends only on them.
+    let walk = |rate: f32| -> Vec<SpeedPoint> {
+        let mut out = vec![point(place(0.0), marks[0].1)];
+        let mut near = vec![point(0.0, marks[0].1)];
+        let (mut u, mut t) = (0.0f32, 0.0f32);
+        let last = (n - 1) as f32;
+        for &(at, to) in &marks[1..] {
+            if at - t < 0.02 {
+                continue;
+            }
+            near = near.split_off(near.len().saturating_sub(2));
+            let want = (at - t) * rate;
+            let now = near[near.len() - 1].speed;
+            let (mut lo, mut hi) = (u, u + want * now.max(to) * 1.05 + 1.0);
+            let mut to_there = track([&near[..], &[point(hi, to)]].concat());
+            let end = to_there.points.len() - 1;
+            for _ in 0..18 {
+                let mid = (lo + hi) * 0.5;
+                to_there.points[end].f = mid;
+                if shown(&to_there, &|j| j, u, mid) < want { lo = mid } else { hi = mid }
+            }
+            let mut v = (lo + hi) * 0.5;
+            to_there.points[end].f = v;
+            let speed = |x: f32| crate::timeline::track_at(&to_there, x);
+            let gap = gaps.iter().map(|g| *g as f32).find(|g| *g > u && *g < v);
+            if let Some(g) = gap {
+                // A change can't fall between the two.
+                v = if v < g + 0.5 { g } else { v.max(g + 1.0) };
+                for x in [g, g + 1.0].into_iter().filter(|x| *x < v.min(last)) {
+                    out.push(point(place(x), speed(x)));
+                }
+            }
+            if v > last {
+                // On its way to a change that comes after the video.
+                if last - u > 0.05 {
+                    out.push(point(place(last), speed(last)));
+                }
+                break;
+            }
+            // Two changes within one photo can't both be shown.
+            if v - u < 0.05 {
+                continue;
+            }
+            out.push(point(place(v), to));
+            near.push(point(v, to));
+            t = if gap.is_some() { t + shown(&track(out.clone()), &place, u, v) / rate } else { at };
+            u = v;
+        }
+        out
+    };
+    Ok(track(match p.pace {
+        Pace::Rate(r) => walk(r),
+        Pace::Length(l) => {
+            // The photos a second depend on the curve, and the curve on them.
+            let mut far = 0.0;
+            for (i, m) in marks.iter().enumerate().filter(|m| m.1 .0 < l) {
+                let next = marks.get(i + 1).map_or((l, m.1), |n| *n);
+                far += (next.0.min(l) - m.0) * if steps { m.1 } else { (m.1 * next.1).sqrt() };
+            }
+            let guess = n as f32 / far.max(0.01);
+            // More photos a second make a shorter video, so the right number is closed in on.
+            let lasts = |rate: f32| {
+                let t = track(walk(rate));
+                tl.slots.iter().map(|s| 1.0 / crate::timeline::track_at(&t, s.pos()).max(0.01)).sum::<f32>() / rate
+            };
+            let (mut lo, mut hi) = (guess * 0.6, guess * 1.6);
+            while hi - lo > lo * 2e-5 {
+                let mid = (lo + hi) * 0.5;
+                if lasts(mid) > l { lo = mid } else { hi = mid }
+            }
+            walk(((lo + hi) * 0.5).clamp(0.5, 240.0))
+        }
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::Beat;
     use crate::rot::Pose;
     use crate::synth::{frame, Scene};
 
@@ -386,22 +459,49 @@ mod tests {
     }
 
     #[test]
-    fn every_music_mode_makes_a_curve() {
-        let (mut p, a) = crate::timeline::tests::project(600);
-        p.music.beats = (0..80).map(|i| i as f32 * 0.5).collect();
-        p.music.loud = (0..400).map(|i| (i as f32 * 0.1).sin().abs()).collect();
-        let tl = Timeline::build(&p, &a).unwrap();
-        for mode in ["rush", "steps", "loud", "pulse"] {
-            let (pts, steps) = speed_to_music(&p, &tl, mode, 1, 0.8).unwrap();
-            assert!(pts.len() > 8, "{mode}: {}", pts.len());
-            assert_eq!(steps, mode == "steps");
-            assert!(pts.windows(2).all(|w| w[1].f > w[0].f), "{mode} goes forward");
-            assert!(pts.iter().all(|q| q.speed > 0.2 && q.speed < 4.0), "{mode} stays sensible");
+    fn every_music_mode_lands_on_the_beat() {
+        let (mut p, a) = crate::timeline::tests::project(900);
+        p.music.beats = (0..160).map(|i| 0.2 + i as f32 * 0.5).collect();
+        p.music.loud = (0..800).map(|i| (i as f32 * 0.1).sin().abs()).collect();
+        // Photos left out must not shift what comes after them.
+        p.decisions.extend((100..130).map(|i| (i, false)));
+        for pace in [Pace::Rate(30.0), Pace::Length(24.0)] {
+            for mode in [BeatMode::Rush, BeatMode::Steps, BeatMode::Loud, BeatMode::Pulse] {
+                for (every, first, early) in [(1, 0, 0.0), (4, 2, 0.1)] {
+                    p.pace = pace;
+                    p.speed = Default::default();
+                    p.music.beat = Beat { mode, every, first, early, ..Default::default() };
+                    p.speed = speed_to_music(&p, &Timeline::build(&p, &a).unwrap()).unwrap();
+                    let pts = &p.speed.points;
+                    let what = format!("{mode:?} {pace:?} every {every}");
+                    assert!(pts.len() > 5, "{what}: {}", pts.len());
+                    assert_eq!(p.speed.steps, mode == BeatMode::Steps);
+                    assert!(pts.windows(2).all(|w| w[1].f > w[0].f), "{what} goes forward");
+                    assert!(pts.iter().all(|q| (0.4..2.7).contains(&q.speed)), "{what} stays in its range");
+                    let tl = Timeline::build(&p, &a).unwrap();
+                    if let Pace::Length(l) = pace {
+                        assert!((tl.duration() - l as f64).abs() < 0.05, "{what} lasts {}", tl.duration());
+                    }
+                    if mode == BeatMode::Loud {
+                        continue;
+                    }
+                    let mut seen = 0;
+                    let begun = std::time::Instant::now();
+                    let _ = speed_to_music(&p, &tl);
+                    assert!(begun.elapsed().as_millis() < 250, "{what} took {:?}", begun.elapsed());
+                    for q in pts.iter().filter(|q| q.speed > 2.59 && !(98.9..130.1).contains(&q.f)) {
+                        let t = tl.time_of(q.f) as f32 + early;
+                        let off = p.music.beats.iter().skip(first as usize).step_by(every as usize).map(|b| (b - t).abs()).fold(9.0, f32::min);
+                        // A slow photo stands for 76 ms, and changes come with photos.
+                        assert!(off < 0.06, "{what}: {off:.3} s off at {t:.2} s");
+                        seen += 1;
+                    }
+                    assert!(seen >= 3, "{what}: {seen}");
+                }
+            }
         }
-        // Every 4th beat makes fewer changes than every beat.
-        let few = speed_to_music(&p, &tl, "rush", 4, 0.8).unwrap().0.len();
-        assert!(few < speed_to_music(&p, &tl, "rush", 1, 0.8).unwrap().0.len());
         p.music.beats.clear();
-        assert!(speed_to_music(&p, &tl, "pulse", 1, 0.8).is_err());
+        p.music.beat.mode = BeatMode::Pulse;
+        assert!(speed_to_music(&p, &Timeline::build(&p, &a).unwrap()).is_err());
     }
 }

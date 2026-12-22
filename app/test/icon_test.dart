@@ -7,7 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:opentimelapser/app_icon.dart';
 
-Future<List<int>> png(double size, {bool tile = true, double art = 1}) async {
+Future<List<int>> png(double size, {bool tile = true, double art = 0.8}) async {
   final rec = ui.PictureRecorder();
   paintAppIcon(ui.Canvas(rec), size, tile: tile, art: art);
   final img = await rec.endRecording().toImage(size.round(), size.round());
@@ -30,8 +30,11 @@ void main() {
     for (final e in dens.entries) {
       await File('$res/mipmap-${e.key}/ic_launcher.png').writeAsBytes(await t(48 * e.value));
       // Adaptive foreground: 108 dp, only the middle 66 dp is sure to show.
-      await File('$res/mipmap-${e.key}/ic_launcher_foreground.png').writeAsBytes(await png(108 * e.value, tile: false, art: 0.7));
+      await File('$res/mipmap-${e.key}/ic_launcher_foreground.png').writeAsBytes(await png(108 * e.value, tile: false, art: 0.54));
     }
+    // The splash shows a circle of 192 dp out of 288, and the drawing stays well inside.
+    Directory('$res/drawable-xxhdpi').createSync(recursive: true);
+    await File('$res/drawable-xxhdpi/splash.png').writeAsBytes(await png(864, tile: false, art: 0.46));
     Directory('$out/build/icon').createSync(recursive: true);
     for (final s in [16, 20, 24, 32, 40, 48, 64, 128, 256]) {
       await File('$out/build/icon/$s.png').writeAsBytes(await t(s.toDouble()));

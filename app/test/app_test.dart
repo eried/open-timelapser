@@ -456,6 +456,56 @@ void main() {
     expect(find.bySemanticsLabel('Settings of the correction'), findsNothing);
   });
 
+  testWidgets('the speed follows the song, and every step of it can be tuned', (t) async {
+    e.edit['music'] = {
+      ...e.edit['music'] as Json,
+      'path': '/music/song.oga',
+      'beats': [for (var i = 0; i < 40; i++) i * 0.5],
+      'loud': [for (var i = 0; i < 200; i++) (i % 10) / 10],
+    };
+    await start(t);
+    await panel(t, PanelKind.speed);
+    Json music() => e.edit['music'] as Json;
+    Future<void> press(Finder f) async {
+      await Scrollable.ensureVisible(t.element(f), alignment: 0.4);
+      await t.pump();
+      await t.tap(f);
+      await t.pump();
+    }
+
+    expect(find.text('song.oga'), findsOneWidget);
+    expect(find.text('40 beats found, about 120 a minute'), findsOneWidget);
+    expect(find.text('Rush on the beat'), findsNothing);
+    await press(find.text('Cut the speed to the song'));
+    expect(music()['follow'], true);
+    await press(find.text('Every 4th'));
+    expect((music()['beat'] as Json)['every'], 4);
+    expect(find.text('Begin on beat'), findsOneWidget);
+    for (final (mode, shown) in const [('Pulse', 'Speed of the kick'), ('Switch on the beat', 'Slowest and fastest'), ('Rush on the beat', 'Length of a burst')]) {
+      await press(find.text(mode));
+      expect(find.text(shown), findsOneWidget, reason: mode);
+      expect(find.text('Early or late'), findsOneWidget);
+    }
+    await press(find.text('Tune'));
+    await press(find.text('Drum and bass'));
+    expect(find.text('Tempo between'), findsOneWidget);
+    await press(find.text('Every hit'));
+    expect(music()['find'], {
+      'hear': 'low',
+      'hits': true,
+      'tempo': [60.0, 180.0],
+      'sense': 0.5,
+    });
+    expect(find.text('How soft a hit may be'), findsOneWidget);
+    // Dragging the song to the left starts it later.
+    await Scrollable.ensureVisible(t.element(find.byType(SongStrip)), alignment: 0.4);
+    await t.pump();
+    await t.drag(find.byType(SongStrip), const Offset(-100, 0));
+    await t.pump();
+    expect(num_(music()['offset']), greaterThan(0.5));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('only Custom shows the steps of the light, right under the choice', (t) async {
     await start(t);
     await panel(t, PanelKind.light);

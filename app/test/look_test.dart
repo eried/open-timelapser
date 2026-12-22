@@ -57,6 +57,14 @@ void main() {
             {'f': 90.0, 'speed': 1.0},
           ],
         };
+        e.edit['music'] = {
+          ...e.edit['music'] as Json,
+          'path': '/music/song.oga',
+          'follow': true,
+          'beats': [for (var i = 0; i < 40; i++) i * 0.35],
+          'loud': [for (var i = 0; i < 200; i++) ((i * 37) % 11) / 11],
+          'beat': {...(e.edit['music'] as Json)['beat'] as Json, 'every': 2},
+        };
         (e.edit['light'] as Map)['preset'] = 'custom';
         (e.edit['fx'] as Map)['clock'] = true;
         (e.edit['fx'] as Map)['moon'] = true;
@@ -87,6 +95,13 @@ void main() {
             await t.tap(find.byTooltip('Playback speed'));
           }
           await shoot(t, '${p.name}-$label-${k.name}');
+          if (k == PanelKind.speed) {
+            await t.scrollUntilVisible(find.text('Tune'), 80, scrollable: find.descendant(of: find.byType(SidePanel), matching: find.byType(Scrollable)).first);
+            await t.tap(find.text('Tune'));
+            await shoot(t, '${p.name}-$label-music');
+            await Scrollable.ensureVisible(t.element(find.byType(SongStrip)));
+            await shoot(t, '${p.name}-$label-song');
+          }
         }
         await t.sendKeyEvent(LogicalKeyboardKey.keyM);
         await shoot(t, '${p.name}-$label-manager');

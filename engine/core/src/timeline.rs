@@ -531,10 +531,9 @@ fn slots(used: &[bool], from: usize, to: usize, each: &BTreeMap<u32, GapChoice>)
     (out, gaps)
 }
 
-/// Speed at a photo position: the drawn curve, and the recorded speed of takes that use it.
-pub fn speed_at(p: &Project, f: f32) -> f32 {
+/// What the Timing lane alone says.
+pub fn track_at(t: &crate::project::SpeedTrack, f: f32) -> f32 {
     let mut v = 1.0;
-    let t = &p.speed;
     if t.enabled && !t.points.is_empty() {
         use crate::project::Ease;
         let i = t.points.partition_point(|q| q.f <= f);
@@ -557,6 +556,12 @@ pub fn speed_at(p: &Project, f: f32) -> f32 {
             }
         };
     }
+    v
+}
+
+/// Speed at a photo position: the drawn curve, and the recorded speed of takes that use it.
+pub fn speed_at(p: &Project, f: f32) -> f32 {
+    let mut v = track_at(&p.speed, f);
     if let Some(t) = p.takes.iter().rev().find(|t| t.enabled && covers(t, f)) {
         if t.use_speed {
             v *= t.rate_at(f);
