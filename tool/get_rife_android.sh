@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 git clone --quiet --depth 1 -b 20221029 https://github.com/nihui/rife-ncnn-vulkan "$work/src"
 git -C "$work/src" submodule --quiet update --init --recursive --depth 1
-cmake="$(ls -d "$sdk"/cmake/*/bin | sort -V | tail -1)"
+# CMake 4 no longer takes the old build files of this release.
+cmake="$sdk/cmake/3.22.1/bin"
+[ -d "$cmake" ] || { echo "Install CMake 3.22.1 with the Android SDK manager."; exit 1; }
 "$cmake/cmake$exe" -S "$work/src/src" -B "$work/b" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja$exe" \
   -DCMAKE_TOOLCHAIN_FILE="${ndk}build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
   -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
