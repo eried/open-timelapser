@@ -77,6 +77,19 @@ final class _Status extends Struct {
 
 typedef _EventC = Void Function(Pointer<Utf8>);
 
+/// Runs as an installed Windows package, as the Microsoft Store version does.
+bool fromStore() {
+  if (!Platform.isWindows) return false;
+  final name = DynamicLibrary.open('kernel32.dll').lookupFunction<Int32 Function(Pointer<Uint32>, Pointer<Uint16>), int Function(Pointer<Uint32>, Pointer<Uint16>)>('GetCurrentPackageFullName');
+  final length = calloc<Uint32>();
+  try {
+    // 15700: this program has no package.
+    return name(length, nullptr) != 15700;
+  } finally {
+    calloc.free(length);
+  }
+}
+
 DynamicLibrary _open() => DynamicLibrary.open(
   Platform.isWindows
       ? 'otl.dll'

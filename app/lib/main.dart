@@ -15,9 +15,11 @@ import 'session.dart';
 import 'style.dart';
 
 /// Where projects and copies of photos live.
-String libraryFolder() {
-  final e = Platform.environment;
+String libraryFolder([Map<String, String>? env, bool? store]) {
+  final e = env ?? Platform.environment;
   if (e['OTL_LIBRARY'] case final set? when set.isNotEmpty) return set;
+  // Windows deletes a Store app's AppData with the app, and the photos here may be the only ones.
+  if (e['USERPROFILE'] case final home? when store ?? fromStore()) return p.join(home, 'Open Timelapser');
   final base = e['LOCALAPPDATA'] ?? e['HOME'] ?? Directory.systemTemp.path;
   return p.join(base, 'OpenTimelapser');
 }

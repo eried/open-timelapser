@@ -263,7 +263,7 @@ class _Clip extends StatelessWidget {
                 children: [
                   Text(clip['start'] as String, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 2),
-                  Text('${thousands(clip['frames'] as int)} photos${clip['guessed'] == true ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}', style: quiet),
+                  Text('${thousands(clip['frames'] as int)} ${clip['frames'] == 1 ? 'photo' : 'photos'}${clip['guessed'] == true || clip['frames'] == 1 ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}', style: quiet),
                 ],
               ),
             ),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/gap_explorer.dart';
 import 'package:opentimelapser/home.dart';
 import 'package:opentimelapser/histogram.dart';
@@ -131,6 +132,19 @@ void main() {
     expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
   });
 
+  testWidgets('a clip of one photo says so', (t) async {
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': <Map<String, dynamic>>[],
+      'clips': [
+        {'path': r'E:\c\one.OSV', 'name': 'one.OSV', 'frames': 1, 'interval_s': 20.0, 'start': '2026-09-24 21:59', 'thumb': 'nowhere.jpg'},
+      ],
+    });
+    await t.pump();
+    expect(find.text('1 photo. one.OSV'), findsOneWidget);
+  });
+
   testWidgets('too few photos: said before starting, and it cannot start', (t) async {
     await start(t, open: false);
     final s = t.widget<Home>(find.byType(Home)).session;
@@ -148,6 +162,15 @@ void main() {
     expect(find.text('Makes only 1 photo; a timelapse needs at least 3.'), findsOneWidget);
     // Its file date was lost in copying, so the time between photos is a guess, and says so.
     expect(find.textContaining('about 5 s apart'), findsOneWidget);
+  });
+
+  test('the library of the Store version is outside AppData, which goes when it is uninstalled', () {
+    const e = {'LOCALAPPDATA': r'C:\Users\a\AppData\Local', 'USERPROFILE': r'C:\Users\a'};
+    expect(libraryFolder(e, false), r'C:\Users\a\AppData\Local\OpenTimelapser');
+    expect(libraryFolder(e, true), r'C:\Users\a\Open Timelapser');
+    expect(libraryFolder({...e, 'OTL_LIBRARY': r'D:\lib'}, true), r'D:\lib');
+    // The tests do not run from the Store.
+    expect(fromStore(), isFalse);
   });
 
   testWidgets('import shows the space needed', (t) async {
