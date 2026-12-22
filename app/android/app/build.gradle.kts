@@ -35,11 +35,21 @@ android {
     // The AI in-betweener is started as a program, so it must lie on the phone as a file.
     packaging { jniLibs { useLegacyPackaging = true } }
 
+    // Releases are signed with the app's own key, made by tool/make_android_key.ps1. Builds
+    // without it get the key every developer has, and can't update a released app.
+    val key = System.getenv("OTL_KEY")
+    signingConfigs {
+        if (key != null) create("own") {
+            storeFile = file(key)
+            storePassword = System.getenv("OTL_KEY_PASSWORD")
+            keyAlias = "timelapser"
+            keyPassword = System.getenv("OTL_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (key != null) "own" else "debug")
         }
     }
 }

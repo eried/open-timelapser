@@ -1,0 +1,70 @@
+# Builds the Android app. For a tag such as v1.0.1 it is signed and added to the draft release
+# that the Windows workflow makes. Run by hand from the Actions tab it only checks the build.
+# The signing key is made once, with tool/make_android_key.ps1.
+name: Android
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The signing key
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "$KEY" | base64 -d > "$RUNNER_TEMP/key.jks"
+            echo "OTL_KEY=$RUNNER_TEMP/key.jks" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "There is no signing key yet: run tool/make_android_key.ps1 once."
+            exit 1
+          fi
+
+      - name: Tools
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --target aarch64-linux-android
+          rustup default 1.93.0
+          git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'cmake;3.22.1' > /dev/null
+
+      - name: AI in-betweens
+        run: |
+          pwsh tool/get_rife.ps1
+          sh tool/get_rife_android.sh
+
+      - name: Build
+        env:
+          OTL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          sh tool/build_android.sh
+          version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' app/pubspec.yaml)
+          mkdir -p out
+          cp app/build/app/outputs/flutter-apk/app-release.apk "out/OpenTimelapser-$version-android.apk"
+          unzip -l out/*.apk | grep -E 'libotl.so|librife.so|flownet.bin'
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs out/*.apk
+
+      - name: Into the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 90); do
+            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
+            sleep 20
+          done
+          gh release upload "$GITHUB_REF_NAME" out/*.apk --clobber

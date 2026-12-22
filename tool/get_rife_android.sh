@@ -16,4 +16,5 @@ cmake="$(ls -d "$sdk"/cmake/*/bin | sort -V | tail -1)"
 "$cmake/cmake$exe" --build "$work/b"
 mkdir -p third_party/rife/android
 "$strip" -o third_party/rife/android/librife.so "$work/b/rife-ncnn-vulkan"
+cat "$work/src/LICENSE" "$work/src/src/ncnn/LICENSE.txt" "$work/src/src/libwebp/COPYING" "$work/src/src/ncnn/glslang/LICENSE.txt" >third_party/rife/android/licenses.txt
 rm -rf "$work"

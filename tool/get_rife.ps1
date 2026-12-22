@@ -20,6 +20,7 @@ try {
         }
     }
 } finally { $z.Dispose() }
-$n = (Get-ChildItem -Recurse -File $out).Count
+# The phone's build of it, in a folder of its own, is not counted.
+$n = @($keep | Where-Object { Test-Path (Join-Path $out $_) }).Count
 if ($n -ne $keep.Count) { throw "Expected $($keep.Count) files in $out, found $n." }
 Write-Output "AI in-betweener ready in $((Resolve-Path $out).Path)"

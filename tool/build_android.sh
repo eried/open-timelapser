@@ -12,6 +12,8 @@ if [ -f third_party/rife/android/librife.so ]; then
   cp third_party/rife/android/librife.so "$lib/"
   mkdir -p app/android/app/src/main/assets/rife-v4.6
   cp third_party/rife/rife-v4.6/flownet.bin third_party/rife/rife-v4.6/flownet.param app/android/app/src/main/assets/rife-v4.6/
+  mkdir -p app/android/app/src/main/assets/licenses
+  cp third_party/rife/android/licenses.txt app/android/app/src/main/assets/licenses/rife.txt
 else
   echo "Without AI pictures: run tool/get_rife_android.sh for them."
 fi
