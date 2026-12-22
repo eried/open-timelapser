@@ -168,13 +168,29 @@ class _PreviewState extends State<Preview> {
                   valueListenable: s.showSteady,
                   builder: (context, on, _) => !on || s.frames == null || s.frames!.fixYaw.isEmpty
                       ? const SizedBox()
-                      : Positioned.fill(
-                          child: IgnorePointer(
-                            child: ValueListenableBuilder(
-                              valueListenable: s.status,
-                              builder: (context, st, _) => CustomPaint(painter: SteadyTrail(s.frames!, st.photo, num_(m.view['fov'], 80))),
+                      : Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            IgnorePointer(
+                              child: ValueListenableBuilder(
+                                valueListenable: s.status,
+                                builder: (context, st, _) => CustomPaint(painter: SteadyTrail(s.frames!, st.photo, num_(m.view['fov'], 80))),
+                              ),
                             ),
-                          ),
+                            // A press on the ring shows where to switch it off. Drags go on to the picture.
+                            Center(
+                              child: Semantics(
+                                button: true,
+                                label: 'Settings of the correction',
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  opaque: false,
+                                  hitTestBehavior: HitTestBehavior.translucent,
+                                  child: GestureDetector(behavior: HitTestBehavior.translucent, onTap: s.showCorrection, child: const SizedBox.square(dimension: 44)),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                 ),
                 ValueListenableBuilder(
@@ -514,6 +530,8 @@ class SteadyTrail extends CustomPainter {
     final c = size.center(Offset.zero);
     final px = size.width / fov * zoom;
     Offset at(int i) => c + Offset(f.fixYaw[i] - f.fixYaw[now], -(f.fixPitch[i] - f.fixPitch[now])) * px;
+    // The picture shows through.
+    canvas.saveLayer(Offset.zero & size, Paint()..color = Colors.white.withValues(alpha: 0.55));
     final line = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5
@@ -542,6 +560,7 @@ class SteadyTrail extends CustomPainter {
     )..layout();
     // Under the ring, one line each, so nothing moves when a number grows.
     text.paint(canvas, Offset(c.dx - text.width / 2, math.min(c.dy + 22, size.height - text.height - 4)));
+    canvas.restore();
   }
 
   @override

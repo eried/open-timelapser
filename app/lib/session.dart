@@ -440,6 +440,16 @@ class Session extends ChangeNotifier {
   /// The panel asked for from the timeline, by name.
   final panelAsked = ValueNotifier<String?>(null);
 
+  /// The setting to scroll to and light up for a moment, by name.
+  final found = ValueNotifier<String?>(null);
+
+  /// Opens the switch of the correction drawn on the picture.
+  void showCorrection() {
+    if (managerOpen) showManager(false);
+    found.value = 'correction';
+    panelAsked.value = 'steady';
+  }
+
   /// Which photos the manager shows when asked from elsewhere: all, review, out or gaps.
   String managerShow = 'all';
   int managerAsked = 0;

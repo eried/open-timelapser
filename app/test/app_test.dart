@@ -435,6 +435,27 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is SteadyTrail), findsOneWidget);
   });
 
+  testWidgets('a press on the correction ring shows its switch, a drag still turns the view', (t) async {
+    await start(t);
+    await panel(t, PanelKind.steady);
+    await t.tap(find.text('Show the correction on the picture'));
+    await panel(t, PanelKind.look);
+    final ring = t.getCenter(find.bySemanticsLabel('Settings of the correction'));
+    await t.tapAt(ring + const Offset(60, 0));
+    await t.pumpAndSettle();
+    expect(find.text('Show the correction on the picture'), findsNothing);
+    e.calls.clear();
+    await t.dragFrom(ring, const Offset(80, 0));
+    await t.pumpAndSettle();
+    expect(e.made('look'), isNotEmpty);
+    expect(find.text('Show the correction on the picture'), findsNothing);
+    await t.tapAt(ring);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Show the correction on the picture'));
+    await t.pump();
+    expect(find.bySemanticsLabel('Settings of the correction'), findsNothing);
+  });
+
   testWidgets('only Custom shows the steps of the light, right under the choice', (t) async {
     await start(t);
     await panel(t, PanelKind.light);

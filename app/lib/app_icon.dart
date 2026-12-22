@@ -2,88 +2,61 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 /// Night black behind the icon, also the splash colour.
 const iconBackground = Color(0xFF0B0D11);
 const _amber = Color(0xFFF3AE4B);
 
-/// Draws the icon in a square of [size]. With [tile] it has its rounded dark tile;
-/// without, only the lines, scaled by [art] around the centre (for Android's
-/// adaptive icon, whose edges get cut away).
+/// Draws the icon in a square of [size]: stars turning around the pole over a ridge.
+/// With [tile] it has its rounded dark tile. Without, the ridge runs on past the edges,
+/// scaled by [art] around the centre (for Android's adaptive icon, whose edges get cut away).
 void paintAppIcon(Canvas c, double size, {bool tile = true, double art = 1}) {
   c.save();
   c.scale(size / 96);
   if (tile) {
     final r = RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 96, 96), const Radius.circular(22));
-    c.drawRRect(r, Paint()..shader = Gradient.linear(const Offset(0, 0), const Offset(0, 96), const [Color(0xFF05070A), Color(0xFF141922)]));
+    c.clipRRect(r);
+    c.drawRRect(r, _night);
   }
+  _stars(c, art);
+  c.restore();
+}
+
+final _night = Paint()..shader = Gradient.linear(const Offset(0, 0), const Offset(0, 96), const [Color(0xFF05070A), Color(0xFF1A2230)]);
+
+void _stars(Canvas c, double art) {
   c.translate(48, 48);
   c.scale(art);
   c.translate(-48, -48);
-  Paint pen(double w, [double a = 1]) => Paint()
-    ..color = _amber.withValues(alpha: a)
+  Paint pen(Color color, double w) => Paint()
+    ..color = color
     ..style = PaintingStyle.stroke
     ..strokeWidth = w
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
-  // A night deck: slides going back in time up and to the left, each a night
-  // scene, fading as they go; the newest in front with mountains and stars.
-  const shades = [_amber, Color(0xFFB9843D), Color(0xFF7A5A2A), Color(0xFF4A3A20)];
-  const fade = [1.0, .7, .45, .3];
-  for (final i in [3, 2, 1, 0]) {
-    final x = 34.0 - 6 * i, y = 38.0 - 6 * i;
-    const w = 44.0, h = 34.0;
-    final slide = RRect.fromRectAndRadius(Rect.fromLTWH(x, y, w, h), const Radius.circular(4));
-    c.drawRRect(slide, Paint()..color = iconBackground);
-    c.save();
-    c.clipRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x + 2, y + 2, w - 4, h - 4), const Radius.circular(2)));
-    final scene = Paint()..color = shades[i].withValues(alpha: fade[i]);
-    if (i == 0) {
-      c.drawPath(
-        Path()
-          ..moveTo(x, y + h * .78)
-          ..relativeLineTo(w * .25, -h * .24)
-          ..relativeLineTo(w * .17, h * .12)
-          ..relativeLineTo(w * .22, -h * .26)
-          ..relativeLineTo(w * .36, h * .32)
-          ..lineTo(x + w, y + h)
-          ..lineTo(x, y + h)
-          ..close(),
-        scene,
-      );
-      for (final (sx, sy, r) in [(.28, .24, 1.6), (.55, .16, 1.2), (.74, .3, 1.4)]) {
-        c.drawCircle(Offset(x + w * sx, y + h * sy), r, scene);
-      }
-    } else {
-      c.drawPath(
-        Path()
-          ..moveTo(x, y + 26)
-          ..relativeLineTo(11, -8)
-          ..relativeLineTo(7, 5)
-          ..relativeLineTo(10, -9)
-          ..relativeLineTo(16, 12)
-          ..lineTo(x + w, y + h)
-          ..lineTo(x, y + h)
-          ..close(),
-        scene,
-      );
-    }
-    c.restore();
-    c.drawRRect(
-      slide,
-      i == 0
-          ? pen(3.5)
-          : (Paint()
-              ..color = shades[i]
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = i > 1 ? 2 : 2.5),
-    );
+  const white = Color(0xFFFFFFFF), pole = Offset(48, 52);
+  // Radius, where the trail begins and ends in degrees, colour and strength.
+  for (final (r, from, to, color, a) in const [
+    (9.0, 150.0, 320.0, white, 1.0),
+    (18.0, 200.0, 350.0, _amber, 1.0),
+    (27.0, 170.0, 300.0, white, 0.85),
+    (36.0, 205.0, 345.0, _amber, 0.9),
+    (45.0, 190.0, 268.0, white, 0.6),
+    (45.0, 285.0, 340.0, _amber, 0.7),
+  ]) {
+    c.drawArc(Rect.fromCircle(center: pole, radius: r), from * math.pi / 180, (to - from) * math.pi / 180, false, pen(color.withValues(alpha: a), 3.4));
   }
-  c.restore();
+  c.drawCircle(pole, 2.4, Paint()..color = white);
+  // It goes on beyond the tile, for the shapes phones cut icons into.
+  const top = [Offset(-40, 74), Offset(-20, 64), Offset(0, 78), Offset(22, 64), Offset(40, 72), Offset(60, 60), Offset(78, 71), Offset(96, 63), Offset(114, 74), Offset(136, 62)];
+  final ground = Path()..addPolygon(const [...top, Offset(136, 140), Offset(-40, 140)], true);
+  c.drawPath(ground, Paint()..color = const Color(0xFF05070A));
+  c.drawPath(Path()..addPolygon(top, false), pen(_amber, 3.5));
 }
 
-/// Writes the app's logo, without its tile, as a PNG in `folder` and returns its path.
+/// Writes the app's logo, round on its night sky, as a PNG in `folder` and returns its path.
 Future<String> writeLogo(String folder) async {
   const size = 512.0;
   final rec = PictureRecorder();

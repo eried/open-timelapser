@@ -343,7 +343,7 @@ class _Steady extends StatelessWidget {
             _ => m.is360 ? 'Keeps everything below the sky still.' : 'Leaves out the top third, where the sky moves.',
           }),
           if (kind == 'area') AreaPicker(s, anchor),
-          ValueListenableBuilder(valueListenable: s.showSteady, builder: (context, on, _) => Toggle('Show the correction on the picture', on, (v) => s.showSteady.value = v)),
+          ValueListenableBuilder(valueListenable: s.showSteady, builder: (context, on, _) => Found(s, 'correction', child: Toggle('Show the correction on the picture', on, (v) => s.showSteady.value = v))),
           Quiet(
             m.is360
                 ? 'Each photo is turned, never stretched or shifted: sideways, up and down, and around the centre. The trail shows the last photos\' turns, ten times larger.'
@@ -407,6 +407,57 @@ class _Steady extends StatelessWidget {
 }
 
 String _deg(double v) => '${v.toStringAsFixed(1)}°';
+
+/// A setting that scrolls into view and lights up for a moment when asked for by [name].
+class Found extends StatefulWidget {
+  const Found(this.s, this.name, {super.key, required this.child});
+  final Session s;
+  final String name;
+  final Widget child;
+  @override
+  State<Found> createState() => _FoundState();
+}
+
+class _FoundState extends State<Found> with SingleTickerProviderStateMixin {
+  late final _light = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800), value: 1);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.s.found.addListener(_look);
+    _look();
+  }
+
+  @override
+  void dispose() {
+    widget.s.found.removeListener(_look);
+    _light.dispose();
+    super.dispose();
+  }
+
+  void _look() {
+    if (widget.s.found.value != widget.name) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.s.found.value = null;
+      Scrollable.ensureVisible(context, alignment: 0.3, duration: const Duration(milliseconds: 200));
+      _light.forward(from: 0);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _light,
+    builder: (context, child) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: Tone.lamp.withValues(alpha: 0.35 * (1 - _light.value)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: child,
+    ),
+    child: widget.child,
+  );
+}
 
 /// Draws the anchor area on a photo of the whole surroundings.
 class AreaPicker extends StatefulWidget {
