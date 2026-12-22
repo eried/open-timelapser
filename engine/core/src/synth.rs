@@ -80,3 +80,58 @@ pub fn frame(s: &Scene, w: usize, h: usize) -> Rgb {
     });
     Rgb { w, h, px }
 }
+
+/// How far from the axis a made-up fisheye picture is lit, in degrees.
+pub const FISH_EDGE: f32 = 100.0;
+
+/// A world of smooth colours with black lines every 15 degrees of longitude and latitude.
+pub fn grid_world(d: V3) -> [f32; 3] {
+    let lon = d[0].atan2(d[2]).to_degrees();
+    let lat = d[1].clamp(-1.0, 1.0).asin().to_degrees();
+    let near = |a: f32| {
+        let m = a.rem_euclid(15.0);
+        m.min(15.0 - m)
+    };
+    // Longitude lines get wider towards the poles, so they stay about the same width. No
+    // lines near the poles, where a line would cover everything.
+    if lat.abs() < 80.0 && (near(lat) < 0.3 || near(lon) * lat.to_radians().cos() < 0.3) {
+        return [0.0; 3];
+    }
+    let (a, b) = (lon.to_radians(), lat.to_radians());
+    [150.0 + 80.0 * (3.0 * a).sin() * b.cos(), 150.0 + 80.0 * (2.0 * b + a).cos(), 150.0 + 70.0 * (a - 3.0 * b).sin()]
+}
+
+/// The grid world seen through both lenses of `rig` (pictures `size` square, black outside
+/// `FISH_EDGE`), and the true 1920 x 960 picture of it.
+pub fn fisheye_pair(rig: &crate::stitch::Rig, size: usize) -> ([Rgb; 2], Rgb) {
+    use rayon::prelude::*;
+    let lens = |l: &crate::stitch::Lens| {
+        let mut px = vec![0u8; size * size * 3];
+        px.par_chunks_exact_mut(size * 3).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.chunks_exact_mut(3).enumerate() {
+                // 2 x 2 samples per pixel, so lines are smooth.
+                let mut c = [0.0f32; 3];
+                for (u, v) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    if let Some(d) = crate::stitch::from_lens(l, [x as f32 + u, y as f32 + v]).filter(|d| {
+                        let axis = apply(&crate::rot::view(l.turn[0], l.turn[1], l.turn[2]), [0.0, 0.0, 1.0]);
+                        (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]).clamp(-1.0, 1.0).acos().to_degrees() <= FISH_EDGE
+                    }) {
+                        let w = grid_world(d);
+                        (0..3).for_each(|i| c[i] += w[i] * l.gain / 4.0);
+                    }
+                }
+                (0..3).for_each(|i| o[i] = (c[i] + 0.5).clamp(0.0, 255.0) as u8);
+            }
+        });
+        Rgb { w: size, h: size, px }
+    };
+    let (w, h) = (1920, 960);
+    let mut px = vec![0u8; w * h * 3];
+    px.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.chunks_exact_mut(3).enumerate() {
+            let c = grid_world(dir_of(x as f32, y as f32, w, h));
+            (0..3).for_each(|i| o[i] = (c[i] + 0.5) as u8);
+        }
+    });
+    ([lens(&rig.lenses[0]), lens(&rig.lenses[1])], Rgb { w, h, px })
+}

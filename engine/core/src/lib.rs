@@ -21,6 +21,7 @@ pub mod remote;
 pub mod render;
 pub mod rot;
 pub mod studio;
+pub mod stitch;
 pub mod synth;
 pub mod timeline;
 pub mod tools;
