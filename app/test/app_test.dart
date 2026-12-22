@@ -120,6 +120,17 @@ void main() {
     expect(find.text('Joining the two lenses, 30 of 1674'), findsOneWidget);
   });
 
+  testWidgets('the clips stay listed after one is imported', (t) async {
+    await start(t, open: false);
+    final clip = {'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'name': 'CAM_20260924220639_0012_D.OSV', 'frames': 1674, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'thumb': 'nowhere.jpg'};
+    e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[], 'clips': [clip]});
+    await t.pump();
+    // The engine lists the new photos alone after an import, saying nothing of clips.
+    e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[]});
+    await t.pump();
+    expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
+  });
+
   testWidgets('import shows the space needed', (t) async {
     await start(t, open: false);
     final s = t.widget<Home>(find.byType(Home)).session;

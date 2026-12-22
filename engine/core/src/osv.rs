@@ -341,7 +341,9 @@ fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
                 let borrowed = lens_values(other.as_mut(), dir)?;
                 level(src, borrowed, cover)?
             }
-            None => fit_own(src, cover, detail, &camera, None)?,
+            // The best there is for now, but not kept: once the camera has a better fit, the
+            // next import of this clip uses that.
+            None => return fit_own(src, cover, detail, &camera, None),
         },
         (best, false) => fit_own(src, cover, detail, &camera, best)?,
     };
@@ -359,10 +361,8 @@ fn level(src: &mut dyn Source, borrowed: Rig, cover: Rgb) -> Result<Rig> {
 /// 1, or none when it is darker on average than `DARK_COVER`. A washed-out cover is bright but
 /// has little spread.
 fn detail(p: &Rgb) -> Option<f32> {
-    let n = p.px.len().max(1) as f64;
-    let mean = p.px.iter().map(|v| *v as f64).sum::<f64>() / n;
-    let spread = (p.px.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt();
-    (mean / 255.0 >= DARK_COVER as f64).then_some((spread / 255.0) as f32)
+    let mean = p.px.iter().map(|v| *v as f64).sum::<f64>() / p.px.len().max(1) as f64;
+    (mean / 255.0 >= DARK_COVER as f64).then(|| crate::stitch::spread(p))
 }
 
 /// Fits the clip's first frame to its cover; a bright fit better than the camera's becomes it.
@@ -840,6 +840,23 @@ mod tests {
             let (m, n) = (crate::rot::view(x.turn[0], x.turn[1], x.turn[2]), crate::rot::view(y.turn[0], y.turn[1], y.turn[2]));
             assert!((0..3).all(|i| (0..3).all(|j| (m[i][j] - n[i][j]).abs() < 0.01)), "{a:?} {b:?}");
         }
+    }
+
+    #[test]
+    fn a_night_clip_fitted_on_its_own_tries_again_once_there_is_better() {
+        let _lock = crate::test_lock::heavy();
+        let d = tempfile::tempdir().unwrap();
+        let name = "CAM_20260925010000_0014_D.OSV";
+        // Nothing to borrow yet: fitted on its own dark picture.
+        run(&mut made(name, 3, true), 1, SMALL, d.path()).unwrap();
+        let mut day = made(NAME, 3, false);
+        run(&mut day, 1, SMALL, d.path()).unwrap();
+        // Imported again, it takes the bright clip's lens shape.
+        let mut again = made(name, 3, true);
+        run(&mut again, 1, SMALL, d.path()).unwrap();
+        let a: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day.clip))).unwrap()).unwrap();
+        let b: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&again.clip))).unwrap()).unwrap();
+        same_shape(&a, &b);
     }
 
     #[test]

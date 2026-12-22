@@ -222,7 +222,8 @@ class Session extends ChangeNotifier {
       case 'sets':
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
-        clips = List<Json>.from((e['clips'] as List?) ?? const []);
+        // A look at folders lists clips; the sets made by an import come without them.
+        if (e.containsKey('clips')) clips = List<Json>.from(e['clips'] as List);
         for (final s in sets!) {
           run('strip', {'set': s['id']});
         }

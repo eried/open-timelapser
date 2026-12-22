@@ -350,24 +350,38 @@ fn turned(r: &Rig, w: &crate::rot::M3) -> Rig {
     r
 }
 
+/// Below this spread of brightness (0 to 1) a picture is too flat to say how the camera stood.
+/// A dark night preview with a few lit windows has about 0.045.
+const FLAT: f32 = 0.01;
+
+/// How much the values of a picture vary: their standard deviation, 0 to 1.
+pub fn spread(p: &Rgb) -> f32 {
+    let n = p.px.len().max(1) as f64;
+    let mean = p.px.iter().map(|v| *v as f64).sum::<f64>() / n;
+    ((p.px.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt() / 255.0) as f32
+}
+
 /// Lens values borrowed from another clip of the same camera, turned as a whole to match this
 /// clip's own picture: the lens shapes and how they sit on the camera stay, how the camera
 /// stood is found. For clips too dark to fit the lenses on.
 pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
-    if frames.is_empty() {
+    // With next to nothing to see, every way round looks the same: keep the borrowed stance.
+    if frames.iter().all(|(_, p)| spread(&p.resize(480, 240)) < FLAT) {
         return borrowed;
     }
     let (k, work) = prepare(frames);
     let base = scaled(&borrowed, k);
     let at = |w: &crate::rot::M3| turned(&base, w);
-    // Every way round, 45 degrees apart.
-    let mut best = (f64::MAX, view(0.0, 0.0, 0.0));
+    // Every way round, 45 degrees apart; another stance only when it is clearly better.
+    let still = view(0.0, 0.0, 0.0);
+    let mut best = (score(&work, &at(&still), 0), still);
+    let keep = best.0 * 0.9;
     for pitch in [-90.0, -45.0, 0.0, 45.0, 90.0] {
         for yaw in (0..8).map(|i| i as f32 * 45.0) {
             for roll in (0..8).map(|i| i as f32 * 45.0) {
                 let w = view(yaw, pitch, roll);
                 let s = score(&work, &at(&w), 0);
-                if s < best.0 {
+                if s < best.0.min(keep) {
                     best = (s, w);
                 }
             }
@@ -577,6 +591,18 @@ pub(crate) mod tests {
                 assert_eq!((a.cx, a.cy, a.f, a.k, a.gain), (b.cx, b.cy, b.f, b.k, b.gain));
             }
         }
+    }
+
+    #[test]
+    fn level_keeps_the_borrowed_stance_on_a_flat_picture() {
+        let _lock = crate::test_lock::heavy();
+        let borrowed = true_rig();
+        let (mut fish, mut cover) = crate::synth::fisheye_pair(&borrowed, 1024);
+        // A starless night: all but black, with only noise in it.
+        for p in fish.iter_mut().chain([&mut cover]) {
+            p.px.iter_mut().enumerate().for_each(|(i, v)| *v = 2 + (i * 7919 % 3) as u8);
+        }
+        assert_eq!(level(borrowed, &[(fish, cover)]), borrowed);
     }
 
     #[test]
