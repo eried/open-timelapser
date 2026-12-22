@@ -263,7 +263,7 @@ class _Clip extends StatelessWidget {
                 children: [
                   Text(clip['start'] as String, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 2),
-                  Text('${thousands(clip['frames'] as int)} photos, one every ${seconds(num_(clip['interval_s']))} s. ${clip['name']}', style: quiet),
+                  Text('${thousands(clip['frames'] as int)} photos${clip['guessed'] == true ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}', style: quiet),
                 ],
               ),
             ),
@@ -559,6 +559,7 @@ class _VideoImportState extends State<VideoImport> {
     final e = widget.s.video.value;
     final name = widget.path.split(RegExp(r'[\\/]')).last;
     final photos = (frames / _keep).ceil();
+    final few = frames > 0 && photos < 3;
     final each = i == null ? 0.0 : (i['bytes_per_photo'] != null ? num_(i['bytes_per_photo']) : num_(i['w']) * num_(i['h']) * 0.35);
     final need = photos * each;
     final free = i?['free'] == null ? null : num_(i!['free']);
@@ -575,7 +576,7 @@ class _VideoImportState extends State<VideoImport> {
               i == null
                   ? name
                   : _osv
-                  ? '$name: ${thousands(frames)} photos, one every ${seconds(num_(i['interval_s']))} s, from ${i['start']}.'
+                  ? '$name: ${thousands(frames)} photos, ${i['guessed'] == true ? 'taken to be about ${seconds(num_(i['interval_s']))} s apart because the file has lost its date' : 'one every ${seconds(num_(i['interval_s']))} s'}, from ${i['start']}.'
                   : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.',
               style: const TextStyle(fontSize: 13),
             ),
@@ -599,7 +600,10 @@ class _VideoImportState extends State<VideoImport> {
             ] else ...[
               Choice<int>(_every, _keep, (v) => setState(() => _keep = v)),
               const SizedBox(height: 6),
-              if (frames > 0) Quiet('Makes ${thousands(photos)} photos.'),
+              if (few)
+                Text('Makes only $photos ${photos == 1 ? 'photo' : 'photos'}; a timelapse needs at least 3.', style: TextStyle(fontSize: 13, color: Tone.brake))
+              else if (frames > 0)
+                Quiet('Makes ${thousands(photos)} photos.'),
               if (frames > 0 && each > 0)
                 Text(
                   free == null ? 'Needs about ${gb(need)} GB.' : 'Needs about ${gb(need)} GB, ${gb(free)} GB free.',
@@ -614,7 +618,7 @@ class _VideoImportState extends State<VideoImport> {
           TextButton(onPressed: () => widget.s.run('import_video_stop'), child: const Text('Stop'))
         else ...[
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-          if (_problem == null) FilledButton(onPressed: _start, child: const Text('Import and convert')),
+          if (_problem == null) FilledButton(onPressed: few ? null : _start, child: const Text('Import and convert')),
         ],
       ],
     );

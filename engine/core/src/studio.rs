@@ -279,7 +279,7 @@ impl Inner {
                     let c = crate::osv::read(&path)?;
                     let (w, h) = crate::osv::OUT;
                     return Ok(json!({
-                        "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s,
+                        "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s, "guessed": c.guessed,
                         "start": crate::osv::start_text(&c), "bytes_per_photo": crate::osv::BYTES_PER_PHOTO, "free": free,
                     }));
                 }
@@ -1399,7 +1399,7 @@ impl Inner {
         let thumb = dir.join(format!("{}-{}.jpg", p.file_stem().unwrap_or_default().to_string_lossy(), c.bytes));
         let thumb = (thumb.is_file() || crate::osv::thumb(p, &thumb).is_ok()).then_some(thumb);
         Some(json!({
-            "path": p, "name": p.file_name().unwrap_or_default().to_string_lossy(), "frames": c.frames, "interval_s": c.interval_s,
+            "path": p, "name": p.file_name().unwrap_or_default().to_string_lossy(), "frames": c.frames, "interval_s": c.interval_s, "guessed": c.guessed,
             "start": crate::osv::start_text(&c), "thumb": thumb,
         }))
     }

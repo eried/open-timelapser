@@ -109,7 +109,7 @@ pub fn view(yaw: f32, pitch: f32, roll: f32) -> M3 {
 /// Yaw, pitch and roll in degrees of a view rotation, the reverse of `view`.
 pub fn angles(m: &M3) -> [f32; 3] {
     // The third column is where the view looks; the second row says how it is rolled.
-    let pitch = m[1][2].clamp(-1.0, 1.0).asin();
+    let pitch = m[1][2].atan2(m[1][0].hypot(m[1][1]));
     if m[1][0].hypot(m[1][1]) < 1e-6 {
         // Straight up or down, where yaw and roll turn the same way: all of it is yaw.
         return [(-m[2][0]).atan2(m[0][0]).to_degrees(), pitch.to_degrees(), 0.0];

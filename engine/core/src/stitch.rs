@@ -9,6 +9,7 @@
 use crate::jpeg::Rgb;
 use crate::rot::{apply, transpose, view, V3};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lens {
@@ -227,7 +228,7 @@ pub fn seed(fish: [&Rgb; 2]) -> Rig {
 }
 
 /// Damped Gauss-Newton over the values `nudge` changes (centres excluded), on picture `level`.
-fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, nudge: &dyn Fn(&mut Rig, usize, f32)) -> Rig {
+fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, nudge: &dyn Fn(&mut Rig, usize, f32), stop: &AtomicBool) -> Rig {
     let which: Vec<usize> = (0..16).filter(|i| i % 8 > 1).collect();
     let probe = [0.0, 0.0, 0.002, 0.002, 0.05, 0.05, 0.05, 0.01];
     let residual = |r: &Rig| -> Vec<f32> {
@@ -244,6 +245,9 @@ fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, nudge: &dy
     let mut c = cost(&now);
     let mut damp = 1e-3;
     for _ in 0..12 {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let cols: Vec<Vec<f32>> = which
             .iter()
             .map(|&i| {
@@ -361,15 +365,53 @@ pub fn spread(p: &Rgb) -> f32 {
     ((p.px.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt() / 255.0) as f32
 }
 
+/// `base` turned as a whole from `w` to where it scores lowest: small turns about each axis, in
+/// ever smaller steps. With `zoom` the focal length both lenses share is found along with it; a
+/// wrong one would bend the turn.
+fn settle(base: &Rig, w: crate::rot::M3, zoom: bool, score: &dyn Fn(&Rig) -> f64) -> (Rig, crate::rot::M3) {
+    let at = |w: &crate::rot::M3, z: f32| {
+        let mut r = turned(base, w);
+        r.lenses.iter_mut().for_each(|l| l.f *= z);
+        r
+    };
+    let (mut w, mut z) = (w, 1.0f32);
+    let mut now = score(&at(&w, z));
+    for halving in 0..10 {
+        let step = 16.0 * 0.5f32.powi(halving);
+        for _ in 0..12 {
+            let mut better = false;
+            for axis in 0..if zoom { 4 } else { 3 } {
+                for by in [step, -step] {
+                    let mut a = [0.0; 4];
+                    a[axis] = by;
+                    // A step of 1 degree goes with one of 0.5% in focal length.
+                    let next = (crate::rot::mul(&view(a[0], a[1], a[2]), &w), z * (1.0 + a[3] * 0.005));
+                    let s = score(&at(&next.0, next.1));
+                    if s < now {
+                        (now, w, z, better) = (s, next.0, next.1, true);
+                        break;
+                    }
+                }
+            }
+            if !better {
+                break;
+            }
+        }
+    }
+    (at(&w, z), w)
+}
+
 /// Lens values borrowed from another clip of the same camera, turned as a whole to match this
 /// clip's own picture: the lens shapes and how they sit on the camera stay, how the camera
 /// stood is found. For clips too dark to fit the lenses on.
-pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
+/// Once `stop` is set it returns soon, with values not worth keeping.
+pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
     // With next to nothing to see, every way round looks the same: keep the borrowed stance.
     if frames.iter().all(|(_, p)| spread(&p.resize(480, 240)) < FLAT) {
         return borrowed;
     }
     let (k, work) = prepare(frames);
+    let score = |work: &Work, r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(work, r, level) };
     let base = scaled(&borrowed, k);
     let at = |w: &crate::rot::M3| turned(&base, w);
     // Every way round, 45 degrees apart; another stance only when it is clearly better.
@@ -387,29 +429,7 @@ pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
             }
         }
     }
-    // Then small turns about each axis, in ever smaller steps.
-    let (mut now, mut w) = (score(&work, &at(&best.1), 1), best.1);
-    for halving in 0..10 {
-        let step = 16.0 * 0.5f32.powi(halving);
-        for _ in 0..12 {
-            let mut better = false;
-            for axis in 0..3 {
-                for by in [step, -step] {
-                    let mut a = [0.0; 3];
-                    a[axis] = by;
-                    let next = crate::rot::mul(&view(a[0], a[1], a[2]), &w);
-                    let s = score(&work, &at(&next), 1);
-                    if s < now {
-                        (now, w, better) = (s, next, true);
-                        break;
-                    }
-                }
-            }
-            if !better {
-                break;
-            }
-        }
-    }
+    let (_, w) = settle(&base, best.1, false, &|r| score(&work, r, 1));
     let mut r = turned(&borrowed, &w);
     for l in &mut r.lenses {
         l.turn = l.turn.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0);
@@ -418,33 +438,43 @@ pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
 }
 
 /// Lens values that make our stitch of each pair of fisheyes look like the camera's own
-/// stitched picture of it.
-pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
+/// stitched picture of it. Once `stop` is set it returns soon, with values not worth keeping.
+pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
     if frames.is_empty() {
         return seed;
     }
     // Fisheyes about 960 px across; lens values are scaled to match and back at the end.
     let (k, work) = prepare(frames);
-    let score = |r: &Rig, level: usize| score(&work, r, level);
+    let score = |r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(&work, r, level) };
     let mut best = scaled(&seed, k);
-    // Which way each lens's picture is turned, and which way the camera faced.
-    let mut low = f64::MAX;
+    // Which way lens 1's picture is turned against lens 0's, and how the camera stood: upright
+    // first, then lying down or facing up or down.
     let start = best;
-    for yaw in (0..8).map(|i| i as f32 * 45.0) {
-        for roll0 in [0.0, 90.0, 180.0, 270.0] {
-            for roll1 in [0.0, 90.0, 180.0, 270.0] {
+    let mut rough = Vec::new();
+    for pitch in [0.0, 45.0, -45.0, 90.0, -90.0] {
+        for (yaw, roll) in (0..64).map(|i| ((i / 8) as f32 * 45.0, (i % 8) as f32 * 45.0)) {
+            for apart in [0.0, 90.0, 180.0, 270.0] {
                 let mut r = start;
-                r.lenses[0].turn = [yaw, 0.0, roll0];
-                r.lenses[1].turn = [yaw + 180.0, 0.0, roll1];
-                let s = score(&r, 0);
-                if s < low {
-                    (low, best) = (s, r);
-                }
+                r.lenses[0].turn = [0.0; 3];
+                r.lenses[1].turn = [180.0, 0.0, apart];
+                let r = turned(&r, &view(yaw, pitch, roll));
+                rough.push((score(&r, 0), r));
             }
         }
     }
+    // The likeliest few, each with the whole camera turned to where it matches best and
+    // its focal length with it.
+    rough.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut low = f64::INFINITY;
+    for (_, r) in rough.into_iter().take(6) {
+        let (r, _) = settle(&r, view(0.0, 0.0, 0.0), true, &|r| score(r, 1));
+        let s = score(&r, 1);
+        if s < low {
+            (low, best) = (s, r);
+        }
+    }
     // Then each value in turn, in ever smaller steps.
-    let first_steps = [8.0, 8.0, 0.02, 0.02, 2.0, 2.0, 2.0, 0.1];
+    let first_steps = [8.0, 8.0, 0.02, 0.02, 1.0, 1.0, 1.0, 0.1];
     let nudge = |r: &mut Rig, i: usize, by: f32| {
         let l = &mut r.lenses[i / 8];
         match i % 8 {
@@ -452,14 +482,18 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
             1 => l.cy += by,
             2 => l.f *= 1.0 + by,
             3 => l.k += by,
-            4..=6 => l.turn[i % 8 - 4] += by,
+            // About the world's axes, which stay apart whichever way the lens faces.
+            4..=6 => {
+                let mut a = [0.0; 3];
+                a[i % 8 - 4] = by;
+                l.turn = crate::rot::angles(&crate::rot::mul(&view(a[0], a[1], a[2]), &turn(l)));
+            }
             _ => l.gain *= 1.0 + by,
         }
     };
+    let mut now = score(&best, 1);
     for halving in 0..7 {
-        let level = 1;
         let scale = 0.5f32.powi(halving);
-        let mut now = score(&best, level);
         for _ in 0..8 {
             let mut better = false;
             // The centres stay where the lit circles are: moving one looks almost the same as
@@ -469,7 +503,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
                 for by in [step, -step] {
                     let mut r = best;
                     nudge(&mut r, i, by);
-                    let s = score(&r, level);
+                    let s = score(&r, 1);
                     if s < now {
                         (now, best, better) = (s, r, true);
                         break;
@@ -482,7 +516,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
         }
     }
     // Last, all values together by least squares on the sharper pictures.
-    best = refine(best, &work, 2, &nudge);
+    best = refine(best, &work, 2, &nudge, stop);
     // Lens 0 keeps its brightness; lens 1 is evened to it.
     let g = best.lenses[0].gain;
     best.lenses[0].gain = 1.0;
@@ -518,7 +552,7 @@ pub(crate) mod tests {
 
     fn check_fit(truth: Rig, render: Rig) -> Rig {
         let (fish, preview) = crate::synth::fisheye_pair(&render, 1024);
-        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)]);
+        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)], &AtomicBool::new(false));
         for (g, t) in got.lenses.iter().zip(truth.lenses) {
             assert!((g.cx - t.cx).abs() < 2.0 && (g.cy - t.cy).abs() < 2.0, "centre {} {} vs {} {}", g.cx, g.cy, t.cx, t.cy);
             assert!(apart(g, &t) < 0.2, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
@@ -582,7 +616,7 @@ pub(crate) mod tests {
                 let got = stitch_cpu(r, [&fish[0], &fish[1]], 480, 240);
                 got.px.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / got.px.len() as f32
             };
-            let got = level(borrowed, &[(fish.clone(), truth.clone())]);
+            let got = level(borrowed, &[(fish.clone(), truth.clone())], &AtomicBool::new(false));
             assert!(diff(&borrowed) > 20.0, "{by:?} {}", diff(&borrowed));
             // As close as the true rig, give or take resampling.
             assert!(diff(&got) < diff(&t) + 1.0, "{by:?} {} {} {got:?}", diff(&got), diff(&t));
@@ -602,7 +636,7 @@ pub(crate) mod tests {
         for p in fish.iter_mut().chain([&mut cover]) {
             p.px.iter_mut().enumerate().for_each(|(i, v)| *v = 2 + (i * 7919 % 3) as u8);
         }
-        assert_eq!(level(borrowed, &[(fish, cover)]), borrowed);
+        assert_eq!(level(borrowed, &[(fish, cover)], &AtomicBool::new(false)), borrowed);
     }
 
     #[test]
@@ -612,6 +646,26 @@ pub(crate) mod tests {
         t.lenses[0].turn = [0.0, 0.0, 90.0];
         t.lenses[1].turn = [181.0, 0.0, 90.8];
         check_fit(t, t);
+    }
+
+    #[test]
+    fn fit_finds_a_camera_that_was_not_upright() {
+        let _lock = crate::test_lock::heavy();
+        for by in [[0.0, 90.0, 0.0], [0.0, 0.0, 90.0], [-130.0, 20.0, -110.0]] {
+            let t = tilted(true_rig(), by);
+            let (fish, truth) = crate::synth::fisheye_pair(&t, 1024);
+            let want = truth.resize(960, 480);
+            let diff = |r: &Rig| {
+                let got = stitch_cpu(r, [&fish[0], &fish[1]], 960, 480);
+                got.px.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / got.px.len() as f32
+            };
+            let got = fit(seed([&fish[0], &fish[1]]), &[(fish.clone(), truth.clone())], &AtomicBool::new(false));
+            for (g, t) in got.lenses.iter().zip(&t.lenses) {
+                assert!(apart(g, t) < 0.5, "{by:?} turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, t));
+            }
+            // As close as when the camera stands upright (5.3; the true lenses give 2.1 to 2.4).
+            assert!(diff(&got) < 6.5, "{by:?} {}", diff(&got));
+        }
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct Clip {
     pub start_local: Option<i64>,
     /// Real seconds between photos.
     pub interval_s: f64,
+    /// The file's date, which the interval comes from, was lost, so the interval is `USUAL_S`.
+    pub guessed: bool,
     pub bytes: u64,
 }
 
@@ -129,6 +131,9 @@ pub fn read(path: &Path) -> Result<Clip> {
     let start_utc = created.context("The clip has no start time.")? as i64 - FROM_1904 as i64;
     let end = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(start_utc, |d| d.as_secs() as i64);
     let frames = lenses[0].samples;
+    let interval_s = interval(start_utc, end, frames);
+    // Some ways of copying give the file a new date, or its start: too long or no time at all.
+    let guessed = frames > 1 && !(f64::MIN_POSITIVE..=LONGEST_S).contains(&interval_s);
     Ok(Clip {
         path: path.to_path_buf(),
         frames,
@@ -137,7 +142,8 @@ pub fn read(path: &Path) -> Result<Clip> {
         cover_at,
         start_utc,
         start_local: local_stamp(&path.file_stem().unwrap_or_default().to_string_lossy()),
-        interval_s: interval(start_utc, end, frames),
+        interval_s: if guessed { USUAL_S } else { interval_s },
+        guessed,
         bytes: len,
     })
 }
@@ -158,6 +164,12 @@ pub fn cover(clip: &Clip) -> Result<Vec<u8>> {
     let (from, len) = clip.cover_at.context("This clip has no preview to line the lenses up with.")?;
     at(&mut File::open(&clip.path)?, from, len as usize)
 }
+
+/// Longer between photos than this is taken for a file whose date was changed.
+const LONGEST_S: f64 = 300.0;
+
+/// Seconds between photos when the file can't say.
+const USUAL_S: f64 = 5.0;
 
 /// Real seconds between photos: the recording time over the photo count. Camera timelapse
 /// intervals are whole or half seconds, so longer ones are rounded to the nearest half.
@@ -247,7 +259,7 @@ pub fn to_photos(src: &mut dyn Source, every: u32, size: (u32, u32), out: &Path,
     if !clip.has_preview {
         bail!("This clip has no preview to line the lenses up with.");
     }
-    let rig = lens_values(src, lenses)?;
+    let rig = lens_values(src, lenses, stop)?;
     let local = clip.start_local.unwrap_or(clip.start_utc);
     let stamp = crate::video_in::stamp_of(local);
     let name = clip.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -290,13 +302,11 @@ fn stitch_all(src: &mut dyn Source, every: u64, size: (u32, u32), dir: &Path, st
         }
         let mut stitcher: Option<crate::render::stitch::Stitcher> = None;
         let r = src.frames(every, &mut |k, f| {
-            if stop.load(Ordering::Relaxed) {
-                bail!("cancelled");
-            }
+            unless_stopped(stop)?;
             if broken.load(Ordering::Relaxed) {
                 bail!("a photo could not be written");
             }
-            progress(k, clip.frames);
+            progress(k / every + 1, clip.frames.div_ceil(every));
             if stitcher.is_none() {
                 stitcher = Some(crate::render::stitch::Stitcher::new(gpu.clone(), (f.w, f.h), size, f.bgra)?);
             }
@@ -320,7 +330,7 @@ struct Camera {
 
 /// The clip's saved lens values; else fitted on its cover, or borrowed from the camera's best
 /// fit when the cover is too dark to say much.
-fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
+fn lens_values(src: &mut dyn Source, dir: &Path, stop: &AtomicBool) -> Result<Rig> {
     let c = src.clip().clone();
     let own = dir.join(fit_name(&c));
     if let Some(r) = std::fs::read(&own).ok().and_then(|b| serde_json::from_slice::<Rig>(&b).ok()) {
@@ -335,26 +345,33 @@ fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
         // Too dark to fit the lenses on: their shape comes from a brighter clip of the same
         // camera (the camera's best, or else the most detailed beside this one) and only how the
         // camera stood is found here.
-        (Some(b), true) => level(src, b.rig, cover)?,
-        (None, true) => match src.neighbour() {
-            Some(mut other) => {
-                let borrowed = lens_values(other.as_mut(), dir)?;
-                level(src, borrowed, cover)?
-            }
-            // The best there is for now, but not kept: once the camera has a better fit, the
-            // next import of this clip uses that.
-            None => return fit_own(src, cover, detail, &camera, None),
+        (Some(b), true) => level(src, b.rig, cover, stop)?,
+        (None, true) => match src.neighbour().map(|mut other| lens_values(other.as_mut(), dir, stop)) {
+            Some(Ok(borrowed)) => level(src, borrowed, cover, stop)?,
+            Some(Err(e)) if stop.load(Ordering::Relaxed) => return Err(e),
+            // None beside it, or a broken one. Its own fit is the best there is for now, but not
+            // kept: once the camera has a better one, the next import of this clip uses that.
+            _ => return fit_own(src, cover, detail, &camera, None, stop),
         },
-        (best, false) => fit_own(src, cover, detail, &camera, best)?,
+        (best, false) => fit_own(src, cover, detail, &camera, best, stop)?,
     };
     std::fs::write(&own, serde_json::to_vec(&rig)?)?;
     Ok(rig)
 }
 
 /// `borrowed` turned as a whole to match this clip's first frame to its cover.
-fn level(src: &mut dyn Source, borrowed: Rig, cover: Rgb) -> Result<Rig> {
+fn level(src: &mut dyn Source, borrowed: Rig, cover: Rgb, stop: &AtomicBool) -> Result<Rig> {
     let f = src.first()?;
-    Ok(crate::stitch::level(borrowed, &[([f.rgb(0), f.rgb(1)], cover)]))
+    let r = crate::stitch::level(borrowed, &[([f.rgb(0), f.rgb(1)], cover)], stop);
+    unless_stopped(stop)?;
+    Ok(r)
+}
+
+fn unless_stopped(stop: &AtomicBool) -> Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    Ok(())
 }
 
 /// How much there is to line the lenses up on in a cover: the spread of its brightness, 0 to
@@ -366,10 +383,11 @@ fn detail(p: &Rgb) -> Option<f32> {
 }
 
 /// Fits the clip's first frame to its cover; a bright fit better than the camera's becomes it.
-fn fit_own(src: &mut dyn Source, cover: Rgb, detail: Option<f32>, camera: &Path, best: Option<Camera>) -> Result<Rig> {
+fn fit_own(src: &mut dyn Source, cover: Rgb, detail: Option<f32>, camera: &Path, best: Option<Camera>, stop: &AtomicBool) -> Result<Rig> {
     let f = src.first()?;
     let fish = [f.rgb(0), f.rgb(1)];
-    let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)]);
+    let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)], stop);
+    unless_stopped(stop)?;
     if let Some(detail) = detail.filter(|d| best.is_none_or(|b| b.detail < *d)) {
         std::fs::write(camera, serde_json::to_vec(&Camera { rig: r, detail })?)?;
     }
@@ -647,6 +665,18 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_lost_its_file_date_gets_a_guessed_interval() {
+        let d = tempfile::tempdir().unwrap();
+        let created = secs(2026, 9, 24, 20, 6, 39) as u64 + FROM_1904;
+        let of = |name: &str, frames, took| read(&fake::clip(d.path(), name, frames, true, created, false, took)).map(|c| (c.interval_s, c.guessed)).unwrap();
+        assert_eq!(of("a.OSV", 1674, 8368), (5.0, false));
+        assert_eq!(of("b.OSV", 100, 6000), (60.0, false));
+        // Copied by something that dated it a month later, or as old as its start.
+        assert_eq!(of("c.OSV", 1674, 30 * 86_400), (5.0, true));
+        assert_eq!(of("d.OSV", 1674, 0), (5.0, true));
+    }
+
+    #[test]
     fn empty_clip_is_an_error() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("CAM_20261021183017_0015_D.OSV");
@@ -694,7 +724,7 @@ mod tests {
         let px = |p: &Rgb| p.px.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect::<Vec<u8>>();
         let start_utc = secs(2026, 9, 24, 20, 6, 39);
         Made {
-            clip: Clip { path: PathBuf::from(name), frames, lens: (1024, 1024), has_preview: true, cover_at: Some((0, 1)), start_utc, start_local: local_stamp(name), interval_s: 5.0, bytes: 1000 + frames },
+            clip: Clip { path: PathBuf::from(name), frames, lens: (1024, 1024), has_preview: true, cover_at: Some((0, 1)), start_utc, start_local: local_stamp(name), interval_s: 5.0, guessed: false, bytes: 1000 + frames },
             fish: Fish { w: 1024, h: 1024, bgra: false, px: [px(&f[0]), px(&f[1])] },
             cover,
             firsts: Arc::new(AtomicUsize::new(0)),
@@ -761,7 +791,8 @@ mod tests {
         known(&d.path().join("lenses"), &m.clip);
         let mut seen = Vec::new();
         let dir = to_photos(&mut m, 2, OUT, &d.path().join("photos"), &d.path().join("lenses"), gpu(), &AtomicBool::new(false), &mut |n, t| seen.push((n, t))).unwrap();
-        assert_eq!(seen.last(), Some(&(10, 12)));
+        // Photos made, not frames of the clip.
+        assert_eq!(seen, (1..=6).map(|n| (n, 6)).collect::<Vec<_>>());
         let sets = crate::catalog::scan(&[dir]);
         assert_eq!(sets.len(), 1);
         let s = &sets[0];
@@ -781,6 +812,35 @@ mod tests {
         let e = to_photos(&mut m, 1, SMALL, &d.path().join("photos"), &d.path().join("lenses"), gpu(), &stop, &mut |n, _| stop.store(n >= 4, Ordering::Relaxed)).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
         assert_eq!(std::fs::read_dir(d.path().join("photos")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn stopping_while_the_lenses_are_lined_up_saves_nothing() {
+        let _lock = crate::test_lock::heavy();
+        for dark in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let lenses = d.path().join("lenses");
+            let mut m = made(NAME, 6, dark);
+            if dark {
+                // The camera's lens values are known, so only the stance is looked for.
+                std::fs::create_dir_all(&lenses).unwrap();
+                std::fs::write(lenses.join("camera-1024.json"), serde_json::to_vec(&Camera { rig: crate::stitch::tests::true_rig(), detail: 0.3 }).unwrap()).unwrap();
+            }
+            let (stop, firsts) = (AtomicBool::new(false), m.firsts.clone());
+            let e = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while firsts.load(Ordering::Relaxed) == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    stop.store(true, Ordering::Relaxed);
+                });
+                to_photos(&mut m, 1, SMALL, &d.path().join("photos"), &lenses, gpu(), &stop, &mut |_, _| {}).unwrap_err()
+            });
+            assert_eq!(e.to_string(), "cancelled");
+            assert!(!lenses.join(fit_name(&m.clip)).exists());
+            assert_eq!(lenses.join("camera-1024.json").exists(), dark);
+            assert!(!d.path().join("photos").exists());
+        }
     }
 
     #[test]
@@ -914,6 +974,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_clip_does_without_a_broken_clip_beside_it() {
+        let _lock = crate::test_lock::heavy();
+        let d = tempfile::tempdir().unwrap();
+        let mut night = made("CAM_20261021183214_0017_D.OSV", 3, true);
+        let mut broken = made(NAME, 3, false);
+        broken.clip.has_preview = false;
+        *night.beside.borrow_mut() = Some(Box::new(broken));
+        let dir = run(&mut night, 1, SMALL, d.path()).unwrap();
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 3);
+    }
+
+    #[test]
     fn a_clip_without_preview_says_so() {
         let d = tempfile::tempdir().unwrap();
         let mut m = made(NAME, 6, false);
@@ -945,7 +1017,10 @@ mod tests {
         let mut m = made(NAME, 8, false);
         known(&d.path().join("lenses"), &m.clip);
         m.yank = Some((3, d.path().join("photos")));
-        assert!(run(&mut m, 1, SMALL, d.path()).is_err());
+        // Which photo, and what Windows said about it.
+        let e = run(&mut m, 1, SMALL, d.path()).unwrap_err();
+        assert!(e.to_string().ends_with(".jpg could not be written."), "{e:#}");
+        assert!(e.root_cause().is::<std::io::Error>(), "{e:#}");
         assert_eq!(std::fs::read_dir(d.path().join("photos")).unwrap().count(), 0);
     }
 

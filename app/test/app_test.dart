@@ -131,6 +131,25 @@ void main() {
     expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
   });
 
+  testWidgets('too few photos: said before starting, and it cannot start', (t) async {
+    await start(t, open: false);
+    final s = t.widget<Home>(find.byType(Home)).session;
+    FilledButton go() => t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Import and convert'));
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'E:\c\short.OSV'));
+    await t.pumpAndSettle();
+    expect(find.text('Makes 12 photos.'), findsOneWidget);
+    expect(go().onPressed, isNotNull);
+    await t.tap(find.text('1 in 10'));
+    await t.pump();
+    expect(find.text('Makes only 2 photos; a timelapse needs at least 3.'), findsOneWidget);
+    expect(go().onPressed, isNull);
+    await t.tap(find.text('1 in 30'));
+    await t.pump();
+    expect(find.text('Makes only 1 photo; a timelapse needs at least 3.'), findsOneWidget);
+    // Its file date was lost in copying, so the time between photos is a guess, and says so.
+    expect(find.textContaining('about 5 s apart'), findsOneWidget);
+  });
+
   testWidgets('import shows the space needed', (t) async {
     await start(t, open: false);
     final s = t.widget<Home>(find.byType(Home)).session;
