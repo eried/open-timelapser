@@ -55,6 +55,8 @@ void main() {
     await snap('a-clips');
 
     final name = env['OTL_OSV_NAME']!;
+    await t.scrollUntilVisible(find.textContaining(name), 300, scrollable: find.byType(Scrollable).first);
+    await wait(800);
     final row = find.ancestor(of: find.textContaining(name), matching: find.byType(Row)).first;
     final make = find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Make photos'));
     await t.ensureVisible(make);

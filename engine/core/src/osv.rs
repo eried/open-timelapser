@@ -227,6 +227,11 @@ pub trait Source {
     fn first(&mut self) -> Result<Fish>;
     /// The camera's own stitched picture.
     fn cover(&mut self) -> Result<Rgb>;
+    /// Another clip from the same camera with a brighter cover, to line the lenses up on
+    /// when this one is too dark.
+    fn brighter(&self) -> Option<Box<dyn Source>> {
+        None
+    }
 }
 
 /// Stitches every `every`-th photo of the clip into a new folder inside `out`, named and dated
@@ -322,24 +327,37 @@ fn lens_values(src: &mut dyn Source, dir: &Path) -> Result<Rig> {
         return Ok(r);
     }
     let cover = src.cover()?;
-    let light = (cover.px.iter().map(|v| *v as f64).sum::<f64>() / cover.px.len().max(1) as f64 / 255.0) as f32;
+    let light = lightness(&cover);
     let camera = dir.join(format!("camera-{}.json", c.lens.0));
     let best = std::fs::read(&camera).ok().and_then(|b| serde_json::from_slice::<Camera>(&b).ok());
     std::fs::create_dir_all(dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
-    let rig = match best {
-        Some(b) if light < DARK_COVER => b.rig,
-        _ => {
-            let f = src.first()?;
-            let fish = [f.rgb(0), f.rgb(1)];
-            let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)]);
-            if light >= DARK_COVER && best.is_none_or(|b| b.light < light) {
-                std::fs::write(&camera, serde_json::to_vec(&Camera { rig: r, light })?)?;
-            }
-            r
-        }
+    let rig = match (best, light < DARK_COVER) {
+        (Some(b), true) => b.rig,
+        // Too dark and nothing saved: a brighter clip from the same camera is fitted first.
+        (None, true) => match src.brighter() {
+            Some(mut other) => lens_values(other.as_mut(), dir)?,
+            None => fit_own(src, cover, light, &camera, None)?,
+        },
+        (best, false) => fit_own(src, cover, light, &camera, best)?,
     };
     std::fs::write(&own, serde_json::to_vec(&rig)?)?;
     Ok(rig)
+}
+
+/// How bright a picture is on average, 0 to 1.
+fn lightness(p: &Rgb) -> f32 {
+    (p.px.iter().map(|v| *v as f64).sum::<f64>() / p.px.len().max(1) as f64 / 255.0) as f32
+}
+
+/// Fits the clip's first frame to its cover; a bright fit better than the camera's becomes it.
+fn fit_own(src: &mut dyn Source, cover: Rgb, light: f32, camera: &Path, best: Option<Camera>) -> Result<Rig> {
+    let f = src.first()?;
+    let fish = [f.rgb(0), f.rgb(1)];
+    let r = crate::stitch::fit(crate::stitch::seed([&fish[0], &fish[1]]), &[(fish, cover)]);
+    if light >= DARK_COVER && best.is_none_or(|b| b.light < light) {
+        std::fs::write(camera, serde_json::to_vec(&Camera { rig: r, light })?)?;
+    }
+    Ok(r)
 }
 
 /// The cover as a small JPEG, for lists.
@@ -477,6 +495,25 @@ impl Source for MfSource {
     }
     fn cover(&mut self) -> Result<Rgb> {
         crate::jpeg::decode(&cover(&self.clip)?)
+    }
+    /// The brightest other clip in the same folder with lenses of the same size.
+    fn brighter(&self) -> Option<Box<dyn Source>> {
+        let dir = self.clip.path.parent()?;
+        let mut best: Option<(f32, Clip)> = None;
+        for p in crate::catalog::clips(&[dir.to_path_buf()]) {
+            if p == self.clip.path {
+                continue;
+            }
+            let Ok(c) = read(&p) else { continue };
+            if c.lens != self.clip.lens {
+                continue;
+            }
+            let Some(light) = cover(&c).ok().and_then(|b| crate::jpeg::decode(&b).ok()).map(|j| lightness(&j)) else { continue };
+            if light >= DARK_COVER && best.as_ref().is_none_or(|b| light > b.0) {
+                best = Some((light, c));
+            }
+        }
+        best.map(|(_, clip)| Box::new(MfSource { clip }) as Box<dyn Source>)
     }
 }
 
@@ -621,6 +658,8 @@ mod tests {
         firsts: Arc<AtomicUsize>,
         /// Removes the photo folders after this many frames, like a card pulled out.
         yank: Option<(u64, PathBuf)>,
+        /// A brighter clip in the same folder.
+        beside: std::cell::RefCell<Option<Box<Made>>>,
     }
 
     fn made(name: &str, frames: u64, dark: bool) -> Made {
@@ -637,6 +676,7 @@ mod tests {
             cover,
             firsts: Arc::new(AtomicUsize::new(0)),
             yank: None,
+            beside: Default::default(),
         }
     }
 
@@ -666,6 +706,9 @@ mod tests {
                 bail!("This clip has no preview to line the lenses up with.");
             }
             Ok(self.cover.clone())
+        }
+        fn brighter(&self) -> Option<Box<dyn Source>> {
+            self.beside.borrow_mut().take().map(|m| m as Box<dyn Source>)
         }
     }
 
@@ -759,6 +802,25 @@ mod tests {
         let a: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&day.clip))).unwrap()).unwrap();
         let b: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&later.clip))).unwrap()).unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_dark_clip_borrows_from_a_brighter_clip_beside_it() {
+        let _lock = crate::test_lock::heavy();
+        let d = tempfile::tempdir().unwrap();
+        let mut night = made("CAM_20261021183214_0017_D.OSV", 3, true);
+        let day = made(NAME, 3, false);
+        let day_firsts = day.firsts.clone();
+        let day_clip = day.clip.clone();
+        *night.beside.borrow_mut() = Some(Box::new(day));
+        run(&mut night, 1, SMALL, d.path()).unwrap();
+        // The bright clip's first frame was fitted, not the dark one's.
+        assert_eq!((night.firsts.load(Ordering::Relaxed), day_firsts.load(Ordering::Relaxed)), (0, 1));
+        let r: Rig = serde_json::from_slice(&std::fs::read(d.path().join("lenses").join(fit_name(&night.clip))).unwrap()).unwrap();
+        let t = crate::stitch::tests::true_rig();
+        assert!((r.lenses[0].cx - t.lenses[0].cx).abs() < 2.0, "{r:?}");
+        // And it is now the camera's, for the next dark clip.
+        assert!(d.path().join("lenses").join(format!("camera-{}.json", day_clip.lens.0)).is_file());
     }
 
     #[test]

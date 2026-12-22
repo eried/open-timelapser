@@ -361,6 +361,7 @@ fn nonsense_is_an_error_not_a_crash() {
 #[test]
 fn a_phone_records_a_move() {
     use tungstenite::Message;
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(20);
     r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
     let set = r.event("sets")["sets"][0]["id"].clone();
