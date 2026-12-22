@@ -280,13 +280,9 @@ fn preview_equals_export() {
     let out = r.dir.path().join("out");
     r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
     let done = r.wait("finished export", |v| v["state"] == "done");
-    let raw = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-ss", "1", "-i", done["report"]["path"].as_str().unwrap(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-        .output()
-        .unwrap()
-        .stdout;
-    assert_eq!(((w * h * 4) as usize, (w, h)), (raw.len(), (1080, 1920)));
-    let mean = raw.iter().zip(&px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
+    let raw = crate::export::tests::seen(std::path::Path::new(done["report"]["path"].as_str().unwrap()), 30);
+    assert_eq!(((w * h * 3) as usize, (w, h)), (raw.len(), (1080, 1920)));
+    let mean = raw.iter().zip(px.chunks(4).flat_map(|c| &c[..3])).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
     assert!(mean < 3.0, "mean difference {mean}");
 }
 
@@ -540,7 +536,7 @@ fn gap_look_renders_each_choice() {
     assert!(r.ask(json!({"op": "gap_look", "at": 9, "k": 0.5, "w": 320, "h": 180})).is_err());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 #[test]
 fn a_video_is_imported_as_a_set() {
     let r = Rig::new(0);
@@ -640,8 +636,12 @@ fn export_uses_ai_for_gaps_left_on_automatic() {
     let done = r.wait("finished export", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
     assert_eq!(done["state"], "done", "{done}");
     let path = done["report"]["path"].as_str().unwrap();
-    let raw = std::process::Command::new("ffmpeg").args(["-v", "error", "-i", path, "-vf", "scale=32:16", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
-    let reddest = raw.chunks(32 * 16 * 3).map(|f| f.chunks(3).map(|c| c[0] as f32 - c[1] as f32).sum::<f32>() / (32 * 16) as f32).fold(f32::MIN, f32::max);
+    let reddest = (0..30)
+        .map(|n| {
+            let f = crate::export::tests::seen(std::path::Path::new(path), n);
+            f.chunks(3).map(|c| c[0] as f32 - c[1] as f32).sum::<f32>() / (f.len() / 3).max(1) as f32
+        })
+        .fold(f32::MIN, f32::max);
     assert!(reddest > 120.0, "the made pictures are not in the video: {reddest}");
 }
 

@@ -23,8 +23,12 @@ struct Layer {
   info: vec4u,             // photo layer, motion layer or NONE, kind
 }
 const PI = 3.14159265359;
-// Smart fill is heavy, so only its own pipeline carries it.
+// These are slow to translate on Windows, so only pictures that use them carry them.
 override SMART: bool = false;
+override SOFT: bool = false;
+override PASSING: bool = false;
+override CLEAN: bool = false;
+override COMPARE: bool = false;
 const NONE = 0xffffffffu;
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -266,7 +270,7 @@ fn mixed(s: Spot, kind: u32) -> vec3f {
 
 // Averages neighbours that show the same thing. Moving things keep their own pixels.
 fn cleaned(s: Spot, base: vec3f) -> vec3f {
-  if (P.fx0.z <= 0.0) { return base; }
+  if (!CLEAN || P.fx0.z <= 0.0) { return base; }
   var soft = vec3f(0.0);
   for (var i = 0u; i < P.mode.y; i++) {
     if (L[i].info.z == 0u) { soft += tap(i, s, 2.5) * L[i].r[0].w; }
@@ -288,7 +292,7 @@ fn cleaned(s: Spot, base: vec3f) -> vec3f {
 // People and cars are gone from most neighbouring photos, so the middle value is the ground.
 fn without_passing(s: Spot, base: vec3f) -> vec3f {
   let ground = 1.0 - smoothstep(-0.02, 0.05, above(s.d));
-  if (P.fx0.w <= 0.0 || ground <= 0.0) { return base; }
+  if (!PASSING || P.fx0.w <= 0.0 || ground <= 0.0) { return base; }
   var v: array<vec3f, 15>;
   var n = 0u;
   for (var i = 0u; i < P.mode.y && n < 15u; i++) {
@@ -349,7 +353,7 @@ fn look(linear: vec3f) -> vec3f {
   }
   var c = without_passing(s, mixed(s, 0u));
   // Ground keeps its mirrored ground towards the edge; Soft and Soft dark are smooth throughout.
-  if (q < 1.0 && (P.fx2.y == 0.0 || P.fx2.y == 1.0 || P.fx2.y == 3.0)) {
+  if (SOFT && q < 1.0 && (P.fx2.y == 0.0 || P.fx2.y == 1.0 || P.fx2.y == 3.0)) {
     let keep = select(smoothstep(0.88, 1.0, q), smoothstep(0.35, 0.85, q), P.fx2.y == 0.0);
     c = mix(soft_fill(k0), c, keep);
   }
@@ -383,11 +387,11 @@ fn look(linear: vec3f) -> vec3f {
   if (P.fx2.y == 3.0 && q < 1.0) {
     o = mix(o * 0.12, o, smoothstep(0.5, 1.0, q));
   }
-  if (P.mode.z == 1u) {
+  if (COMPARE && P.mode.z == 1u) {
     let x = select(px.x - P.fx1.x * P.size.x, px.y - P.fx1.x * P.size.y, P.fx1.z > 0.5);
     if (x > 0.0) { o = look(mixed(s, 3u)); }
     if (abs(x) < max(1.0, max(P.size.x, P.size.y) / 900.0)) { o = vec3f(1.0); }
-  } else if (P.mode.z == 2u) {
+  } else if (COMPARE && P.mode.z == 2u) {
     o = clamp(abs(o - look(mixed(s, 3u))) * P.fx1.y, vec3f(0.0), vec3f(1.0));
   }
   let t = textureSampleLevel(overlay, clampy, px / P.size.xy, 0.0);

@@ -2,11 +2,13 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device.dart';
 import 'manager.dart';
 import 'export_sheet.dart';
 import 'panels.dart';
@@ -107,6 +109,7 @@ class _EditorState extends State<Editor> {
                   LayoutBuilder(builder: (_, c) => Transport(s, narrow: c.maxWidth < 660)),
                 ],
               );
+              if (onPhone) return _phone(m, c.biggest, panel);
               return Column(
                 children: [
                   _TopBar(s, _export, narrow: narrow),
@@ -150,6 +153,89 @@ class _EditorState extends State<Editor> {
           );
         },
       ),
+    );
+  }
+
+  /// A phone shows one lane, the one that belongs to the open panel.
+  Widget _strip() => ColoredBox(
+    color: Tone.slate,
+    child: TimelineView(s, camera: _panel == PanelKind.move, speed: _panel == PanelKind.speed, light: _panel == PanelKind.light),
+  );
+
+  Widget _picture(Model m) => m.problem == null || m.duration > 0
+      ? Preview(s)
+      : Center(
+          child: Text(m.problem!, style: TextStyle(color: Tone.fog)),
+        );
+
+  /// Upright: the picture on top, then one panel at a time, with the tabs at the thumb.
+  /// Sideways: the panel beside the picture.
+  Widget _phone(Model m, Size size, Widget? panel) {
+    final open = s.managerOpen ? PhotoManager(s) : panel;
+    final top = [
+      _TopBar(s, _export, narrow: true),
+      if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
+      const Divider(height: 1),
+    ];
+    if (size.width > size.height) {
+      return Column(
+        children: [
+          ...top,
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Padding(padding: const EdgeInsets.all(6), child: _picture(m)),
+                      ),
+                      // One row, because height is short.
+                      Row(
+                        children: [
+                          _PlayButton(s),
+                          Expanded(child: _strip()),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (open != null)
+                  SizedBox(
+                    width: s.managerOpen ? 340 : 300,
+                    child: ColoredBox(color: Tone.slate, child: open),
+                  ),
+                _rail(Axis.vertical),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    final aspect = switch (m.view['projection']) {
+      'full' => 2.0,
+      'planet' => 1.0,
+      _ => num_(m.view['aspect'], 9 / 16),
+    };
+    return Column(
+      children: [
+        ...top,
+        if (open == null)
+          Expanded(child: _picture(m))
+        else
+          // As tall as the picture needs, but never so tall that the panel has no room.
+          SizedBox(height: math.min(size.width / aspect, size.height * (size.height < 720 ? 0.32 : 0.42)), width: double.infinity, child: _picture(m)),
+        const SizedBox(height: 8),
+        Transport(s, narrow: true),
+        _strip(),
+        if (open != null)
+          Expanded(
+            child: ColoredBox(color: Tone.slate, child: open),
+          ),
+        const Divider(height: 1),
+        _rail(Axis.horizontal),
+      ],
     );
   }
 
@@ -298,9 +384,19 @@ class _TopBar extends StatelessWidget {
                   ),
           ),
           if (!narrow) const PaletteButton(),
-          IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: m.raw['undo'] == true ? () => s.run('undo') : null, icon: const Icon(Icons.undo, size: 19)),
-          IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: m.raw['redo'] == true ? () => s.run('redo') : null, icon: const Icon(Icons.redo, size: 19)),
-          const SizedBox(width: 8),
+          IconButton(
+            visualDensity: onPhone ? VisualDensity.compact : null,
+            tooltip: 'Undo (Ctrl+Z)',
+            onPressed: m.raw['undo'] == true ? () => s.run('undo') : null,
+            icon: const Icon(Icons.undo, size: 19),
+          ),
+          IconButton(
+            visualDensity: onPhone ? VisualDensity.compact : null,
+            tooltip: 'Redo (Ctrl+Y)',
+            onPressed: m.raw['redo'] == true ? () => s.run('redo') : null,
+            icon: const Icon(Icons.redo, size: 19),
+          ),
+          if (!onPhone) const SizedBox(width: 8),
           // Linking lives in the Camera panel; up here it only says a phone is connected.
           ValueListenableBuilder(
             valueListenable: s.phone,
@@ -326,8 +422,8 @@ class _TopBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               child: Row(
                 children: [
-                  Icon(Icons.crop, size: 16, color: Tone.fog),
-                  const SizedBox(width: 6),
+                  // The project's name needs the room more.
+                  if (!onPhone) ...[Icon(Icons.crop, size: 16, color: Tone.fog), const SizedBox(width: 6)],
                   Text(shape, style: const TextStyle(fontSize: 13)),
                   Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
                 ],
@@ -341,6 +437,25 @@ class _TopBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Play on its own, where there is no room for the rest. Stops a recording too.
+class _PlayButton extends StatelessWidget {
+  const _PlayButton(this.s);
+  final Session s;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: s.status,
+    builder: (context, st, _) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: IconButton.filledTonal(
+        tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
+        style: IconButton.styleFrom(backgroundColor: st.recording ? Tone.brake : Tone.ridge, foregroundColor: Tone.snow),
+        onPressed: st.recording ? s.toggleRecord : s.togglePlay,
+        icon: Icon(st.recording ? Icons.stop : (st.playing ? Icons.pause : Icons.play_arrow)),
+      ),
+    ),
+  );
 }
 
 /// Play, record and the live speed.

@@ -73,6 +73,8 @@ pub unsafe extern "C" fn otl_start(root: *const c_char, photo_w: u32, room: u32,
         // The window may sit on another card than the fastest one. Textures can only be
         // shared on the same card, so the preview goes where the window is.
         let near = if card == 0 || best.card() == card { best.clone() } else { Gpu::on(Some(card)).map_err(|e| format!("{e:#}"))? };
+        // Windows and phones take the finished picture in different orders.
+        near.warm(cfg!(windows) && card != 0);
         let emit: Emit = Arc::new(move |v| event(give(v.to_string())));
         Ok(Studio::new(root.into(), near.clone(), best, output(near, card != 0), (photo_w, photo_w / 2), room, emit))
     });
@@ -91,8 +93,32 @@ fn output(gpu: Arc<Gpu>, shared: bool) -> Box<dyn Output> {
     if shared {
         return Box::new(otl_core::viewer::Shared::new(gpu, |h, w, hh| show(h, w, hh, std::ptr::null())));
     }
+    #[cfg(target_os = "android")]
+    if !shared {
+        return Box::new(otl_core::present::Screen::new(gpu));
+    }
     let _ = shared;
     Box::new(Memory::new(gpu, |w, h, px| show(0, w, h, px.as_ptr())))
+}
+
+/// The surface the preview is drawn on, or null when it goes away.
+///
+/// # Safety
+/// Called by Java, which keeps `surface` valid during the call.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_org_opentimelapser_opentimelapser_Native_surface(env: *mut c_void, _class: *mut c_void, surface: *mut c_void) {
+    #[link(name = "android")]
+    extern "C" {
+        fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    }
+    otl_core::present::set_window(if surface.is_null() { surface } else { ANativeWindow_fromSurface(env, surface) });
+    // Something new to draw on: show the picture again.
+    if let Ok(g) = STUDIO.try_read() {
+        if let Some(s) = g.as_ref() {
+            s.viewer().again();
+        }
+    }
 }
 
 /// Runs a command and returns its answer, both JSON.
@@ -157,6 +183,25 @@ pub unsafe extern "C" fn otl_status(out: *mut OtlStatus) {
         flags: n.playing as u32 | (n.recording as u32) << 1 | (n.looking as u32) << 2 | (n.sharp as u32) << 3,
         drawn: n.drawn as u32,
     };
+}
+
+/// What a game controller on a phone does now. A null `name` means it is gone. `axes` holds the
+/// left stick, the right stick, zoom in and zoom out; `held` the buttons A, B, X, Y, left and
+/// right shoulder, menu, left and right as bits from the lowest up.
+///
+/// # Safety
+/// `name` must be null or a valid string, `axes` must point to six numbers.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn otl_pad(name: *const c_char, axes: *const f32, held: u32) {
+    use otl_core::pad::{heard, Buttons, Input};
+    if name.is_null() {
+        return heard(None);
+    }
+    let a = std::slice::from_raw_parts(axes, 6);
+    let on = |bit: u32| held >> bit & 1 != 0;
+    let buttons = Buttons { a: on(0), b: on(1), x: on(2), y: on(3), lb: on(4), rb: on(5), menu: on(6), left: on(7), right: on(8) };
+    heard(Some((text(name), Input { left: [a[0], a[1]], right: [a[2], a[3]], zoom_in: a[4], zoom_out: a[5], buttons })));
 }
 
 #[no_mangle]

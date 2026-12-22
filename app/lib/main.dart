@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'bench.dart';
 import 'controller.dart';
+import 'device.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
@@ -18,6 +21,7 @@ import 'style.dart';
 String libraryFolder([Map<String, String>? env, bool? store]) {
   final e = env ?? Platform.environment;
   if (e['OTL_LIBRARY'] case final set? when set.isNotEmpty) return set;
+  if (phoneRoot.isNotEmpty) return phoneRoot;
   // Windows deletes a Store app's AppData with the app, and the photos here may be the only ones.
   if (e['USERPROFILE'] case final home? when store ?? fromStore()) return p.join(home, 'Open Timelapser');
   final base = e['LOCALAPPDATA'] ?? e['HOME'] ?? Directory.systemTemp.path;
@@ -50,14 +54,18 @@ void saveSettings() {
   }
 }
 
+/// A phone's graphics share its memory, so it keeps fewer photos ready.
+NativeEngine startEngine() => NativeEngine.start(libraryFolder(), room: onPhone ? 24 : 64);
+
 /// Folders given on the command line are opened right away.
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  await findPlaces();
   loadSettings();
   Engine? engine;
   String? trouble;
   try {
-    engine = NativeEngine.start(libraryFolder());
+    engine = startEngine();
   } on EngineError catch (e) {
     trouble = e.message;
   } on ArgumentError {
@@ -161,11 +169,34 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     final folders = widget.args.where((a) => Directory(a).existsSync()).toList();
     if (folders.isNotEmpty) scheduleMicrotask(() => _session.scan(folders));
     if (widget.args.contains('--bench')) scheduleMicrotask(() => bench(_session));
+    if (!onPhone) return;
+    const MethodChannel('opentimelapser/pad').setMethodCallHandler((c) async {
+      final a = c.arguments as List?;
+      widget.engine.pad(a?[0] as String?, [for (final v in (a?[1] as List?) ?? const []) (v as num).toDouble()], (a?[2] as int?) ?? 0);
+    });
+    for (final l in _work) {
+      l.addListener(_tellWork);
+    }
+  }
+
+  late final List<Listenable> _work = [_session, _session.export, _session.video];
+
+  /// Long work goes on with the screen off, and the phone's notifications say how far it is.
+  void _tellWork() {
+    final (e, v) = (_session.export.value, _session.video.value);
+    if (e.running) return working(e.note ?? 'Exporting the video', part: e.progress, ask: true);
+    if (v['state'] == 'running') return working('Reading the video', part: num_(v['done']) / math.max(1, num_(v['total'])), ask: true);
+    working(_session.working);
   }
 
   @override
   void dispose() {
     _life.dispose();
+    if (onPhone) {
+      for (final l in _work) {
+        l.removeListener(_tellWork);
+      }
+    }
     _session.dispose();
     super.dispose();
   }
@@ -179,7 +210,17 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       return d;
     },
     child: SafeArea(
-      child: ListenableBuilder(listenable: _session, builder: (context, _) => _session.model == null ? Home(_session) : Editor(_session)),
+      child: ListenableBuilder(
+        listenable: _session,
+        // The phone's Back leaves the project first, then the app.
+        builder: (context, _) => PopScope(
+          canPop: _session.model == null,
+          onPopInvokedWithResult: (gone, _) {
+            if (!gone) _session.back();
+          },
+          child: _session.model == null ? Home(_session) : Editor(_session),
+        ),
+      ),
     ),
   );
 }

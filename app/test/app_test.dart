@@ -66,6 +66,17 @@ void main() {
     expect(find.byType(TimelineView), findsOneWidget);
   });
 
+  testWidgets('says that the first photo is on its way, until it is there', (t) async {
+    e.draws = false;
+    await start(t);
+    expect(find.text('Loading the first photo'), findsOneWidget);
+    e.now = const Status(duration: 3.3, photo: 10, fov: 80, drawn: 1);
+    e.emit({'event': 'edited'});
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text('Loading the first photo'), findsNothing);
+  });
+
   testWidgets('flat photos get their own shape and no 360 controls', (t) async {
     e.photos = {'is_360': false, 'width': 6000, 'height': 4000, 'fov': 74.0};
     e.edit['view'] = {...e.edit['view'] as Json, 'aspect': 1.5, 'fov': 74.0, 'pitch': 0.0};

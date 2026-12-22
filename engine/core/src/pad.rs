@@ -140,16 +140,26 @@ impl Reader {
     }
 }
 
+/// On a phone the window hears the controller, and tells us here.
+#[cfg(target_os = "android")]
+static HEARD: std::sync::Mutex<Option<(String, Input)>> = std::sync::Mutex::new(None);
+
+/// What the controller does now, or None when it is gone.
+#[cfg(target_os = "android")]
+pub fn heard(now: Option<(String, Input)>) {
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = now;
+}
+
 #[cfg(target_os = "android")]
 pub struct Reader;
 
 #[cfg(target_os = "android")]
 impl Reader {
     pub fn new() -> Option<Reader> {
-        None
+        Some(Reader)
     }
     pub fn read(&mut self) -> Option<(String, Input)> {
-        None
+        HEARD.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 

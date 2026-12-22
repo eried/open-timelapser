@@ -1,0 +1,173 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:opentimelapser/controller.dart';
+import 'package:opentimelapser/device.dart';
+import 'package:opentimelapser/editor.dart';
+import 'package:opentimelapser/main.dart';
+import 'package:opentimelapser/manager.dart';
+import 'package:opentimelapser/panels.dart';
+import 'package:opentimelapser/preview.dart';
+import 'package:opentimelapser/timeline.dart';
+
+import 'fake.dart';
+
+/// The app as it is on a phone, upright and sideways.
+void main() {
+  late FakeEngine e;
+  setUp(() {
+    e = FakeEngine();
+    onPhone = true;
+  });
+  tearDown(() => onPhone = false);
+
+  const upright = Size(411, 890), sideways = Size(890, 390), small = Size(360, 640);
+
+  Future<void> start(WidgetTester t, {Size size = upright, bool open = true}) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(App(e));
+    if (open) {
+      e.call('open', {'set': 'a'});
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+    e.calls.clear();
+  }
+
+  testWidgets('every panel fits, upright and sideways', (t) async {
+    for (final size in const [upright, sideways, small]) {
+      await start(t, size: size);
+      for (final k in PanelKind.values.skip(1)) {
+        await t.ensureVisible(find.byIcon(k.icon).last);
+        await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+        await t.pump(const Duration(milliseconds: 300));
+        final x = t.takeException();
+        expect(x, isNull, reason: '$k at $size ${x is FlutterError ? x.toStringDeep() : ''}');
+        expect(t.getSize(find.byType(Preview)).height, greaterThan(120), reason: 'the picture at $size');
+        expect(t.getSize(find.byType(SidePanel)).height, greaterThan(120), reason: '$k at $size');
+      }
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('the lane shown belongs to the open panel', (t) async {
+    await start(t);
+    TimelineView lanes() => t.widget(find.byType(TimelineView));
+    expect((lanes().camera, lanes().speed, lanes().light), (false, false, false));
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    expect((lanes().camera, lanes().speed, lanes().light), (false, true, false));
+  });
+
+  testWidgets('two fingers zoom the night, and holding a speed point removes it', (t) async {
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 20.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 1.0},
+      ],
+    };
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    final v = t.state<TimelineViewState>(find.byType(TimelineView));
+    final lane = t.getRect(find.byType(TimelineView));
+    final left = lane.left + 76;
+    await t.longPressAt(Offset(left + v.xOf(20), lane.top + 22 + 54 + 25));
+    await t.pump();
+    expect([for (final p in e.edit['speed']['points'] as List) p['f']], [60.0]);
+
+    final whole = v.range.value.$2 - v.range.value.$1;
+    final a = await t.startGesture(Offset(left + 100, lane.top + 40));
+    final b = await t.startGesture(Offset(left + 160, lane.top + 40), pointer: 9);
+    await b.moveBy(const Offset(60, 0));
+    await t.pump();
+    expect(v.range.value.$2 - v.range.value.$1, closeTo(whole / 2, 0.5));
+    await a.up();
+    await b.up();
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('Back closes the photo manager, then the project', (t) async {
+    await start(t);
+    await t.tap(find.text('Photo manager'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsNothing);
+    expect(find.byType(Editor), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(Editor), findsNothing);
+  });
+
+  testWidgets('home has one way in and the remote', (t) async {
+    await start(t, open: false);
+    await t.tap(find.text('New'));
+    await t.pumpAndSettle();
+    expect(find.text('Folder of photos'), findsOneWidget);
+    expect(find.text('Video or Osmo clip'), findsOneWidget);
+    // Either the cameras that are there, or how to connect one.
+    expect(find.byIcon(Icons.usb), findsWidgets);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Steer a computer'));
+    await t.pumpAndSettle();
+    expect(find.byType(ControllerHome), findsOneWidget);
+  });
+
+  testWidgets('photos on a card can be copied to the phone', (t) async {
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': [FakeEngine.set(card: true)],
+    });
+    await t.pump();
+    expect(t.takeException(), isNull);
+    await t.tap(find.text('2 April 2026, 22:31'));
+    await t.pumpAndSettle();
+    expect(find.text('Copy to this phone'), findsOneWidget);
+    expect(find.textContaining('computer'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('turning the phone aims the view until the move is played', (t) async {
+    const hold = EventChannel('opentimelapser/hold');
+    t.binding.defaultBinaryMessenger.setMockStreamHandler(hold, MockStreamHandler.inline(onListen: (_, sink) => sink.success([0.0, 0.0, 0.1, 0.99])));
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.move.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Turn the phone to aim'));
+    await t.pump();
+    await t.pump();
+    expect(e.made('steer').first, {'op': 'steer', 'aim': true});
+    expect(e.made('steer').last['q'], [0.0, 0.0, 0.1, 0.99]);
+    expect(find.text('Stop turning'), findsOneWidget);
+    await t.tap(find.byTooltip('Play (Space)'));
+    await t.pump();
+    expect(e.made('steer').last, {'op': 'steer', 'aim': false});
+    expect(find.text('Turn the phone to aim'), findsOneWidget);
+  });
+
+  testWidgets('a controller heard by the window reaches the engine', (t) async {
+    await start(t);
+    const pad = MethodChannel('opentimelapser/pad');
+    await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+      pad.name,
+      pad.codec.encodeMethodCall(
+        const MethodCall('pad', [
+          'Pad',
+          [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          5,
+        ]),
+      ),
+      (_) {},
+    );
+    final (name, axes, held) = e.pads.single;
+    expect((name, axes.first, axes.length, held), ('Pad', 1.0, 6, 5));
+  });
+}

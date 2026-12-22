@@ -979,6 +979,7 @@ dependencies = [
  "gilrs",
  "jpeg-encoder",
  "kamadak-exif",
+ "libc",
  "pollster",
  "qrcodegen",
  "rayon",

@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'controller.dart' show Phone;
 import 'engine.dart';
 
 double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
@@ -218,6 +219,16 @@ class Session extends ChangeNotifier {
   /// Short text about background work, or null.
   String? working;
   bool cardGone = false;
+
+  /// Pictures drawn before this project was opened, until one of its own is.
+  int? _drawnBefore;
+
+  /// Nothing of this project has been drawn yet, so the picture is black or an old one.
+  bool loading(Status st) {
+    if (st.drawn != _drawnBefore) _drawnBefore = null;
+    return _drawnBefore != null;
+  }
+
   int? selectedTake;
   Json compare = const {'mode': 'off'};
 
@@ -236,6 +247,7 @@ class Session extends ChangeNotifier {
       case 'strip':
         strips[e['set'] as String] = List<String>.from(e['files'] as List);
       case 'opened':
+        _drawnBefore = engine.status().drawn;
         compare = const {'mode': 'off'};
         selectedTake = null;
         _read(all: true);
@@ -358,6 +370,8 @@ class Session extends ChangeNotifier {
     } else if (recFrom != null) {
       recFrom = null;
       recPath.clear();
+      // Afterwards the move can be watched in peace.
+      follow(false);
     }
     if (!s.same(status.value) || s.playing || s.recording) _quiet = 0;
     status.value = s;
@@ -392,7 +406,11 @@ class Session extends ChangeNotifier {
     run('scan', {'folders': folders});
   }
 
+  /// The phone's Back: closes what is open on top, then the project.
+  void back() => managerOpen ? showManager(false) : closeProject();
+
   void closeProject() {
+    follow(false);
     run('close');
     outlining.value = false;
     model = null;
@@ -458,6 +476,8 @@ class Session extends ChangeNotifier {
   }
 
   void togglePlay() {
+    // Playing shows the planned move, not where the phone points.
+    if (!status.value.recording) follow(false);
     if (changingMoment) stopLooking();
     run('play', {'on': !status.value.playing});
   }
@@ -466,6 +486,38 @@ class Session extends ChangeNotifier {
     if (changingMoment) stopLooking();
     run('seek_photo', {'f': f});
   }
+
+  /// Turning this phone turns the view, as a phone linked to a computer does.
+  final following = ValueNotifier(false);
+  StreamSubscription<List<double>>? _held;
+
+  void follow(bool on) {
+    if (on == following.value) return;
+    following.value = on;
+    _held?.cancel();
+    _held = null;
+    if (!on) {
+      run('steer', {'aim': false});
+      return;
+    }
+    if (status.value.playing && !status.value.recording) run('play', {'on': false});
+    run('steer', {'aim': true});
+    _held = Phone.held.listen(
+      (q) {
+        run('steer', {'q': q});
+      },
+      onError: (Object e) {
+        notice.value = 'This phone can\'t tell how it is held.';
+        follow(false);
+      },
+    );
+  }
+
+  /// A finger on the picture while the phone is turned: moves and zooms on top of that.
+  void nudge(double dx, double dy, double zoom) => run('steer', {
+    'drag': [dx, dy],
+    if (zoom != 1) 'zoom': zoom,
+  });
 
   void setRate(double v) => run('rate', {'v': v});
 
@@ -556,6 +608,7 @@ class Session extends ChangeNotifier {
   @override
   void dispose() {
     _sub.cancel();
+    _held?.cancel();
     _ticker?.dispose();
     thumbs.clear();
     super.dispose();

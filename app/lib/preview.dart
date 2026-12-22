@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device.dart';
 import 'engine.dart';
 import 'panels.dart' show changes, keyHere;
 import 'session.dart';
@@ -27,7 +28,7 @@ class _PreviewState extends State<Preview> {
 
   /// Where the view is heading while a finger or the mouse is down.
   double _yaw = 0, _pitch = 0, _fov = 80;
-  double _startFov = 80;
+  double _startFov = 80, _pinch = 1;
   double _split = 0.5;
 
   Session get s => widget.session;
@@ -58,7 +59,12 @@ class _PreviewState extends State<Preview> {
     final first = _asked == Size.zero;
     _asked = pixels;
     _resize?.cancel();
-    void send() => s.run('size', {'w': pixels.width.round(), 'h': pixels.height.round()});
+    Future<void> send() async {
+      final (w, h) = (pixels.width.round(), pixels.height.round());
+      await s.engine.room(w, h);
+      if (mounted) s.run('size', {'w': w, 'h': h});
+    }
+
     if (first) {
       scheduleMicrotask(send);
     } else {
@@ -76,10 +82,16 @@ class _PreviewState extends State<Preview> {
   void _start(ScaleStartDetails d) {
     _take();
     _startFov = _fov;
+    _pinch = 1;
   }
 
   void _update(ScaleUpdateDetails d, Size box, Model m) {
     if (m.view['projection'] == 'full') return;
+    if (s.following.value) {
+      s.nudge(d.focalPointDelta.dx / box.longestSide, d.focalPointDelta.dy / box.longestSide, d.scale / _pinch);
+      _pinch = d.scale;
+      return;
+    }
     // The picked spot stays under the finger.
     final per = _fov / box.longestSide;
     _yaw -= d.focalPointDelta.dx * per / math.max(0.25, math.cos(_pitch * math.pi / 180));
@@ -117,7 +129,9 @@ class _PreviewState extends State<Preview> {
             final box = c.biggest;
             final dpr = MediaQuery.devicePixelRatioOf(context);
             // Even sizes, and never more than 4K.
-            final k = math.min(dpr, 3840 / box.longestSide);
+            var k = math.min(dpr, 3840 / box.longestSide);
+            // A phone draws about a million pixels fast enough to play smoothly.
+            if (onPhone) k = math.min(k, math.sqrt(1.0e6 / (box.width * box.height)));
             _ask(Size((box.width * k / 2).round() * 2, (box.height * k / 2).round() * 2));
             return Stack(
               fit: StackFit.expand,
@@ -129,7 +143,9 @@ class _PreviewState extends State<Preview> {
                     child: GestureDetector(
                       onScaleStart: _start,
                       onScaleUpdate: (d) => _update(d, box, m),
-                      onScaleEnd: (_) => s.lookEnded(),
+                      onScaleEnd: (_) {
+                        if (!s.following.value) s.lookEnded();
+                      },
                       child: ColoredBox(
                         color: Colors.black,
                         child: _texture == null ? const SizedBox() : Texture(textureId: _texture!, filterQuality: FilterQuality.medium),
@@ -207,6 +223,13 @@ class _PreviewState extends State<Preview> {
     final moved = m.takes.any((t) => t.enabled) || m.keys.isNotEmpty;
     return Stack(
       children: [
+        if (s.loading(st))
+          Positioned.fill(
+            child: ColoredBox(
+              color: Colors.black,
+              child: Center(child: Text('Loading the first photo', style: quiet)),
+            ),
+          ),
         if (st.recording)
           Positioned.fill(
             child: IgnorePointer(
@@ -621,7 +644,10 @@ class _OutlinerState extends State<Outliner> {
                       spacing: 8,
                       runSpacing: 4,
                       children: [
-                        const Text('Click around the mount. Drag a corner to move it. Double-click to finish.', style: TextStyle(fontSize: 12.5)),
+                        Text(
+                          onPhone ? 'Tap around the mount. Drag a corner to move it.' : 'Click around the mount. Drag a corner to move it. Double-click to finish.',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
                         if (spots.isNotEmpty) TextButton(onPressed: () => _save(corners()..removeLast()), child: const Text('Undo corner')),
                         FilledButton(onPressed: s.endOutline, child: const Text('Done')),
                       ],

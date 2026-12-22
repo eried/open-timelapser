@@ -36,7 +36,9 @@ pub trait Encoder {
 pub fn open(s: &Spec, path: &Path) -> Result<Box<dyn Encoder>> {
     #[cfg(windows)]
     return Ok(Box::new(windows::Writer::open(s, path)?));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    return Ok(Box::new(crate::ndk::Writer::open(s, path)?));
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let _ = (s, path);
         anyhow::bail!("Saving video is not available on this system yet.")

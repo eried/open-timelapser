@@ -45,10 +45,16 @@ abstract class Engine {
 
   void tick();
   void look(double yaw, double pitch, double roll, double fov);
+
+  /// What a game controller does now, where the window hears it instead of the engine.
+  void pad(String? name, List<double> axes, int held) {}
   Status status();
 
   /// The Flutter texture with the live picture, if there is one.
   Future<int?> texture();
+
+  /// Makes room for pictures of this size, before the engine is asked for them.
+  Future<void> room(int w, int h) async {}
   void stop();
 }
 
@@ -127,7 +133,7 @@ dynamic _answer(String s) {
   return r['ok'];
 }
 
-class NativeEngine implements Engine {
+class NativeEngine extends Engine {
   NativeEngine._(this._lib, this._calls)
     : _tick = _lib.lookupFunction<Void Function(), void Function()>('otl_tick', isLeaf: true),
       _look = _lib.lookupFunction<Void Function(Float, Float, Float, Float), void Function(double, double, double, double)>('otl_look', isLeaf: true),
@@ -182,10 +188,28 @@ class NativeEngine implements Engine {
   void look(double yaw, double pitch, double roll, double fov) => _look(yaw, pitch, roll, fov);
 
   @override
+  void pad(String? name, List<double> axes, int held) {
+    final f = _lib.lookupFunction<Void Function(Pointer<Utf8>, Pointer<Float>, Uint32), void Function(Pointer<Utf8>, Pointer<Float>, int)>('otl_pad');
+    final n = name?.toNativeUtf8() ?? nullptr;
+    final a = calloc<Float>(6);
+    for (var i = 0; i < 6 && i < axes.length; i++) {
+      a[i] = axes[i];
+    }
+    f(n, a, held);
+    calloc.free(a);
+    if (name != null) malloc.free(n);
+  }
+
+  @override
   Status status() {
     _read(_status);
     final s = _status.ref;
     return Status(t: s.t, duration: s.duration, photo: s.photo, rate: s.rate, yaw: s.yaw, pitch: s.pitch, roll: s.roll, fov: s.fov, flags: s.flags, drawn: s.drawn);
+  }
+
+  @override
+  Future<void> room(int w, int h) async {
+    if (Platform.isAndroid) await const MethodChannel('opentimelapser/preview').invokeMethod<void>('size', [w, h]);
   }
 
   @override

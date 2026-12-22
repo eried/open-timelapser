@@ -599,3 +599,20 @@ fn a_drawn_outline_covers_what_is_inside_it_only() {
     let o = draw(&mut r, &s, 1024, 512);
     assert!(at(&o, 512, 508)[0] > 200, "{:?}", at(&o, 512, 508));
 }
+
+/// How long each drawing program takes to get ready. Run by hand.
+#[test]
+#[ignore]
+fn programs_get_ready() {
+    for extras in [0, SMART, SOFT, PASSING, CLEAN, COMPARE] {
+        let g = Gpu::new().unwrap();
+        g.pipes();
+        let t = std::time::Instant::now();
+        g.pipes().main(false, extras);
+        eprintln!("extras {extras}: {:?}", t.elapsed());
+    }
+    let g = Gpu::new().unwrap();
+    let t = std::time::Instant::now();
+    g.pipes().lay();
+    eprintln!("trails: {:?}", t.elapsed());
+}

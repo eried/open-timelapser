@@ -4,11 +4,19 @@ import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/session.dart' show num_;
 
 /// Answers like the real engine for a set of 100 photos and keeps every command.
-class FakeEngine implements Engine {
+class FakeEngine extends Engine {
   final calls = <Json>[];
+
+  /// What a controller on a phone said.
+  final pads = <(String?, List<double>, int)>[];
+  @override
+  void pad(String? name, List<double> axes, int held) => pads.add((name, axes, held));
   final _events = StreamController<Json>.broadcast(sync: true);
   Status now = const Status(duration: 3.3, photo: 10, fov: 80);
   bool opened = false;
+
+  /// Whether the first picture comes at once.
+  bool draws = true;
   List<Json> projects = [];
   String? fail;
 
@@ -111,6 +119,7 @@ class FakeEngine implements Engine {
       case 'open':
         opened = true;
         emit({'event': 'opened'});
+        if (draws) now = Status(t: now.t, duration: now.duration, photo: now.photo, rate: now.rate, fov: now.fov, flags: now.flags, drawn: now.drawn + 1);
         emit({'event': 'ready'});
       case 'close':
         opened = false;

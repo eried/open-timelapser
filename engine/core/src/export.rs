@@ -208,6 +208,8 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         let px = (w * h) as f64 / (1080.0 * 1920.0);
         spec = Spec { w, h, codec: if big { Codec::Hevc } else { Codec::H264 }, bitrate: ((24_000_000.0 * px.powf(0.8)) as u32).clamp(6_000_000, 160_000_000), ..spec };
     }
+    #[cfg(target_os = "android")]
+    let mut spec = crate::ndk::fitting(spec);
     // The view of plain photos is kept inside them, for the shape that is really made.
     p.view.aspect = spec.w as f32 / spec.h as f32;
     let tl = Arc::new(Timeline::build_with(&p, a, &crate::ai::ready_in(job.cache), job.ai)?);
@@ -221,9 +223,10 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
 
     let make = |n: u64| -> Shot { shot(&p, &tl, a, at(n), None, Compare::Off) };
     let most = (0..total).step_by((total as usize / 200).max(1)).map(|n| make(n).frames().len()).max().unwrap_or(2) as u32;
-    let mut r = Renderer::new(gpu.clone(), size, most + 4);
+    let mut r = Renderer::new(gpu.clone(), size, most + if cfg!(target_os = "android") { 1 } else { 4 });
     r.set_lut(p.look.lut.as_deref())?;
-    let mut small = Pool::new(gpu, (2560, 1280), if p.fx.star_trails > 0 { 24 } else { 1 }, wgpu::TextureFormat::Rgba8UnormSrgb, p.fx.star_trails > 0);
+    let mut small = Pool::new(gpu, (2560, 1280), match p.fx.star_trails { 0 => 1, // A block of a trail, all needed at once.
+        _ if cfg!(target_os = "android") => 16, _ => 24 }, wgpu::TextureFormat::Rgba8UnormSrgb, p.fx.star_trails > 0);
 
     // The encoder keeps to its own thread, so drawing never waits for the disk.
     let (tx, rx) = sync_channel::<(Vec<u8>, Vec<i16>)>(3);
@@ -263,7 +266,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let mut wanted: HashMap<usize, u32> = HashMap::new();
     let mut planned = 0;
     // Each full photo is 70 MB in memory.
-    let limit = rayon::current_num_threads().clamp(2, 20);
+    let limit = rayon::current_num_threads().clamp(2, if cfg!(target_os = "android") { 4 } else { 20 });
     let get = |ids: &[usize]| -> Vec<(usize, Image)> {
         use rayon::prelude::*;
         ids.par_iter().filter_map(|&i| Some((i, preview_image(job.cache, i, (2560, 1280)).ok()?))).collect()
@@ -384,12 +387,13 @@ fn sound_for(s: Option<&audio::Sound>, offset: f32, n: u64, total: u64) -> Vec<i
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::catalog::scan;
     use crate::project::Pace;
     use crate::rot::Pose;
     use crate::synth::{frame, Scene};
+    #[cfg(not(target_os = "android"))]
     use std::process::Command;
 
     #[test]
@@ -437,10 +441,38 @@ mod tests {
             std::fs::read_dir(self.dir.path().join("out")).map_or(0, |d| d.count())
         }
     }
+    #[cfg(target_os = "android")]
+    fn probe(p: &Path, _: &str) -> String {
+        crate::ndk::probe(p)
+    }
+    #[cfg(not(target_os = "android"))]
     fn probe(p: &Path, what: &str) -> String {
         let o = Command::new("ffprobe").args(["-v", "error", "-count_frames", "-show_entries", what, "-of", "default=nw=1"]).arg(p).output().expect("ffprobe is needed for this test");
         assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// Picture `n` of a video, read by something other than what wrote it where there is such.
+    pub(crate) fn seen(p: &Path, n: u64) -> Vec<u8> {
+        #[cfg(target_os = "android")]
+        return crate::ndk::Reader::open(p, None).unwrap().next(&|k, _| k == n).unwrap().unwrap().rgba.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+        #[cfg(not(target_os = "android"))]
+        Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(p).args(["-vf", &format!("select=eq(n\\,{n})"), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout
+    }
+
+    /// Five seconds of a plain tone.
+    fn tone(p: &Path) {
+        let pcm: Vec<u8> = (0..44_100 * 5).flat_map(|i| (((i as f32 * 440.0 / 44_100.0 * std::f32::consts::TAU).sin() * 9000.0) as i16).to_le_bytes()).collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + pcm.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        for v in [16u32, 1 | 1 << 16, 44_100, 88_200, 2 | 16 << 16] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(b"data");
+        b.extend((pcm.len() as u32).to_le_bytes());
+        b.extend(pcm);
+        std::fs::write(p, b).unwrap();
     }
 
     /// A folder of plain photos from a camera that wobbles and is knocked halfway.
@@ -537,7 +569,7 @@ mod tests {
         let b = std::fs::read(&r.path).unwrap();
         assert!(b.windows(26).any(|w| w == b"<GSpherical:Spherical>true"));
         // The first video frame looks like the steady scene.
-        let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&r.path).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let raw = seen(&r.path, 0);
         let want = frame(&Scene::default(), 1280, 640);
         let mean = raw.iter().zip(&want.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / raw.len() as f32;
         assert!(raw.len() == want.px.len() && mean < 4.0, "mean difference {mean}");
@@ -560,7 +592,7 @@ mod tests {
         let r = f.go(Preset::Full360, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(r.frames, 60);
         // The fifth of twelve steps shows it.
-        let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&r.path).args(["-vf", "select=eq(n\\,20)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        let raw = seen(&r.path, 20);
         let n = (raw.len() / 3).max(1) as u64;
         let (red, green) = raw.chunks(3).fold((0u64, 0u64), |(r, g), p| (r + p[0] as u64, g + p[1] as u64));
         let (red, green) = (red / n, green / n);
@@ -572,7 +604,7 @@ mod tests {
         let mut f = fixture(12);
         f.project.pace = Pace::Length(1.5);
         let wav = f.dir.path().join("s.wav");
-        assert!(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=5"]).arg(&wav).status().unwrap().success());
+        tone(&wav);
         f.project.music.path = Some(wav.to_string_lossy().into());
         let r = f.go(Preset::Planet, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         let s = probe(&r.path, "stream=codec_name,duration");

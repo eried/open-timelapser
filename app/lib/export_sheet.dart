@@ -3,9 +3,9 @@ library;
 
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device.dart';
 import 'editor.dart' show asShot, shapeOf;
 import 'engine.dart';
 import 'session.dart';
@@ -14,6 +14,7 @@ import 'style.dart';
 /// Where videos go unless the user picks another place.
 String defaultFolder() {
   if (Platform.environment['OTL_EXPORTS'] case final set? when set.isNotEmpty) return set;
+  if (phoneMovies.isNotEmpty) return phoneMovies;
   final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
   if (home == null) return Directory.systemTemp.path;
   final v = Directory('$home${Platform.pathSeparator}Videos');
@@ -44,7 +45,7 @@ class _ExportSheetState extends State<ExportSheet> {
   }
 
   Future<void> _pick() async {
-    final d = await getDirectoryPath(initialDirectory: _folder, confirmButtonText: 'Save here');
+    final d = await pickFolder(button: 'Save here', from: _folder);
     if (d != null && mounted) setState(() => _folder = d);
   }
 
@@ -99,7 +100,7 @@ class _ExportSheetState extends State<ExportSheet> {
         Quiet('${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}.'),
         const SizedBox(height: 12),
         if (full)
-          const Quiet('The whole 360 at the photos\' own size, for reframing in DJI Studio or another app.')
+          Quiet(onPhone ? 'The whole 360, as large as this phone can save it, for reframing in another app.' : 'The whole 360 at the photos\' own size, for reframing in DJI Studio or another app.')
         else ...[
           const Text('Size', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
@@ -121,7 +122,7 @@ class _ExportSheetState extends State<ExportSheet> {
         Row(
           children: [
             Expanded(
-              child: Text('Save in $_folder', style: quiet, overflow: TextOverflow.ellipsis),
+              child: Text(_folder == phoneMovies ? 'Saves to the gallery' : 'Save in $_folder', style: quiet, overflow: TextOverflow.ellipsis),
             ),
             TextButton(onPressed: _pick, child: const Text('Change')),
           ],
@@ -192,9 +193,29 @@ class _ExportSheetState extends State<ExportSheet> {
   }
 }
 
-class _Done extends StatelessWidget {
+class _Done extends StatefulWidget {
   const _Done(this.r);
   final Json r;
+  @override
+  State<_Done> createState() => _DoneState();
+}
+
+class _DoneState extends State<_Done> {
+  Json get r => widget.r;
+
+  /// The video's address in the phone's gallery.
+  String? _address;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isAndroid) {
+      madeVideo(r['path'] as String).then((a) {
+        if (mounted) setState(() => _address = a);
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final path = r['path'] as String;
@@ -213,6 +234,10 @@ class _Done extends StatelessWidget {
               ],
             ),
           ),
+          if (_address case final a?) ...[
+            TextButton(onPressed: () => playVideo(a), child: const Text('Play')),
+            TextButton(onPressed: () => shareVideo(a), child: const Text('Share')),
+          ],
           if (Platform.isWindows) ...[
             TextButton(onPressed: () => Process.run('explorer.exe', [path]), child: const Text('Play')),
             TextButton(onPressed: () => Process.run('explorer.exe', ['/select,$path']), child: const Text('Show file')),

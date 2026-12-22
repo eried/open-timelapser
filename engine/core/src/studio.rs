@@ -235,6 +235,7 @@ impl Inner {
             }
             "import_video" => {
                 let (path, every): (PathBuf, u32) = (arg(v, "path")?, arg(v, "every")?);
+                let photos = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| self.root.join("photos"), PathBuf::from);
                 let stop = Arc::new(AtomicBool::new(false));
                 {
                     let mut g = self.importing.lock().unwrap();
@@ -252,7 +253,6 @@ impl Inner {
                             me.emit(json!({"event": "import_video", "state": "running", "done": n, "total": total}));
                         }
                     };
-                    let photos = me.root.join("photos");
                     let r = if crate::osv::is_clip(&path) {
                         crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu.clone(), &stop, &mut progress))
                     } else {
@@ -277,6 +277,7 @@ impl Inner {
                 let free = crate::tools::free_bytes(&self.root.join("photos"));
                 if crate::osv::is_clip(&path) {
                     let c = crate::osv::read(&path)?;
+                    crate::osv::check(&c)?;
                     let (w, h) = crate::osv::OUT;
                     return Ok(json!({
                         "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s, "guessed": c.guessed,
@@ -405,6 +406,12 @@ impl Inner {
             "remote" => {
                 let r = self.remote.lock().unwrap().take();
                 drop(r);
+            }
+            // Steering by hand on the phone itself, as a linked phone would.
+            "steer" => {
+                let link = Link(Arc::downgrade(self));
+                link.said(serde_json::from_value(v.clone())?);
+                return Ok(json!(link.told()));
             }
             "picture" => return self.picture(v),
             "colours" => return Ok(self.colours()),
@@ -987,6 +994,9 @@ impl Inner {
                 me.emit(json!({"event": "export", "state": "idle"}));
                 return;
             }
+            // A phone can't hold the preview's photos and the export's at once.
+            let short = cfg!(target_os = "android");
+            me.viewer.lean(short);
             let items = presets.len();
             for (k, (preset, size, name)) in presets.into_iter().enumerate() {
                 let tell = |state: &str, more: Value| {
@@ -1018,6 +1028,7 @@ impl Inner {
                     Err(e) => tell("failed", json!({"message": format!("{e:#}")})),
                 }
             }
+            me.viewer.lean(false);
             *me.export.lock().unwrap() = None;
             me.emit(json!({"event": "export", "state": "idle"}));
         });
@@ -1478,7 +1489,13 @@ fn on_card(p: &Path) -> bool {
         // 2 is removable. Some cameras show up as a fixed disk with only a DCIM folder.
         kind == 2 || (root.join("DCIM").is_dir() && !root.join("Windows").is_dir())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        // The phone's own storage is "emulated"; cards and cameras are mounted beside it.
+        let own = p.starts_with("/storage/emulated") || p.starts_with("/storage/self");
+        (p.starts_with("/storage") && !own) || p.starts_with("/mnt/media_rw")
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let _ = p;
         false
@@ -1494,10 +1511,7 @@ fn free_space(p: &Path) -> Option<u64> {
         Some(n)
     }
     #[cfg(not(windows))]
-    {
-        let _ = p;
-        None
-    }
+    crate::tools::free_bytes(p)
 }
 
 #[cfg(test)]

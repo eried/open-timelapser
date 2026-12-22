@@ -186,17 +186,32 @@ fn frames(video: &Path, f: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+pub fn info(video: &Path) -> Result<Info> {
+    Ok(crate::ndk::Reader::open(video, None)?.info)
+}
+
+#[cfg(target_os = "android")]
+fn frames(video: &Path, f: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb) -> Result<()>) -> Result<()> {
+    let mut r = crate::ndk::Reader::open(video, None)?;
+    while let Some(p) = r.next(&|_, _| true)? {
+        let px = p.rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+        f(p.n, r.info.frames.max(p.n + 1), p.at, &crate::jpeg::Rgb { w: p.w, h: p.h, px })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn info(_: &Path) -> Result<Info> {
     bail!("Reading videos is not available on this system yet.")
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn frames(_: &Path, _: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb) -> Result<()>) -> Result<()> {
     bail!("Reading videos is not available on this system yet.")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "android")))]
 mod tests {
     use super::*;
     use crate::encode::{self, Codec, Spec};

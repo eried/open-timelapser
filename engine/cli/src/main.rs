@@ -11,7 +11,8 @@ fn main() -> anyhow::Result<()> {
         Some("analyse") => analyse(&a[1], &a[2], &a[3])?,
         Some("check") => check(&a[1])?,
         Some("export") => export(&a[1..])?,
-        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache> | check <folder> | export <folder> <set stamp> <cache> <preset> <out.mp4> [<edit.json>]"),
+        Some("clip") => clip(&a[1], &a[2])?,
+        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache> | check <folder> | export <folder> <set stamp> <cache> <preset> <out.mp4> [<edit.json>] | clip <file.OSV> <folder>"),
     }
     Ok(())
 }
@@ -89,6 +90,17 @@ fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
         (serde_json::Value::Object(a), serde_json::Value::Object(b)) if !(a.len() == 1 && b.len() == 1) => b.into_iter().for_each(|(k, v)| merge(a.entry(k).or_insert(serde_json::Value::Null), v)),
         (a, b) => *a = b,
     }
+}
+
+/// Joins the two lenses of an Osmo clip into 360 photos.
+fn clip(file: &str, out: &str) -> anyhow::Result<()> {
+    let out = PathBuf::from(out);
+    let t = std::time::Instant::now();
+    let mut src = otl_core::osv::MfSource::open(file.as_ref())?;
+    let mut n = 0;
+    let dir = otl_core::osv::to_photos(&mut src, 1, otl_core::osv::OUT, &out, &out.join("lenses"), otl_core::render::Gpu::new()?, &Default::default(), &mut |k, _| n = k)?;
+    println!("{n} photos in {:.1} s: {}", t.elapsed().as_secs_f32(), dir.display());
+    Ok(())
 }
 
 /// Decodes every photo in full.

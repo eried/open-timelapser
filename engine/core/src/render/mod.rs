@@ -15,6 +15,8 @@ use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, OnceLock};
 
 pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub name: String,
@@ -60,7 +62,36 @@ impl Gpu {
         limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
         limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
-        Ok(Arc::new(Gpu { device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new() }))
+        Ok(Arc::new(Gpu { instance, adapter, device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new() }))
+    }
+
+    /// Gets the programs that draw the preview ready in the background, so the first picture
+    /// doesn't have to wait for them.
+    pub fn warm(self: &Arc<Self>, bgra: bool) {
+        for k in 0..5 {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                let p = me.pipes();
+                match k {
+                    0 => p.main(bgra, 0),
+                    1 => p.lay(),
+                    2 => p.main(bgra, SOFT),
+                    3 => p.main(bgra, COMPARE),
+                    _ => p.main(bgra, CLEAN | PASSING),
+                };
+            });
+        }
+    }
+
+    /// Makes one in the background, once.
+    fn make(self: &Arc<Self>, bgra: bool, extras: usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.pipes().making[bgra as usize].fetch_or(1 << extras, SeqCst) >> extras & 1 == 0 {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                me.pipes().main(bgra, extras);
+            });
+        }
     }
 
     fn pipes(&self) -> &Pipes {
@@ -238,15 +269,17 @@ pub fn extents(p: Projection, fov: f32, aspect: f32) -> [f32; 2] {
 }
 
 /// The drawing programs and what they share.
+/// The programs that draw. Windows takes seconds to translate the big ones, so each is made
+/// when it is first needed, or ahead of that by [`Gpu::warm`].
 struct Pipes {
-    main: wgpu::RenderPipeline,
-    /// The same for windows, which want blue first.
-    main_bgra: wgpu::RenderPipeline,
-    /// The same two with smart fill under the mount, made the first time it is used.
-    smart: std::sync::OnceLock<[wgpu::RenderPipeline; 2]>,
+    /// Draws the finished picture. By whether blue comes first, as windows want it, and which
+    /// of the slow extras it can do.
+    main: [[OnceLock<wgpu::RenderPipeline>; KINDS]; 2],
+    /// Those being made in the background, as bits.
+    making: [std::sync::atomic::AtomicU32; 2],
+    lay: OnceLock<wgpu::RenderPipeline>,
     shader: wgpu::ShaderModule,
     device: wgpu::Device,
-    lay: wgpu::RenderPipeline,
     luma: wgpu::RenderPipeline,
     chroma: wgpu::RenderPipeline,
     small_layout: wgpu::BindGroupLayout,
@@ -257,11 +290,32 @@ struct Pipes {
     shrink: wgpu::RenderPipeline,
 }
 
+/// Extras of the picture that take long to translate, as bits.
+const SMART: usize = 1;
+const SOFT: usize = 2;
+const PASSING: usize = 4;
+const CLEAN: usize = 8;
+const COMPARE: usize = 16;
+const KINDS: usize = 32;
+
 impl Pipes {
-    fn smart_pipes(&self) -> &[wgpu::RenderPipeline; 2] {
-        self.smart.get_or_init(|| {
-            let p = |f| pipeline(&self.device, &self.layout, &self.shader, "fs", f, None, &[("SMART", 1.0)]);
-            [p(wgpu::TextureFormat::Rgba8Unorm), p(wgpu::TextureFormat::Bgra8Unorm)]
+    /// One that is ready and can do at least these extras.
+    fn ready(&self, bgra: bool, extras: usize) -> Option<&wgpu::RenderPipeline> {
+        (0..KINDS).filter(|k| k & extras == extras).find_map(|k| self.main[bgra as usize][k].get())
+    }
+
+    fn main(&self, bgra: bool, extras: usize) -> &wgpu::RenderPipeline {
+        self.main[bgra as usize][extras].get_or_init(|| {
+            let f = if bgra { wgpu::TextureFormat::Bgra8Unorm } else { wgpu::TextureFormat::Rgba8Unorm };
+            pipeline(&self.device, &self.layout, &self.shader, "fs", f, None, &[("SMART", (extras & SMART) as f64), ("SOFT", (extras & SOFT) as f64), ("PASSING", (extras & PASSING) as f64), ("CLEAN", (extras & CLEAN) as f64), ("COMPARE", (extras & COMPARE) as f64)])
+        })
+    }
+
+    /// Lays photos over each other, for star trails.
+    fn lay(&self) -> &wgpu::RenderPipeline {
+        self.lay.get_or_init(|| {
+            let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+            pipeline(&self.device, &self.layout, &self.shader, "fs_trail", wgpu::TextureFormat::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max }), &[])
         })
     }
 
@@ -303,8 +357,7 @@ impl Pipes {
             ],
         });
         let small_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex(0, Dim::D2), smp(1)] });
-        let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
-        let pipe = |l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, f: &str, format, blend| pipeline(d, l, m, f, format, blend, &[]);
+        let pipe = |f: &str, format| pipeline(d, &small_layout, &small, f, format, None, &[]);
         let sampler = |u, aniso| {
             d.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: u,
@@ -317,15 +370,14 @@ impl Pipes {
         };
         use wgpu::TextureFormat as F;
         Pipes {
-            main: pipe(&layout, &shader, "fs", F::Rgba8Unorm, None),
-            main_bgra: pipe(&layout, &shader, "fs", F::Bgra8Unorm, None),
-            smart: Default::default(),
+            main: Default::default(),
+            making: Default::default(),
+            lay: Default::default(),
             device: d.clone(),
-            shader: shader.clone(),
-            lay: pipe(&layout, &shader, "fs_trail", F::Rgba8UnormSrgb, Some(wgpu::BlendState { color: max, alpha: max })),
-            luma: pipe(&small_layout, &small, "luma", F::R8Unorm, None),
-            chroma: pipe(&small_layout, &small, "chroma", F::Rg8Unorm, None),
-            shrink: pipe(&small_layout, &small, "copy", F::Rgba8UnormSrgb, None),
+            shader,
+            luma: pipe("luma", F::R8Unorm),
+            chroma: pipe("chroma", F::Rg8Unorm),
+            shrink: pipe("copy", F::Rgba8UnormSrgb),
             small_layout,
             layout,
             wrap: sampler(wgpu::AddressMode::Repeat, 8),
@@ -342,6 +394,12 @@ pub struct Renderer {
     blocks: Pool,
     trail: wgpu::Texture,
     trail_key: u64,
+    /// Shows a picture without its slow extras while those are still being made ready.
+    pub eager: bool,
+    /// The last picture went without them.
+    pub plain: bool,
+    /// Trails may be drawn smaller where speed matters more. Set before the first one.
+    pub trail_size: (u32, u32),
     lut: (Option<String>, wgpu::Texture),
     overlay: (u64, wgpu::Texture),
     /// The picture of a mount patch: which file, and its width over height (0: none).
@@ -362,6 +420,9 @@ impl Renderer {
             blocks: Pool::new(&gpu, (1, 1), 1, F::Rgba8UnormSrgb, false),
             trail: target(1, 1, F::Rgba8UnormSrgb),
             trail_key: 0,
+            trail_size: TRAIL_SIZE,
+            eager: false,
+            plain: false,
             lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
             overlay: (0, target(1, 1, F::Rgba8Unorm)),
             patch: (None, target(1, 1, F::Rgba8UnormSrgb), 0.0),
@@ -456,8 +517,12 @@ impl Renderer {
             return;
         }
         if self.trail.width() == 1 {
-            self.trail = self.gpu.texture(TRAIL_SIZE.0, TRAIL_SIZE.1, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
-            self.blocks = Pool::new(&self.gpu, TRAIL_SIZE, 40, wgpu::TextureFormat::Rgba8UnormSrgb, false);
+            self.trail = self.gpu.texture(self.trail_size.0, self.trail_size.1, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
+        }
+        // The blocks of this trail and a few to come. More room only saves work going back.
+        let room = if cfg!(target_os = "android") { (t.frames.len() / BLOCK + 3).min(40) as u32 } else { 40 };
+        if self.blocks.room() < room {
+            self.blocks = Pool::new(&self.gpu, self.trail_size, room, wgpu::TextureFormat::Rgba8UnormSrgb, false);
         }
         // Whole blocks are kept between pictures, so moving on by one photo is cheap.
         let mut loose: Vec<usize> = vec![];
@@ -511,7 +576,7 @@ impl Renderer {
     /// `filter`: which lights are kept (see [`Trail::filter`]); None keeps all, for trail pictures laid together.
     fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, filter: Option<[f32; 3]>, span: Span, clear: bool) {
         let mut p = Params::zeroed();
-        p.size = [TRAIL_SIZE.0 as f32, TRAIL_SIZE.1 as f32, 1.0, 1.0];
+        p.size = [self.trail_size.0 as f32, self.trail_size.1 as f32, 1.0, 1.0];
         p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2], 1.0]);
         p.mode[1] = l.len() as u32;
         p.span = span_of(span, [0.0; 2]);
@@ -521,7 +586,7 @@ impl Renderer {
         {
             let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
             let mut r = pass(&mut e, to, load);
-            r.set_pipeline(&self.gpu.pipes().lay);
+            r.set_pipeline(self.gpu.pipes().lay());
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..l.len() as u32);
         }
@@ -633,12 +698,23 @@ impl Renderer {
         {
             let mut r = pass(&mut e, &v, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
             let all = self.gpu.pipes();
-            let smart = s.cover > 0.0 && s.cover_shape[2] == crate::project::Fill::Smart as u32 as f32;
+            let filled = s.cover > 0.0 || p.fx5[0] > 0.0;
+            let fill = s.cover_shape[2];
+            let extras = if filled && fill == crate::project::Fill::Smart as u32 as f32 { SMART } else { 0 }
+                | if filled && [0.0, 1.0, 3.0].contains(&fill) { SOFT } else { 0 }
+                | if s.passing > 0.0 { PASSING } else { 0 }
+                | if s.cleanup > 0.0 { CLEAN } else { 0 }
+                | if matches!(s.compare.mode(), 1 | 2) { COMPARE } else { 0 };
             let bgra = to.format() == wgpu::TextureFormat::Bgra8Unorm;
-            r.set_pipeline(match (smart, bgra) {
-                (false, false) => &all.main,
-                (false, true) => &all.main_bgra,
-                (true, b) => &all.smart_pipes()[b as usize],
+            let found = all.ready(bgra, extras);
+            self.plain = found.is_none() && self.eager;
+            r.set_pipeline(match found {
+                Some(p) => p,
+                None if self.eager => {
+                    self.gpu.make(bgra, extras);
+                    all.ready(bgra, 0).unwrap_or_else(|| all.main(bgra, 0))
+                }
+                None => all.main(bgra, extras),
             });
             r.set_bind_group(0, &b, &[]);
             r.draw(0..3, 0..1);

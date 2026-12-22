@@ -4,10 +4,10 @@ library;
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_icon.dart' show writeLogo;
+import 'device.dart';
 import 'engine.dart';
 import 'histogram.dart';
 import 'phone_sheet.dart';
@@ -555,7 +555,16 @@ class _Takes extends StatelessWidget {
                   ),
                 ),
               ),
-              if (!(Platform.isAndroid || Platform.isIOS))
+              if (onPhone)
+                ValueListenableBuilder(
+                  valueListenable: s.following,
+                  builder: (context, on, _) => OutlinedButton.icon(
+                    onPressed: () => s.follow(!on),
+                    icon: Icon(Icons.screen_rotation, size: 18, color: on ? Tone.lamp : null),
+                    label: Text(on ? 'Stop turning' : 'Turn the phone to aim'),
+                  ),
+                )
+              else
                 ValueListenableBuilder(
                   valueListenable: s.phone,
                   builder: (context, linked, _) => OutlinedButton.icon(
@@ -785,7 +794,7 @@ class _Keys extends StatelessWidget {
 }
 
 /// Keyboard letters are shown only where there is a keyboard.
-String get keyHint => Platform.isAndroid || Platform.isIOS ? '' : ' (R)';
+String get keyHint => onPhone ? '' : ' (R)';
 
 /// Whether the playhead sits on a keyframe.
 bool keyHere(Session s) {
@@ -850,7 +859,7 @@ class _Pace extends StatelessWidget {
   final Session s;
   final Model m;
   static const _lengths = [7, 15, 30, 60, 90];
-  static bool get phone => Platform.isAndroid || Platform.isIOS;
+  static bool get phone => onPhone;
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -943,7 +952,7 @@ class _Speed extends StatelessWidget {
               },
             });
           }),
-          if (on) const Quiet('Drag points in the Timing lane. Double-click adds one, right-click removes it.'),
+          if (on) Quiet(onPhone ? 'Drag points in the Timing lane. Double-tap adds one, holding one removes it.' : 'Drag points in the Timing lane. Double-click adds one, right-click removes it.'),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
@@ -1002,12 +1011,8 @@ class _MusicState extends State<_Music> {
   Model get m => widget.m;
 
   Future<void> _pick() async {
-    final f = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Music', extensions: ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg']),
-      ],
-    );
-    if (f != null) s.tool('song', 'Listening for the beat', {'path': f.path});
+    final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg'], const ['audio/*']);
+    if (f != null) s.tool('song', 'Listening for the beat', {'path': f});
   }
 
   @override
@@ -1085,14 +1090,10 @@ class _Look extends StatelessWidget {
   final Model m;
 
   Future<void> _lut() async {
-    final f = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Colour table', extensions: ['cube']),
-      ],
-    );
+    final f = await pickFile('Colour table', const ['cube'], const ['*/*']);
     if (f != null)
       s.edit({
-        'look': {'lut': f.path, 'lut_amount': 1},
+        'look': {'lut': f, 'lut_amount': 1},
       });
   }
 
@@ -1775,12 +1776,8 @@ class _OwnPatch extends StatelessWidget {
           runSpacing: 6,
           children: [
             SmallButton('Picture', () async {
-              final f = await openFile(
-                acceptedTypeGroups: const [
-                  XTypeGroup(label: 'Pictures', extensions: ['png', 'jpg', 'jpeg']),
-                ],
-              );
-              if (f != null) set({'mount_picture': f.path});
+              final f = await pickFile('Pictures', const ['png', 'jpg', 'jpeg'], const ['image/png', 'image/jpeg']);
+              if (f != null) set({'mount_picture': f});
             }, icon: Icons.image_outlined),
             SmallButton('App logo', () async {
               final folder = (s.model?.raw['cache'] as String?) ?? Directory.systemTemp.path;

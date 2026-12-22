@@ -57,6 +57,7 @@ struct State {
     compare: Compare,
     tick: bool,
     dirty: bool,
+    lean: bool,
     quit: bool,
     bench: Option<Vec<[f32; 2]>>,
     /// The last picture's shot, with its first layer only, and its width over height.
@@ -98,6 +99,7 @@ impl Viewer {
             compare: Compare::Off,
             tick: false,
             dirty: false,
+            lean: false,
             quit: false,
             bench: None,
             shown: None,
@@ -196,6 +198,18 @@ impl Viewer {
             s.dirty = true;
         })
     }
+    /// Lets go of most photos kept ready, while something else needs the memory. Star trails and
+    /// the sharpest picture come back afterwards.
+    pub fn lean(&self, on: bool) {
+        self.with(|s| {
+            s.lean = on;
+            s.dirty = true;
+        })
+    }
+    /// Draws the same picture once more, for a window that lost it.
+    pub fn again(&self) {
+        self.with(|s| s.dirty = true)
+    }
     pub fn compare(&self, c: Compare) {
         self.with(|s| {
             s.compare = c;
@@ -266,6 +280,25 @@ struct Painter {
     /// Answers for an older scene are thrown away.
     turn: u64,
     size: (u32, u32),
+    /// The size and number of photos kept, and whether there are fewer now.
+    store: ((u32, u32), u32),
+    lean: bool,
+}
+
+/// Photos kept while memory is short.
+const FEW: u32 = 6;
+
+/// Full-size photos kept for the sharp picture. Each takes about 90 MB.
+const BIG: u32 = if cfg!(target_os = "android") { 3 } else { 9 };
+
+fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
+    let mut r = Renderer::new(gpu.clone(), size, room);
+    r.eager = true;
+    if cfg!(target_os = "android") {
+        // Live trails lay many photos over each other for every picture.
+        r.trail_size = (1280, 640);
+    }
+    r
 }
 
 const IDLE: Duration = Duration::from_millis(180);
@@ -273,7 +306,7 @@ const IDLE: Duration = Duration::from_millis(180);
 impl Painter {
     fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, link: Arc<(Mutex<State>, Condvar)>, size: (u32, u32), room: u32, tap: Arc<Mutex<Tap>>) -> Painter {
         Painter {
-            r: Renderer::new(gpu.clone(), size, room),
+            r: renderer(&gpu, size, room),
             gpu,
             out,
             link,
@@ -288,6 +321,8 @@ impl Painter {
             broken: HashSet::new(),
             turn: 0,
             size: (0, 0),
+            store: (size, room),
+            lean: false,
         }
     }
 
@@ -300,7 +335,7 @@ impl Painter {
         let mut lut = None;
         loop {
             let begun;
-            let (scene, aim, t, size, compare, playing, rate);
+            let (scene, aim, t, size, compare, playing, rate, lean);
             {
                 let (m, c) = (&self.link.0, &self.link.1);
                 let mut s = m.lock().unwrap();
@@ -368,7 +403,17 @@ impl Painter {
                     }
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
-                (scene, aim, t, size, compare, playing, rate) = (sc, s.aim, s.now.t, s.size, s.compare, s.now.playing, s.now.rate);
+                (scene, aim, t, size, compare, playing, rate, lean) = (sc, s.aim, s.now.t, s.size, s.compare, s.now.playing, s.now.rate, s.lean);
+            }
+
+            if self.lean != lean {
+                self.lean = lean;
+                // The old store goes before the new one comes.
+                self.r = Renderer::new(self.gpu.clone(), (1, 1), 1);
+                self.r = renderer(&self.gpu, self.store.0, if lean { FEW } else { self.store.1 });
+                (self.big, self.small, lut) = (None, None, None);
+                self.turn += 1;
+                self.loading.clear();
             }
 
             if self.size != size {
@@ -387,9 +432,12 @@ impl Painter {
                 }
                 self.big = None;
             }
-            let s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
+            let mut s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
+            if lean {
+                s.trail = None;
+            }
             self.link.0.lock().unwrap().shown = Some((Shot { layers: s.layers.iter().take(1).cloned().collect(), trail: None, ..s.clone() }, size.0 as f32 / size.1.max(1) as f32));
-            let want_sharp = !playing && still.elapsed() >= IDLE;
+            let want_sharp = !playing && !lean && still.elapsed() >= IDLE;
             let trail = s.trail.as_ref().map_or(vec![], |tr| self.r.trail_needs(tr));
             // Long trails that start from nothing are drawn at once instead, with a pause.
             let smooth = playing && trail.len() + 16 < self.r.photos.room() as usize;
@@ -406,7 +454,7 @@ impl Painter {
                     use rayon::prelude::*;
                     ids.par_iter().filter_map(|&i| Some((i, preview_image(&cache, i, (2560, 1280)).ok()?))).collect()
                 };
-                let small = self.small.get_or_insert_with(|| Pool::new(&self.gpu, (2560, 1280), 24, wgpu::TextureFormat::Rgba8UnormSrgb, true));
+                let small = self.small.get_or_insert_with(|| Pool::new(&self.gpu, (2560, 1280), if cfg!(target_os = "android") { 16 } else { 24 }, wgpu::TextureFormat::Rgba8UnormSrgb, true));
                 self.r.draw_trail(tr, small, &get);
             }
             let full = want_sharp && self.big_ready(&s);
@@ -418,6 +466,7 @@ impl Painter {
                 r.set_overlay(0, || (1, 1, vec![0; 4]));
             }
             // With none of its photos here yet, the last picture stays up.
+            let mut plain = false;
             let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
             if ready {
                 if let Err(e) = self.out.show(&mut |to| {
@@ -425,6 +474,7 @@ impl Painter {
                 }) {
                     note(Note::Trouble(format!("{e:#}")));
                 }
+                plain = r.plain;
                 // About 15 a second are enough for a phone.
                 let (phone, colours) = {
                     let t = self.tap.lock().unwrap();
@@ -459,7 +509,8 @@ impl Painter {
                 b.push([begun.elapsed().as_secs_f32() * 1000.0, shown.elapsed().as_secs_f32() * 1000.0]);
             }
             shown = Instant::now();
-            sharp = full || (want_sharp && !self.loading.iter().any(|l| l.0 == 1));
+            // A picture without its extras is drawn again until they are there.
+            sharp = !plain && (full || (want_sharp && !self.loading.iter().any(|l| l.0 == 1)));
         }
     }
 
@@ -541,11 +592,12 @@ impl Painter {
             }
         }
         let ids = s.frames();
-        if full && ids.len() <= 8 && s.flows().is_empty() && s.trail.is_none() {
+        if full && ids.len() < BIG as usize && s.flows().is_empty() && s.trail.is_none() {
             let Some(f) = c.project.set.files.get(ids[0]).or(c.project.set.files.first()) else { return };
             let size = (f.width, f.height);
             if size.0 as usize > self.r.photos.size().0 as usize && self.big.as_ref().is_none_or(|b| b.photos.size() != size) {
-                let mut b = Renderer::new(self.gpu.clone(), size, 9);
+                let mut b = Renderer::new(self.gpu.clone(), size, BIG);
+                b.eager = true;
                 let _ = b.set_lut(c.project.look.lut.as_deref());
                 self.big = Some(b);
             }

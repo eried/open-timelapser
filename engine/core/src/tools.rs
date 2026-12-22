@@ -25,7 +25,16 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     Some(free)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let at = dir.ancestors().find(|p| p.exists())?;
+    let at = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs64 = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs64(at.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn free_bytes(_: &Path) -> Option<u64> {
     None
 }

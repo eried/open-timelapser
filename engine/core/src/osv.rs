@@ -496,12 +496,91 @@ fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) 
     }
 }
 
-#[cfg(not(windows))]
+/// Both lens videos read in step: `f` gets every `every`-th pair and says whether to go on.
+#[cfg(target_os = "android")]
+fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    use crate::ndk::{streams, Reader};
+    let every = every.max(1);
+    let s = streams(path, "video/hevc")?;
+    if s.len() < 2 {
+        bail!("This clip's lens videos could not be found.");
+    }
+    let open = |i: usize| Reader::open(path, Some(i)).context("This phone can't read this clip's lens videos.");
+    let mut a = open(s[0])?;
+    if let Ok(mut b) = open(s[1]) {
+        let keep = |n: u64, _| n % every == 0;
+        while let (Some(x), Some(y)) = (a.next(&keep)?, b.next(&keep)?) {
+            if !f(x.n, Fish { w: x.w as u32, h: x.h as u32, bgra: false, px: [x.rgba, y.rgba] })? {
+                break;
+            }
+        }
+        return Ok(());
+    }
+    drop(a);
+    in_turns(path, [s[0], s[1]], every, f)
+}
+
+/// Some phones decode only one video this large at a time, so there the lenses take turns.
+#[cfg(target_os = "android")]
+fn in_turns(path: &Path, s: [usize; 2], every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    use crate::ndk::{times, Picture, Reader};
+    let (ta, tb) = (times(path, s[0])?, times(path, s[1])?);
+    let wanted: Vec<usize> = (0..ta.len().min(tb.len())).step_by(every as usize).collect();
+    // Each picture takes 60 MB while it waits for the other lens.
+    for turn in wanted.chunks(TURN) {
+        let read = |stream: usize, t: &[std::time::Duration], got: &mut dyn FnMut(usize, Picture) -> Result<bool>| -> Result<()> {
+            let mut r = Reader::open(path, Some(stream))?;
+            r.seek(t[turn[0]]);
+            for &n in turn {
+                let Some(p) = r.next(&|_, at| at == t[n])? else { bail!("A picture of this clip could not be read.") };
+                if !got(n, p)? {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        let mut first = std::collections::VecDeque::new();
+        read(s[0], &ta, &mut |_, p| {
+            first.push_back(p);
+            Ok(true)
+        })?;
+        let mut on = true;
+        read(s[1], &tb, &mut |n, p| {
+            let x: Picture = first.pop_front().context("a picture went missing")?;
+            on = f(n as u64, Fish { w: x.w as u32, h: x.h as u32, bgra: false, px: [x.rgba, p.rgba] })?;
+            Ok(on)
+        })?;
+        if !on {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// How many pictures of one lens are read before the other gets its turn.
+#[cfg(target_os = "android")]
+const TURN: usize = 10;
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn pairs(_: &Path, _: u64, _: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
     bail!("Reading .OSV clips is not available on this system yet.")
 }
 
-/// A real clip read through Windows' video decoders.
+/// Says in plain words when this device can't decode the clip, before anything is started.
+pub fn check(c: &Clip) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        let s = crate::ndk::streams(&c.path, "video/hevc")?;
+        let Some(&s) = s.first() else { bail!("This clip's lens videos could not be found.") };
+        if crate::ndk::Reader::open(&c.path, Some(s)).is_err() {
+            bail!("This phone's video chip can't read clips this large. Convert it with Open Timelapser on a computer, then bring the photos here.");
+        }
+    }
+    let _ = c;
+    Ok(())
+}
+
+/// A real clip read through the system's video decoders.
 pub struct MfSource {
     clip: Clip,
 }
@@ -1053,6 +1132,54 @@ mod tests {
             let first = crate::jpeg::decode(&std::fs::read(&files[0]).unwrap()).unwrap();
             std::fs::write(to, crate::jpeg::encode(&first.resize(1920, 960).px, 1920, 960, 90).unwrap()).unwrap();
         }
+    }
+
+    /// Run on a phone with OTL_OSV naming a real clip and OTL_SMALL its lens videos, made small
+    /// enough for any phone. Turns give the same pictures as both at once, and whole photos.
+    #[cfg(target_os = "android")]
+    #[test]
+    #[ignore]
+    fn lenses_in_turns() {
+        struct Small(MfSource, PathBuf);
+        impl Source for Small {
+            fn clip(&self) -> &Clip {
+                self.0.clip()
+            }
+            fn frames(&mut self, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<()>) -> Result<()> {
+                in_turns(&self.1, [0, 1], every, &mut |k, x| f(k, x).map(|()| true))
+            }
+            fn first(&mut self) -> Result<Fish> {
+                let mut got = None;
+                pairs(&self.1, 1, &mut |_, x| {
+                    got = Some(x);
+                    Ok(false)
+                })?;
+                got.context("nothing")
+            }
+            fn cover(&mut self) -> Result<Rgb> {
+                self.0.cover()
+            }
+        }
+        let (clip, small) = (std::env::var("OTL_OSV").unwrap(), PathBuf::from(std::env::var("OTL_SMALL").unwrap()));
+        for every in [1, 5] {
+            let (mut a, mut b) = (vec![], vec![]);
+            pairs(&small, every, &mut |k, x| {
+                a.push((k, x.px));
+                Ok(true)
+            })
+            .unwrap();
+            in_turns(&small, [0, 1], every, &mut |k, x| {
+                b.push((k, x.px));
+                Ok(true)
+            })
+            .unwrap();
+            assert!(!a.is_empty() && a == b, "{} and {} pictures", a.len(), b.len());
+        }
+        let out = PathBuf::from(std::env::var("OTL_OUT").unwrap());
+        let mut src = Small(MfSource::open(Path::new(&clip)).unwrap(), small);
+        let t = std::time::Instant::now();
+        let dir = to_photos(&mut src, 1, OUT, &out, &out.join("lenses"), gpu(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        println!("{} photos in {:.1} s", std::fs::read_dir(dir).unwrap().count(), t.elapsed().as_secs_f32());
     }
 
     /// Run with OTL_OSV naming a real clip.

@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
@@ -20,7 +21,6 @@ final _photos = 54.0;
 final _camera = 46.0;
 final _speed = 50.0;
 final _light = 54.0;
-final timelineHeight = _ruler + _photos + _camera + _speed + _light + 4;
 
 /// Speeds shown in the lane, as powers of two.
 final _low = -3.0, _high = 3.0;
@@ -28,8 +28,11 @@ final _low = -3.0, _high = 3.0;
 enum _Grab { none, seek, from, to, point, pan, compare, trimFrom, trimTo, slide }
 
 class TimelineView extends StatefulWidget {
-  const TimelineView(this.session, {super.key});
+  const TimelineView(this.session, {super.key, this.camera = true, this.speed = true, this.light = true});
   final Session session;
+
+  /// Which lanes to show under the photos. A phone shows only the one being worked on.
+  final bool camera, speed, light;
   @override
   State<TimelineView> createState() => TimelineViewState();
 }
@@ -50,6 +53,17 @@ class TimelineViewState extends State<TimelineView> {
   static final closest = 2.0;
 
   Session get s => widget.session;
+
+  double get camera => widget.camera ? _camera : 0;
+  double get speed => widget.speed ? _speed : 0;
+  double get light => widget.light ? _light : 0;
+  double get _speedY => _ruler + _photos + camera;
+
+  /// Fingers cover more than a pointer does.
+  double get _reach => onPhone ? 2.2 : 1;
+
+  /// Where the fingers are. Two of them zoom and slide the night.
+  final _fingers = <int, Offset>{};
 
   double get _span => range.value.$2 - range.value.$1;
   double xOf(double f) => (f - range.value.$1) / _span * _width;
@@ -83,14 +97,13 @@ class TimelineViewState extends State<TimelineView> {
   static double speedOf(double h, double y) => math.pow(2, _low + (1 - (y / h).clamp(0.0, 1.0)) * (_high - _low)).toDouble();
 
   bool get _speedOn => s.model?.speed['enabled'] == true;
-  static final _speedY = _ruler + _photos + _camera;
 
   int _pointAt(Offset p) {
-    if (!_speedOn || p.dy < _speedY || p.dy > _speedY + _speed) return -1;
+    if (!_speedOn || !widget.speed || p.dy < _speedY || p.dy > _speedY + _speed) return -1;
     final pts = _points;
     for (var i = 0; i < pts.length; i++) {
       final o = Offset(xOf(num_(pts[i]['f'])), _speedY + speedTop(_speed, num_(pts[i]['speed'], 1)));
-      if ((o - p).distance < 12) return i;
+      if ((o - p).distance < 12 * _reach) return i;
     }
     return -1;
   }
@@ -99,6 +112,12 @@ class TimelineViewState extends State<TimelineView> {
     final m = s.model;
     if (m == null) return;
     final p = e.localPosition;
+    _fingers[e.pointer] = p;
+    if (_fingers.length > 1) {
+      _up(e);
+      _fingers[e.pointer] = p;
+      return;
+    }
     if (e.buttons == kMiddleMouseButton) {
       _grab = _Grab.pan;
       return;
@@ -117,7 +136,7 @@ class TimelineViewState extends State<TimelineView> {
       _point = i;
       return;
     }
-    if (compareWith case final w? when p.dy < _ruler && (p.dx - xOf(w.toDouble())).abs() < 10) {
+    if (compareWith case final w? when p.dy < _ruler && (p.dx - xOf(w.toDouble())).abs() < 10 * _reach) {
       _grab = _Grab.compare;
       return;
     }
@@ -126,9 +145,9 @@ class TimelineViewState extends State<TimelineView> {
       if (t != null) {
         final (a, b) = (xOf(t.from), xOf(t.to));
         final y = p.dy - _ruler - _photos;
-        final grab = (p.dx - a).abs() < 7
+        final grab = (p.dx - a).abs() < 7 * _reach
             ? _Grab.trimFrom
-            : (p.dx - b).abs() < 7
+            : (p.dx - b).abs() < 7 * _reach
             ? _Grab.trimTo
             : p.dx > a && p.dx < b && y < 20
             ? _Grab.slide
@@ -143,7 +162,7 @@ class TimelineViewState extends State<TimelineView> {
     }
     if (p.dy < _ruler + _photos) {
       final (a, b) = (xOf(m.from - 0.5), xOf(m.to - 0.5));
-      if ((p.dx - a).abs() < 8 || (p.dx - b).abs() < 8) {
+      if ((p.dx - a).abs() < 8 * _reach || (p.dx - b).abs() < 8 * _reach) {
         _grab = (p.dx - a).abs() < (p.dx - b).abs() ? _Grab.from : _Grab.to;
         return;
       }
@@ -163,6 +182,10 @@ class TimelineViewState extends State<TimelineView> {
   void _move(PointerMoveEvent e) {
     final m = s.model;
     if (m == null) return;
+    if (_fingers.length > 1) {
+      _pinch(e);
+      return;
+    }
     final x = e.localPosition.dx;
     final f = photoAt(x);
     switch (_grab) {
@@ -194,6 +217,16 @@ class TimelineViewState extends State<TimelineView> {
           'speed': {'points': pts},
         }, label: 'speed point');
     }
+  }
+
+  void _pinch(PointerMoveEvent e) {
+    final other = _fingers.entries.where((f) => f.key != e.pointer).first.value;
+    final was = _fingers[e.pointer]!;
+    final now = _fingers[e.pointer] = e.localPosition;
+    final (before, after) = ((was.dx - other.dx).abs(), (now.dx - other.dx).abs());
+    // Fingers nearly above each other say nothing about zooming.
+    if (before > 24 && after > 24) zoom(before / after, other.dx);
+    if (before <= 24 || after <= 24) pan((was.dx - now.dx) / 2 / _width * _span);
   }
 
   /// Trims or slides the grabbed take. The recording itself never changes.
@@ -228,6 +261,18 @@ class TimelineViewState extends State<TimelineView> {
     if (_grab case _Grab.point || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
     _take = null;
     _grab = _Grab.none;
+    _fingers.remove(e.pointer);
+  }
+
+  /// Holding a point removes it, as a right-click does.
+  void _hold(LongPressStartDetails d) {
+    final i = _pointAt(d.localPosition);
+    if (i < 0) return;
+    _grab = _Grab.none;
+    HapticFeedback.mediumImpact();
+    s.edit({
+      'speed': {'points': _points..removeAt(i)},
+    });
   }
 
   void _doubleTap(TapDownDetails d) {
@@ -266,12 +311,14 @@ class TimelineViewState extends State<TimelineView> {
           _count = m.count;
           _fit();
         }
+        // On its own the strip of photos needs no name, and gets the whole width.
+        final bare = onPhone && !widget.camera && !widget.speed && !widget.light;
         return SizedBox(
-          height: timelineHeight,
+          height: _ruler + _photos + camera + speed + light + 4,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(width: _names, child: _labels(m)),
+              if (!bare) SizedBox(width: _names, child: _labels(m)),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, c) {
@@ -286,6 +333,7 @@ class TimelineViewState extends State<TimelineView> {
                         behavior: HitTestBehavior.opaque,
                         onDoubleTapDown: _doubleTap,
                         onDoubleTap: () {},
+                        onLongPressStart: onPhone ? _hold : null,
                         child: ClipRect(
                           child: Stack(
                             fit: StackFit.expand,
@@ -352,9 +400,9 @@ class TimelineViewState extends State<TimelineView> {
           ),
         ),
         name('Photos', _photos, Tone.fog),
-        name('Framing', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
-        name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
-        name('Light', _light, Tone.aurora),
+        if (widget.camera) name('Framing', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
+        if (widget.speed) name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
+        if (widget.light) name('Light', _light, Tone.aurora),
       ],
     );
   }
@@ -386,7 +434,7 @@ class _Head extends CustomPainter {
     final x = v.xOf(st.photo);
     final c = st.recording ? Tone.brake : Tone.lamp;
     // The move being recorded grows in the Camera lane, with where it points.
-    if (v.s.recFrom case final from? when st.recording) {
+    if (v.s.recFrom case final from? when st.recording && v.camera > 0) {
       final top = _ruler + _photos + 4, h = _camera - 8;
       final r = Rect.fromLTRB(v.xOf(from), top, math.max(x, v.xOf(from) + 2), top + h);
       canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(4)), Paint()..color = Tone.brake.withValues(alpha: 0.22));
@@ -472,7 +520,7 @@ class _Lanes extends CustomPainter {
       ..strokeWidth = 1;
 
     var y = _ruler;
-    for (final h in [_photos, _camera, _speed, _light]) {
+    for (final h in [_photos, v.camera, v.speed, v.light]) {
       canvas.drawLine(Offset(0, y), Offset(w, y), line);
       y += h;
     }
@@ -482,11 +530,11 @@ class _Lanes extends CustomPainter {
     _strip(canvas, w, m, f, first, last);
     canvas.save();
     canvas.translate(0, _ruler + _photos);
-    _moves(canvas, w, m);
-    canvas.translate(0, _camera);
-    _speeds(canvas, w, m);
-    canvas.translate(0, _speed);
-    _lights(canvas, w, f, first, last);
+    if (v.camera > 0) _moves(canvas, w, m);
+    canvas.translate(0, v.camera);
+    if (v.speed > 0) _speeds(canvas, w, m);
+    canvas.translate(0, v.speed);
+    if (v.light > 0) _lights(canvas, w, f, first, last);
     canvas.restore();
 
     // Outside the chosen section.

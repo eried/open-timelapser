@@ -4,10 +4,11 @@ library;
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
+import 'controller.dart' show ControllerHome;
+import 'device.dart';
 import 'engine.dart';
 import 'main.dart' show saveSettings;
 import 'session.dart';
@@ -28,15 +29,6 @@ String dayOf(Json set) {
 
 String thousands(int n) => '$n'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => ',');
 
-/// Drives with photos from a camera on them.
-List<String> cards() {
-  if (!Platform.isWindows) return const [];
-  return [
-    for (final c in 'DEFGHIJKLMNOPQRSTUVWXYZ'.split(''))
-      if (Directory('$c:/DCIM').existsSync()) '$c:/DCIM',
-  ];
-}
-
 class Home extends StatefulWidget {
   const Home(this.session, {super.key});
   final Session session;
@@ -45,36 +37,106 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  List<String> _cards = const [];
+  List<Drive> _cards = const [];
   Session get s => widget.session;
 
   @override
   void initState() {
     super.initState();
-    if (!kIsWeb) _look();
+    _look();
+    onDrives(_look);
   }
 
-  void _look() {
+  @override
+  void dispose() {
+    onDrives(null);
+    super.dispose();
+  }
+
+  Future<void> _look() async {
+    var found = const <Drive>[];
     try {
-      _cards = cards();
+      found = await drives();
     } on FileSystemException {
-      _cards = const [];
+      // A drive that went away while being looked at.
+    }
+    if (mounted) setState(() => _cards = found);
+  }
+
+  /// A phone reads folders only after its user allowed it. Says whether it may.
+  Future<bool> _allowed() async {
+    if (await mayRead()) return true;
+    if (!mounted) return false;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Let the app read your photos'),
+        content: const Text('Timelapses are whole folders of photos, on the phone or on a camera card. Android has one switch for that, called All files access. The app uses it only for the folders you open and the photos you import.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open settings')),
+        ],
+      ),
+    );
+    if (go == true) await askToRead();
+    return false;
+  }
+
+  Future<T?> _asked<T>(Future<T?> Function() ask) async {
+    try {
+      return await ask();
+    } on PlatformException catch (e) {
+      s.notice.value = e.message;
+      return null;
     }
   }
 
   Future<void> _pick() async {
-    final d = await getDirectoryPath(confirmButtonText: 'Open');
+    if (!await _allowed()) return;
+    final d = await _asked(pickFolder);
     if (d != null) s.scan([d]);
   }
 
   Future<void> _video() async {
-    final f = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Videos and camera clips', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv', 'OSV']),
-      ],
-      confirmButtonText: 'Open',
+    if (!await _allowed()) return;
+    // Phones don't know .OSV clips as videos, so any file can be picked there.
+    final f = await _asked(() => pickFile('Videos and camera clips', const ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv', 'OSV'], const ['*/*'], button: 'Open'));
+    if (f != null && mounted) await VideoImport.show(context, s, f);
+  }
+
+  Future<void> _card(Drive d) async {
+    if (await _allowed()) s.scan([d.path]);
+  }
+
+  /// Everything a new timelapse can come from.
+  Future<void> _new() async {
+    final go = await showModalBottomSheet<VoidCallback>(
+      context: context,
+      backgroundColor: Tone.slate,
+      builder: (c) {
+        Widget row(IconData i, String name, String note, VoidCallback? f) => ListTile(
+          leading: Icon(i, color: f == null ? Tone.fog : Tone.lamp),
+          title: Text(name),
+          subtitle: Text(note, style: quiet),
+          enabled: f != null,
+          onTap: () => Navigator.pop(c, f),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              row(Icons.folder_open, 'Folder of photos', 'On this phone', _pick),
+              row(Icons.movie_outlined, 'Video or Osmo clip', 'Turned into photos', _video),
+              for (final d in _cards) row(Icons.usb, d.name, 'Connected', () => _card(d)),
+              if (_cards.isEmpty) row(Icons.usb, 'Camera or card reader', 'Plug it into the USB-C port. If a camera asks, choose file transfer.', null),
+              const SizedBox(height: 10),
+            ],
+          ),
+        );
+      },
     );
-    if (f != null && mounted) await VideoImport.show(context, s, f.path);
+    go?.call();
   }
 
   /// The sets not opened before, and how many were.
@@ -87,22 +149,119 @@ class _HomeState extends State<Home> {
     return (found, all.length - found.length);
   }
 
+  Widget _header(BuildContext context) => Row(
+    children: [
+      const Expanded(child: Wordmark()),
+      const PaletteButton(),
+      if (onPhone)
+        IconButton(
+          tooltip: 'Steer a computer',
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ControllerHome())),
+          icon: Icon(Icons.settings_remote_outlined, size: 20, color: Tone.fog),
+        ),
+    ],
+  );
+
+  Widget _phoneCard(Drive d) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+    decoration: BoxDecoration(color: Tone.slate, borderRadius: BorderRadius.circular(7)),
+    child: Row(
+      children: [
+        Icon(Icons.usb, color: Tone.lamp),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(d.name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              Text('Connected', style: quiet),
+            ],
+          ),
+        ),
+        SmallButton('Import', s.scanning ? null : () => _card(d)),
+      ],
+    ),
+  );
+
+  /// What a look found, the camera's clips and the projects, in this order.
+  List<Widget> _lists() => [
+    if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
+    if (s.sets case final all?) ...[
+      // A timelapse opened before is under Recent, with its edit, not here again.
+      for (final (found, known) in [_split(all)]) ...[
+        const SizedBox(height: 30),
+        Text(
+          all.isEmpty
+              ? 'No timelapses here'
+              : found.isEmpty
+              ? 'Nothing new here'
+              : '${found.length} new ${found.length == 1 ? 'timelapse' : 'timelapses'} found',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        ),
+        if (all.isEmpty) const Quiet('A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'),
+        if (known > 0) Quiet(known == 1 ? 'One you opened before is under Recent.' : '$known you opened before are under Recent.'),
+        const SizedBox(height: 8),
+        for (final f in found) _Found(s, f),
+      ],
+    ],
+    if (s.clips.isNotEmpty) ...[
+      const SizedBox(height: 30),
+      const Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+      const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
+      const SizedBox(height: 8),
+      for (final c in s.clips) _Clip(s, c),
+    ],
+    if (s.projects.isNotEmpty) ...[
+      const SizedBox(height: 34),
+      const Text('Recent', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 10),
+      for (final p in s.projects) _Recent(s, p),
+    ],
+  ];
+
+  Widget _phone(BuildContext context) => Stack(
+    children: [
+      ListView(
+        // The last project can be scrolled clear of the button.
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 96),
+        children: [
+          _header(context),
+          const SizedBox(height: 12),
+          for (final d in _cards) _phoneCard(d),
+          if (s.projects.isEmpty && s.sets == null && s.clips.isEmpty && !s.scanning)
+            Padding(
+              padding: const EdgeInsets.only(top: 40),
+              child: Text('Press New and pick a folder of timelapse photos, 360 or flat.', style: TextStyle(color: Tone.fog, fontSize: 15)),
+            ),
+          ..._lists(),
+        ],
+      ),
+      Positioned(
+        right: 18,
+        bottom: 18,
+        child: FloatingActionButton.extended(
+          backgroundColor: Tone.lamp,
+          foregroundColor: onLamp,
+          onPressed: s.scanning ? null : _new,
+          icon: const Icon(Icons.add),
+          label: const Text('New'),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: s,
-      builder: (context, _) => Center(
+      builder: (context, _) => onPhone ? _phone(context) : Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1060),
           child: ListView(
             padding: const EdgeInsets.fromLTRB(28, 40, 28, 28),
             children: [
-              const Row(
-                children: [
-                  Expanded(child: Wordmark()),
-                  PaletteButton(),
-                ],
-              ),
+              _header(context),
               const SizedBox(height: 4),
               Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
               const SizedBox(height: 20),
@@ -115,45 +274,14 @@ class _HomeState extends State<Home> {
                     OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
                   for (final c in _cards)
                     OutlinedButton.icon(
-                      onPressed: s.scanning ? null : () => s.scan([c]),
+                      onPressed: s.scanning ? null : () => _card(c),
                       icon: const Icon(Icons.sd_card_outlined, size: 18),
-                      label: Text('Camera on ${c.substring(0, 2)}'),
+                      label: Text(c.name),
                     ),
-                  ListIcon(Icons.refresh, 'Look for cameras again', () => setState(_look)),
+                  ListIcon(Icons.refresh, 'Look for cameras again', _look),
                 ],
               ),
-              if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
-              if (s.sets case final all?) ...[
-                // A timelapse opened before is under Recent, with its edit, not here again.
-                for (final (found, known) in [_split(all)]) ...[
-                  const SizedBox(height: 30),
-                  Text(
-                    all.isEmpty
-                        ? 'No timelapses here'
-                        : found.isEmpty
-                        ? 'Nothing new here'
-                        : '${found.length} new ${found.length == 1 ? 'timelapse' : 'timelapses'} found',
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                  if (all.isEmpty) const Quiet('A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'),
-                  if (known > 0) Quiet(known == 1 ? 'One you opened before is under Recent.' : '$known you opened before are under Recent.'),
-                  const SizedBox(height: 8),
-                  for (final f in found) _Found(s, f),
-                ],
-              ],
-              if (s.clips.isNotEmpty) ...[
-                const SizedBox(height: 30),
-                const Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-                const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
-                const SizedBox(height: 8),
-                for (final c in s.clips) _Clip(s, c),
-              ],
-              if (s.projects.isNotEmpty) ...[
-                const SizedBox(height: 34),
-                const Text('Recent', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 10),
-                for (final p in s.projects) _Recent(s, p),
-              ],
+              ..._lists(),
             ],
           ),
         ),
@@ -376,6 +504,16 @@ String bringHow = 'copy';
 /// Where copies go. Empty is the library.
 String bringTo = '';
 
+/// Where copies go when no folder was chosen. The app's own folder on a phone goes away with
+/// the app, and the copies may be the only ones, so there they go among the pictures.
+String photosFolder() {
+  if (bringTo.isNotEmpty || phonePictures.isEmpty) return bringTo;
+  // Hundreds of near-identical photos don't belong in the gallery or its online backup.
+  final f = File('$phonePictures/.nomedia');
+  if (!f.existsSync()) f.createSync(recursive: true);
+  return phonePictures;
+}
+
 /// Asks how to bring in photos from a card: copy, move, or open them where they are.
 class BringDialog extends StatefulWidget {
   const BringDialog(this.s, this.set, {super.key});
@@ -391,14 +529,14 @@ class _BringDialogState extends State<BringDialog> {
   late String how = bringHow == 'move' ? 'copy' : bringHow;
   late String to = bringTo;
 
-  static const _ways = {
-    'copy': ('Copy to this computer', 'The card stays as it is. Editing is fastest from copies.'),
-    'move': ('Move to this computer', 'Copies each photo, checks the copy reads back the same, then removes it from the card.'),
+  static Map<String, (String, String)> get _ways => {
+    'copy': ('Copy to this ${onPhone ? 'phone' : 'computer'}', 'The card stays as it is. Editing is fastest from copies.'),
+    'move': ('Move to this ${onPhone ? 'phone' : 'computer'}', 'Copies each photo, checks the copy reads back the same, then removes it from the card.'),
     'direct': ('Open from the card', 'Nothing is copied. Keep the card in while you edit; it is slower.'),
   };
 
   Future<void> _choose() async {
-    final d = await getDirectoryPath(confirmButtonText: 'Use this folder');
+    final d = await pickFolder(button: 'Use this folder');
     if (d != null) setState(() => to = d);
   }
 
@@ -407,7 +545,8 @@ class _BringDialogState extends State<BringDialog> {
     bringTo = to;
     saveSettings();
     Navigator.pop(context);
-    widget.s.run('open', {'set': widget.set['id'], 'copy': how != 'direct', if (how != 'direct' && to.isNotEmpty) 'to': to, if (how == 'move') 'move': true});
+    final at = photosFolder();
+    widget.s.run('open', {'set': widget.set['id'], 'copy': how != 'direct', if (how != 'direct' && at.isNotEmpty) 'to': at, if (how == 'move') 'move': true});
   }
 
   @override
@@ -464,9 +603,9 @@ class _BringDialogState extends State<BringDialog> {
                   Icon(Icons.folder_outlined, size: 18, color: Tone.fog),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(to.isEmpty ? 'The app\'s library' : to, style: quiet, overflow: TextOverflow.ellipsis),
+                    child: Text(to.isEmpty ? (onPhone ? 'Pictures, Open Timelapser' : 'The app\'s library') : to, style: quiet, overflow: TextOverflow.ellipsis),
                   ),
-                  if (to.isNotEmpty) TextButton(onPressed: () => setState(() => to = ''), child: const Text('Use the library')),
+                  if (to.isNotEmpty) TextButton(onPressed: () => setState(() => to = ''), child: Text(onPhone ? 'Reset' : 'Use the library')),
                   TextButton(onPressed: _choose, child: const Text('Choose folder')),
                 ],
               ),
@@ -544,7 +683,8 @@ class _VideoImportState extends State<VideoImport> {
   void _start() {
     widget.s.video.value = const {};
     try {
-      widget.s.engine.call('import_video', {'path': widget.path, 'every': _keep});
+      final at = photosFolder();
+      widget.s.engine.call('import_video', {'path': widget.path, 'every': _keep, if (at.isNotEmpty) 'to': at});
       setState(() => _running = true);
     } on EngineError catch (e) {
       setState(() => _problem = e.message);

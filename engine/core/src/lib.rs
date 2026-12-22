@@ -13,6 +13,8 @@ pub mod jpeg;
 pub mod lut;
 pub mod mp4tags;
 pub mod osv;
+#[cfg(target_os = "android")]
+pub mod ndk;
 pub mod overlay;
 pub mod pad;
 pub mod present;
