@@ -9,7 +9,7 @@ pub use shot::{shot, Compare, Kind, Shot, Trail};
 
 use crate::jpeg::Rgb;
 use crate::project::Projection;
-use crate::rot::{apply, M3, V3};
+use crate::rot::{apply, Span, M3, V3};
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, OnceLock};
@@ -153,6 +153,8 @@ struct Params {
     fx4: [f32; 4],
     /// Corners of a drawn outline, then their count and middle.
     fx5: [f32; 4],
+    /// Plain photos: half their width and height, then the middle of the view. Zeros: 360.
+    span: [f32; 4],
     rim: [[f32; 4]; 12],
     /// 24 spots just outside the covered area, on the ground seen from above, two to each.
     edge: [[f32; 4]; 12],
@@ -170,6 +172,13 @@ const NONE: u32 = u32::MAX;
 /// Photos joined into one star trail block.
 const BLOCK: usize = 16;
 const TRAIL_SIZE: (u32, u32) = (2560, 1280);
+
+fn span_of(s: Span, slide: [f32; 2]) -> [f32; 4] {
+    match s {
+        Span::Sphere => [0.0; 4],
+        Span::Window { x, y } => [x, y, slide[0], slide[1]],
+    }
+}
 
 fn rows(m: &M3, w: V3) -> [[f32; 4]; 3] {
     [0, 1, 2].map(|i| [m[i][0], m[i][1], m[i][2], w[i]])
@@ -480,7 +489,7 @@ impl Renderer {
         }
         if !whole.is_empty() {
             let l: Vec<GpuLayer> = whole.iter().map(|&(i, w)| GpuLayer { r: rows(&crate::rot::IDENT, [1.0, 0.0, 0.0]), gain: [1.0, 1.0, 1.0, w], info: [i, NONE, 0, 0] }).collect();
-            self.lay_on(&v, &l, &self.blocks, None, clear);
+            self.lay_on(&v, &l, &self.blocks, None, t.span, clear);
         }
         self.trail_key = t.key;
     }
@@ -496,15 +505,16 @@ impl Renderer {
                 Some(GpuLayer { r: rows(&f.turn, [1.0, 0.0, 0.0]), gain: [f.gain[0], f.gain[1], f.gain[2], w], info: [from.layer(f.index as u64)?, NONE, 0, 0] })
             })
             .collect();
-        self.lay_on(to, &l, from, Some(t.filter), clear);
+        self.lay_on(to, &l, from, Some(t.filter), t.span, clear);
     }
 
     /// `filter`: which lights are kept (see [`Trail::filter`]); None keeps all, for trail pictures laid together.
-    fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, filter: Option<[f32; 3]>, clear: bool) {
+    fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, filter: Option<[f32; 3]>, span: Span, clear: bool) {
         let mut p = Params::zeroed();
         p.size = [TRAIL_SIZE.0 as f32, TRAIL_SIZE.1 as f32, 1.0, 1.0];
         p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2], 1.0]);
         p.mode[1] = l.len() as u32;
+        p.span = span_of(span, [0.0; 2]);
         // The trail picture is the target here, so a blank stands in for it.
         let b = self.bind(&p, l, from, &self.empty);
         let mut e = self.gpu.device.create_command_encoder(&Default::default());
@@ -593,9 +603,10 @@ impl Renderer {
             fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing],
             fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
             fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],
-            fx3: s.trail.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |t| [t.sky as u32 as f32, t.strength, 0.0, 0.0]),
+            fx3: s.trail.as_ref().map_or([1.0, 1.0, s.horizon, 0.0], |t| [t.sky as u32 as f32, t.strength, s.horizon, 0.0]),
             fx4: [s.patch.colour[0], s.patch.colour[1], s.patch.colour[2], self.patch_aspect(&s.patch)],
             fx5: [0.0; 4],
+            span: span_of(s.span, s.slide),
             rim: [[0.0; 4]; 12],
             edge: [[0.0; 4]; 12],
         };

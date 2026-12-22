@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'editor.dart' show shapeOf;
+import 'editor.dart' show asShot, shapeOf;
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
@@ -76,12 +76,13 @@ class _ExportSheetState extends State<ExportSheet> {
   Widget _choose(BuildContext context) {
     final m = s.model;
     if (m == null) return const SizedBox();
-    final shape = shapeOf(m.view);
+    final shape = shapeOf(m);
     final full = shape == 'Full 360';
     final (w, h) = sizeFor(shape, num_(m.view['aspect'], 9 / 16), _short);
     final name = switch (shape) {
       'Tiny planet' => 'planet',
       'Wide lens' => 'wide',
+      asShot => 'video',
       _ => shape.replaceAll(':', '-'),
     };
     // The video as framed, and if wanted the raw one: everything set here but the

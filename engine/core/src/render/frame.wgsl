@@ -10,9 +10,10 @@ struct Params {
   fx0: vec4f,              // covered angle below, trail on, cleanup width, smallest passing change (0: off)
   fx1: vec4f,              // split position, difference boost, split across (1) or above and below (0), cover length
   fx2: vec4f,              // cover direction, cover fill: ground, blur, dark, blurred dark, smart; cover tipped forward, sideways
-  fx3: vec4f,              // trail only above the horizon (1), trail brightness
+  fx3: vec4f,              // trail only above the horizon (1), trail brightness, height of the horizon on a plain photo
   fx4: vec4f,              // mount patch colour, patch picture width over height (0: none)
   fx5: vec4f,              // drawn outline: corner count (under 3: none), middle on the ground
+  span: vec4f,             // plain photos: half width and height at distance 1, middle of the view; zeros: 360
   rim: array<vec4f, 12>,   // drawn outline: distance from its middle to its edge, 48 ways round
   edge: array<vec4f, 12>,  // 24 spots just outside the covered area, on the ground, two to each
 }
@@ -66,11 +67,17 @@ fn tip(v: vec3f, back: f32) -> vec3f {
 fn to_camera(c: vec3f) -> vec3f { return tip(turn(L[0].r, turn(P.level, c)), 1.0); }
 fn from_camera(p: vec3f) -> vec3f { return untrn(L[0].r, tip(p, -1.0)); }
 
+fn plain() -> bool { return P.span.x > 0.0; }
+// How far a direction is above the horizon.
+fn above(d: vec3f) -> f32 { return d.y - P.fx3.z * d.z; }
+
 fn to_uv(d: vec3f) -> vec2f {
+  if (plain()) { return vec2f(0.5) + vec2f(0.5, -0.5) * d.xy / max(d.z, 1e-3) / P.span.xy; }
   let n = normalize(d);
   return vec2f(atan2(n.x, n.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
 }
 fn from_uv(uv: vec2f) -> vec3f {
+  if (plain()) { return normalize(vec3f((uv * 2.0 - 1.0) * vec2f(1.0, -1.0) * P.span.xy, 1.0)); }
   let lon = (uv.x - 0.5) * 2.0 * PI;
   let lat = (0.5 - uv.y) * PI;
   return vec3f(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
@@ -81,6 +88,8 @@ fn ray(px: vec2f) -> vec3f {
   let uv = px / P.size.xy;
   if (P.mode.x == 3u) { return turn(P.view, from_uv(uv)); }
   let p = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * P.size.zw;
+  // A plain photo is panned over like a print.
+  if (plain()) { return normalize(turn(P.view, vec3f(p, 1.0)) + vec3f(P.span.zw, 0.0)); }
   var d: vec3f;
   if (P.mode.x == 0u) {
     d = normalize(vec3f(p, 1.0));
@@ -215,7 +224,10 @@ fn patch_source(d: vec3f, cell: vec2f) -> vec3f {
   return from_ground(dir * rr + turned);
 }
 
-fn wrap(v: vec2f) -> vec2f { return vec2f(v.x - round(v.x), v.y); }
+fn wrap(v: vec2f) -> vec2f {
+  if (plain()) { return v; }
+  return vec2f(v.x - round(v.x), v.y);
+}
 
 fn tap(i: u32, s: Spot, bias: f32) -> vec3f {
   let l = L[i];
@@ -225,7 +237,7 @@ fn tap(i: u32, s: Spot, bias: f32) -> vec3f {
   if (l.info.y != NONE) {
     let uv = to_uv(d);
     let size = vec2f(textureDimensions(flows).xy);
-    let f = textureSampleLevel(flows, smp, uv, l.info.y, 0.0).xy;
+    let f = select(textureSampleLevel(flows, smp, uv, l.info.y, 0.0).xy, textureSampleLevel(flows, clampy, uv, l.info.y, 0.0).xy, plain());
     let m = from_uv(uv + f * l.r[1].w / size) - d;
     d += m; dx += m; dy += m;
   }
@@ -233,6 +245,8 @@ fn tap(i: u32, s: Spot, bias: f32) -> vec3f {
   let k = exp2(s.bias + bias);
   let gx = wrap(to_uv(turn(l.r, dx)) - uv) * k;
   let gy = wrap(to_uv(turn(l.r, dy)) - uv) * k;
+  // Past the side of a plain photo its edge goes on, instead of the other side.
+  if (plain()) { return textureSampleGrad(photos, clampy, uv, l.info.x, gx, gy).rgb * l.gain.rgb; }
   return textureSampleGrad(photos, smp, uv, l.info.x, gx, gy).rgb * l.gain.rgb;
 }
 
@@ -273,7 +287,7 @@ fn cleaned(s: Spot, base: vec3f) -> vec3f {
 
 // People and cars are gone from most neighbouring photos, so the middle value is the ground.
 fn without_passing(s: Spot, base: vec3f) -> vec3f {
-  let ground = 1.0 - smoothstep(-0.02, 0.05, s.d.y);
+  let ground = 1.0 - smoothstep(-0.02, 0.05, above(s.d));
   if (P.fx0.w <= 0.0 || ground <= 0.0) { return base; }
   var v: array<vec3f, 15>;
   var n = 0u;
@@ -359,7 +373,7 @@ fn look(linear: vec3f) -> vec3f {
   c = cleaned(s, c);
   if (P.fx0.y > 0.0) {
     let t = textureSampleLevel(trail, smp, to_uv(s.d), 0.0).rgb * P.fx3.y;
-    let here = select(1.0, smoothstep(0.0, 0.05, s.d.y), P.fx3.x > 0.5);
+    let here = select(1.0, smoothstep(0.0, 0.05, above(s.d)), P.fx3.x > 0.5);
     c = mix(c, max(c, t), here);
   }
   var o = look(c);

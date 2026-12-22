@@ -65,6 +65,12 @@ class Model {
 
   int get count => set['count'] as int;
   bool get is360 => set['is_360'] as bool;
+
+  /// Width over height of the photos.
+  double get photoAspect => num_(set['width'], 2) / math.max(1, num_(set['height'], 1));
+
+  /// How many degrees a flat photo sees along its longer side.
+  double get photoFov => num_(set['fov'], 65);
   bool get busy => raw['busy'] as bool;
 
   /// Whether AI in-betweens can be made here.

@@ -66,6 +66,43 @@ void main() {
     expect(find.byType(TimelineView), findsOneWidget);
   });
 
+  testWidgets('flat photos get their own shape and no 360 controls', (t) async {
+    e.photos = {'is_360': false, 'width': 6000, 'height': 4000, 'fov': 74.0};
+    e.edit['view'] = {...e.edit['view'] as Json, 'aspect': 1.5, 'fov': 74.0, 'pitch': 0.0};
+    e.edit['fx'] = {...e.edit['fx'] as Json, 'star_trails': 40};
+    await start(t);
+    await t.tap(find.byTooltip('Shape of the video'));
+    await t.pumpAndSettle();
+    expect(find.text('As shot'), findsNWidgets(2));
+    expect(find.text('Tiny planet'), findsNothing);
+    await t.tap(find.text('16:9'));
+    await t.pumpAndSettle();
+    expect((e.made('edit').last['patch'] as Json)['view'], {'projection': 'flat', 'aspect': 16 / 9});
+
+    await t.tap(find.byTooltip('Shape of the video'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('As shot'));
+    await t.pumpAndSettle();
+
+    await panel(t, PanelKind.steady);
+    expect(find.text('All but the top'), findsOneWidget);
+    expect(find.text('Car or tripod'), findsNothing);
+    expect(find.text('Level the horizon'), findsNothing);
+
+    await panel(t, PanelKind.effects);
+    await t.scrollUntilVisible(find.text('The sky ends'), 200, scrollable: find.byType(Scrollable).last);
+    expect(find.text('The sky ends'), findsOneWidget);
+
+    await t.tap(find.text('Export'));
+    await t.pumpAndSettle();
+    expect(find.text('Also the raw 360 video'), findsNothing);
+    await t.tap(find.text('Export video'));
+    await t.pump();
+    final one = (e.made('export').single['presets'] as List).single as Json;
+    expect(one['name'], 'video');
+    expect(num_(one['w']) / num_(one['h']), closeTo(1.5, 0.01));
+  });
+
   testWidgets('a video becomes photos: how many to keep, progress, stop', (t) async {
     await start(t, open: false);
     expect(find.text('Open a video'), findsOneWidget);
@@ -101,7 +138,14 @@ void main() {
       'event': 'sets',
       'sets': <Map<String, dynamic>>[],
       'clips': [
-        {'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'name': 'CAM_20260924220639_0012_D.OSV', 'frames': 1674, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'thumb': 'nowhere.jpg'},
+        {
+          'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV',
+          'name': 'CAM_20260924220639_0012_D.OSV',
+          'frames': 1674,
+          'interval_s': 5.0,
+          'start': '2026-09-24 22:06',
+          'thumb': 'nowhere.jpg',
+        },
       ],
     });
     await t.pump();
@@ -123,8 +167,19 @@ void main() {
 
   testWidgets('the clips stay listed after one is imported', (t) async {
     await start(t, open: false);
-    final clip = {'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'name': 'CAM_20260924220639_0012_D.OSV', 'frames': 1674, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'thumb': 'nowhere.jpg'};
-    e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[], 'clips': [clip]});
+    final clip = {
+      'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV',
+      'name': 'CAM_20260924220639_0012_D.OSV',
+      'frames': 1674,
+      'interval_s': 5.0,
+      'start': '2026-09-24 22:06',
+      'thumb': 'nowhere.jpg',
+    };
+    e.emit({
+      'event': 'sets',
+      'sets': <Map<String, dynamic>>[],
+      'clips': [clip],
+    });
     await t.pump();
     // The engine lists the new photos alone after an import, saying nothing of clips.
     e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[]});

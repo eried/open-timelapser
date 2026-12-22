@@ -5,7 +5,7 @@ use crate::catalog::SetInfo;
 use crate::ingest::{self, Analysis};
 use crate::jpeg::{self, Rgb};
 use crate::project::{Project, Sample, SpeedPoint};
-use crate::rot::{apply, dir_of, pixel_of};
+use crate::rot::{apply, Span};
 use crate::timeline::Timeline;
 use anyhow::{bail, Result};
 use rayon::prelude::*;
@@ -39,7 +39,8 @@ pub fn strip_thumbs(set: &SetInfo, dir: &Path, n: usize) -> Vec<PathBuf> {
         .filter_map(|i| {
             let to = dir.join(format!("{i:05}.jpg"));
             if !to.exists() {
-                let p = ingest::load_preview(&set.files[i]).ok()?.resize(256, 128);
+                let p = ingest::load_preview(&set.files[i]).ok()?;
+                let p = p.resize(256, (p.h * 256 / p.w).max(1));
                 std::fs::write(&to, jpeg::encode(&p.px, p.w, p.h, 85).ok()?).ok()?;
             }
             Some(to)
@@ -102,12 +103,16 @@ pub fn sky_dome(cache: &Path, tl: &Timeline, section: [u32; 2]) -> Result<SkyDom
                         .flat_map(|d| {
                             let (p, m) = (&p, &m);
                             (0..SKY_H).map(move |y| {
+                                // A plain photo has no all around: its own columns, top to bottom.
+                                if tl.span != Span::Sphere {
+                                    return pick(p, tl.span, apply(m, tl.span.dir(d as f32, y as f32, DOME_D, SKY_H)));
+                                }
                                 let lat = (90.0 - 95.0 * y as f32 / (SKY_H - 1) as f32).to_radians();
                                 // Three samples across the line's width, so nothing between lines is missed.
                                 let mut s = [0f32; 3];
                                 for k in [-1.0, 0.0, 1.0] {
                                     let lon = (d as f32 * step + k * step / 3.0).to_radians();
-                                    let c = pick(p, apply(m, [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]));
+                                    let c = pick(p, tl.span, apply(m, [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]));
                                     (0..3).for_each(|j| s[j] += c[j] as f32 / 3.0);
                                 }
                                 s.map(|v| v as u8)
@@ -166,15 +171,16 @@ pub fn sky_strip(cache: &Path, tl: &Timeline, section: [u32; 2], at: f32) -> Res
 pub fn time_slice(cache: &Path, tl: &Timeline, section: [u32; 2], yaw: f32) -> Result<Rgb> {
     const H: usize = 800;
     let cols = columns(tl, section)?;
-    let v = crate::rot::view(yaw, 0.0, 0.0);
+    let v = crate::rot::view(if tl.span == Span::Sphere { yaw } else { 0.0 }, 0.0, 0.0);
     Ok(lay(cache, &cols, H, ingest::preview_path, |i, p, x| {
         let m = tl.poses[i].mat();
-        (0..H).map(|y| pick(p, apply(&m, apply(&v, dir_of(x as f32, y as f32, STRIP_W, H))))).collect()
+        (0..H).map(|y| pick(p, tl.span, apply(&m, apply(&v, tl.span.dir(x as f32, y as f32, STRIP_W, H))))).collect()
     }))
 }
 
-fn pick(p: &Rgb, d: [f32; 3]) -> [u8; 3] {
-    let (x, y) = pixel_of(d, p.w, p.h);
+fn pick(p: &Rgb, span: Span, d: [f32; 3]) -> [u8; 3] {
+    let (x, y) = span.pixel(d, p.w, p.h);
+    let x = if span == Span::Sphere { x } else { x.clamp(0.0, p.w as f32 - 1.0) };
     let i = ((y.round().max(0.0) as usize).min(p.h - 1) * p.w + (x.round() as isize).rem_euclid(p.w as isize) as usize) * 3;
     [p.px[i], p.px[i + 1], p.px[i + 2]]
 }
@@ -191,7 +197,7 @@ pub fn aurora_path(a: &Analysis, tl: &Timeline, section: [u32; 2], fov: f32) -> 
         for k in sky.filter(|_| top > 4.0) {
             // Only the strongest parts count, so a faint glow all around does not pull.
             let w = (green(k) / top - 0.5).max(0.0);
-            let d = apply(&m, dir_of((k % CELLS_X) as f32, (k / CELLS_X) as f32, CELLS_X, CELLS_Y));
+            let d = apply(&m, tl.span.dir((k % CELLS_X) as f32, (k / CELLS_X) as f32, CELLS_X, CELLS_Y));
             let area = (1.0 - d[1] * d[1]).max(0.0).sqrt();
             (0..3).for_each(|j| s[j] += d[j] * w * w * area);
         }
@@ -222,13 +228,16 @@ pub fn aurora_path(a: &Analysis, tl: &Timeline, section: [u32; 2], fov: f32) -> 
 /// How far the camera leaned, as pitch and roll in degrees, from the line between sky
 /// and ground in a few photos.
 pub fn level(cache: &Path, tl: &Timeline) -> Result<(f32, f32)> {
+    if tl.span != Span::Sphere {
+        bail!("Levelling needs 360 photos.");
+    }
     let used: Vec<usize> = (0..tl.used.len()).filter(|i| tl.used[*i]).collect();
     let mut found: Vec<(f32, f32)> = used
         .iter()
         .step_by((used.len() / 9).max(1))
         .collect::<Vec<_>>()
         .par_iter()
-        .filter_map(|&&i| Some(lean(&ingest::upright(&ingest::load_cached(cache, i).ok()?, &tl.poses[i], 720, 360))).flatten())
+        .filter_map(|&&i| Some(lean(&ingest::upright(&ingest::load_cached(cache, i).ok()?, &tl.poses[i], Span::Sphere, 720, 360))).flatten())
         .collect();
     if found.is_empty() {
         bail!("No clear horizon was found.");
@@ -360,7 +369,7 @@ mod tests {
             // The stored photo is level again when sampled through `level`, as the renderer does.
             let lean_by = Pose::new(x, 0.0, z);
             let p = frame(&Scene { pose: lean_by, ..Default::default() }, 1440, 720);
-            let (a, b) = lean(&ingest::upright(&p, &Pose::default(), 720, 360)).expect("a horizon");
+            let (a, b) = lean(&ingest::upright(&p, &Pose::default(), Span::Sphere, 720, 360)).expect("a horizon");
             let fix = crate::rot::mul(&Pose::new(a, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, b).mat());
             let left = lean_by.distance(&Pose::of(&fix));
             assert!(left < 1.2, "lean {x} {z}: got {a} {b}, {left} degrees left");

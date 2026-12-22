@@ -87,7 +87,11 @@ fn timed<T>(to: &mut f64, f: impl FnOnce() -> T) -> T {
 
 pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
     let p = jpeg::decode(b)?;
-    let p = if (p.w as u32, p.h as u32) == size { p } else { p.resize(size.0 as usize, size.1 as usize) };
+    let p = if (p.w as u32, p.h as u32) == size {
+        p
+    } else if (p.w as u32) < size.0 || (p.h as u32) < size.1 {
+        p.enlarge(size.0 as usize, size.1 as usize)
+    } else { p.resize(size.0 as usize, size.1 as usize) };
     let mut px = vec![255u8; p.w * p.h * 4];
     px.chunks_exact_mut(4).zip(p.px.chunks_exact(3)).for_each(|(o, i)| o[..3].copy_from_slice(i));
     Ok(Image { w: size.0, h: size.1, px })
@@ -115,7 +119,7 @@ pub fn source(set: &crate::catalog::SetInfo, cache: &Path, i: usize, full: bool)
 
 /// Motion between two photos, both turned to the steady direction.
 pub fn motion(cache: &Path, tl: &Timeline, a: usize, b: usize) -> Result<Flow> {
-    let g = |i: usize| Ok::<_, anyhow::Error>(ingest::upright(&ingest::load_cached(cache, i)?, &tl.poses[i], flow::FLOW_W, flow::FLOW_H));
+    let g = |i: usize| Ok::<_, anyhow::Error>(ingest::upright(&ingest::load_cached(cache, i)?, &tl.poses[i], tl.span, flow::FLOW_W, flow::FLOW_H));
     let (a, b) = rayon::join(|| g(a), || g(b));
     Ok(flow::estimate(&a?, &b?))
 }
@@ -124,6 +128,7 @@ pub fn motion(cache: &Path, tl: &Timeline, a: usize, b: usize) -> Result<Flow> {
 pub fn still(gpu: &Arc<Gpu>, p: &Project, a: &Analysis, cache: &Path, f: f32, size: (u32, u32)) -> Result<jpeg::Rgb> {
     let mut p = p.clone();
     p.fx.star_trails = 0;
+    p.view.aspect = size.0 as f32 / size.1.max(1) as f32;
     let tl = Timeline::build_with(&p, a, &crate::ai::ready_in(cache), false)?;
     let s = shot(&p, &tl, a, tl.time_of(f), None, Compare::Off);
     let ids = s.frames();
@@ -193,9 +198,6 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let mut p = job.project.clone();
     job.preset.apply(&mut p);
     let a = job.analysis;
-    let tl = Arc::new(Timeline::build_with(&p, a, &crate::ai::ready_in(job.cache), job.ai)?);
-    let total = ((tl.duration() * FPS as f64).round() as u64).max(1);
-    let at = |n: u64| n as f64 / FPS as f64;
     let first = p.set.files.iter().find(|f| f.width > 0).context("The set has no readable photos.")?;
     let size = (first.width, first.height);
     let mut spec = job.preset.spec(size);
@@ -206,6 +208,11 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         let px = (w * h) as f64 / (1080.0 * 1920.0);
         spec = Spec { w, h, codec: if big { Codec::Hevc } else { Codec::H264 }, bitrate: ((24_000_000.0 * px.powf(0.8)) as u32).clamp(6_000_000, 160_000_000), ..spec };
     }
+    // The view of plain photos is kept inside them, for the shape that is really made.
+    p.view.aspect = spec.w as f32 / spec.h as f32;
+    let tl = Arc::new(Timeline::build_with(&p, a, &crate::ai::ready_in(job.cache), job.ai)?);
+    let total = ((tl.duration() * FPS as f64).round() as u64).max(1);
+    let at = |n: u64| n as f64 / FPS as f64;
     let song = match &p.music.path {
         Some(f) if !p.music.mute => Some(audio::load(Path::new(f))?),
         _ => None,
@@ -387,7 +394,7 @@ mod tests {
 
     #[test]
     fn flat_is_always_plain_and_vertical_keeps_the_chosen_lens() {
-        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: vec![], interval_s: 10.0, is_360: true };
+        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: vec![], interval_s: 10.0, is_360: true, fov: 0.0 };
         for from in [Projection::Wide, Projection::Planet, Projection::Full, Projection::Flat] {
             let mut p = Project::new(set.clone());
             p.view.projection = from;
@@ -434,6 +441,79 @@ mod tests {
         let o = Command::new("ffprobe").args(["-v", "error", "-count_frames", "-show_entries", what, "-of", "default=nw=1"]).arg(p).output().expect("ffprobe is needed for this test");
         assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// A folder of plain photos from a camera that wobbles and is knocked halfway.
+    fn plain_fixture(n: usize) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let span = crate::rot::Span::window(65.0, 1280, 720);
+        for i in 0..n {
+            let k = if i * 2 >= n { 1.0 } else { 0.0 };
+            let pose = Pose::new(0.3 * (i as f32).cos() + k, (i as f32 * 1.3).sin() * 0.6 + 3.0 * k, 0.5 * k);
+            let f = crate::synth::frame_through(&Scene { pose, ..Default::default() }, span, 1280, 720);
+            let p = dir.path().join(format!("night_{i:04}.jpg"));
+            std::fs::write(&p, jpeg::encode(&f.px, f.w, f.h, 95).unwrap()).unwrap();
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 5);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        }
+        let set = scan(&[dir.path().to_path_buf()]).remove(0);
+        let analysis = ingest::run(&set, &dir.path().join("cache"), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        Fixture { dir, project: Project::new(set), analysis, gpu: Gpu::new().unwrap() }
+    }
+
+    #[test]
+    fn the_lens_is_found_from_a_knocked_camera() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..10 {
+            let k = if i >= 5 { 1.0 } else { 0.0 };
+            let pose = Pose::new(3.0 * k, 9.0 * k, 0.2 * i as f32);
+            let f = crate::synth::frame_through(&Scene { pose, ..Default::default() }, crate::rot::Span::window(92.0, 1280, 720), 1280, 720);
+            std::fs::write(dir.path().join(format!("a{i:03}.jpg")), jpeg::encode(&f.px, f.w, f.h, 95).unwrap()).unwrap();
+        }
+        let set = scan(&[dir.path().to_path_buf()]).remove(0);
+        let a = ingest::run(&set, &dir.path().join("cache"), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!((a.fov - 92.0).abs() < 2.5, "{}", a.fov);
+        assert!(a.matches.iter().all(|m| m.unwrap().conf > 0.8), "{:?}", a.matches);
+        // The view still shows the whole photo.
+        let mut h = crate::project::History::new(Project::new(set));
+        h.set_width(a.fov);
+        assert!((h.now.view.fov - a.fov).abs() < 0.01 && h.now.set.fov == a.fov);
+    }
+
+    fn apart(a: &jpeg::Rgb, b: &jpeg::Rgb) -> f32 {
+        a.px.iter().zip(&b.px).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / a.px.len() as f32
+    }
+
+    #[test]
+    fn plain_photos_come_out_as_taken() {
+        let mut f = plain_fixture(4);
+        (f.project.align.on, f.project.light.preset) = (false, crate::analyze::LightPreset::Off);
+        assert!((f.project.view.aspect - 16.0 / 9.0).abs() < 1e-3);
+        let got = still(&f.gpu, &f.project, &f.analysis, &f.dir.path().join("cache"), 1.0, (1280, 720)).unwrap();
+        let photo = jpeg::decode(&std::fs::read(&f.project.set.files[1].path).unwrap()).unwrap();
+        assert!(apart(&got, &photo) < 2.0, "{}", apart(&got, &photo));
+    }
+
+    #[test]
+    fn plain_photos_stay_steady_without_showing_their_edges() {
+        let mut f = plain_fixture(12);
+        f.project.light.preset = crate::analyze::LightPreset::Off;
+        let cache = f.dir.path().join("cache");
+        let shots = |p: &Project| [1.0, 4.0, 9.0].map(|i| still(&f.gpu, p, &f.analysis, &cache, i, (1280, 720)).unwrap());
+        let [a, b, c] = shots(&f.project);
+        // The world is the same in all of them, right up to every side.
+        assert!(apart(&a, &b) < 3.0 && apart(&a, &c) < 3.0, "{} {}", apart(&a, &b), apart(&a, &c));
+        let side = |p: &jpeg::Rgb| jpeg::Rgb { w: 12, h: 720, px: (0..720).flat_map(|y| p.px[y * 1280 * 3..][..36].to_vec()).collect() };
+        assert!(apart(&side(&a), &side(&c)) < 4.0, "{}", apart(&side(&a), &side(&c)));
+        // Looking past the side stops at it.
+        let mut far = f.project.clone();
+        (far.view.yaw, far.view.fov) = (170.0, 30.0);
+        let [a, _, c] = shots(&far);
+        assert!(apart(&a, &c) < 3.0, "{}", apart(&a, &c));
+        let mut loose = f.project.clone();
+        loose.align.on = false;
+        let [a, _, c] = shots(&loose);
+        assert!(apart(&a, &c) > 6.0, "{}", apart(&a, &c));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! No real photos are needed to check the engine.
 
 use crate::jpeg::Rgb;
-use crate::rot::{apply, dir_of, transpose, Pose, V3};
+use crate::rot::{apply, dir_of, transpose, Pose, Span, V3};
 
 #[derive(Clone)]
 pub struct Scene {
@@ -66,12 +66,16 @@ pub fn color(s: &Scene, d: V3) -> V3 {
 }
 
 pub fn frame(s: &Scene, w: usize, h: usize) -> Rgb {
+    frame_through(s, Span::Sphere, w, h)
+}
+
+pub fn frame_through(s: &Scene, span: Span, w: usize, h: usize) -> Rgb {
     use rayon::prelude::*;
     let back = transpose(&s.pose.mat());
     let mut px = vec![0u8; w * h * 3];
     px.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
         for (x, o) in row.chunks_exact_mut(3).enumerate() {
-            let c = color(s, apply(&back, dir_of(x as f32, y as f32, w, h)));
+            let c = color(s, apply(&back, span.dir(x as f32, y as f32, w, h)));
             let g = if s.noise > 0.0 { (hash(x as i32, y as i32, s.seed as i32) - 0.5) * 2.0 * s.noise } else { 0.0 };
             for i in 0..3 {
                 o[i] = (c[i] + g + 0.5).clamp(0.0, 255.0) as u8;

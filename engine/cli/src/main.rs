@@ -23,6 +23,9 @@ fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
     let a = ingest::run(&set, &PathBuf::from(cache).join(&set.id), &Default::default(), &mut |_| {})?;
     let n = a.stats.len();
     println!("{} frames in {:.1} s, gap filling: {:?}", n, t.elapsed().as_secs_f32(), a.gap);
+    if a.fov > 0.0 {
+        println!("lens found: {:.1} degrees", a.fov);
+    }
     let v = judge(&a.stats, &a.matches, 0.15);
     let list = |f: &dyn Fn(&Verdict) -> bool| v.iter().enumerate().filter(|(_, v)| f(v)).map(|(i, _)| i + 1).collect::<Vec<_>>();
     println!("out: {:?}", list(&|v| matches!(v, Verdict::Out { .. })));
@@ -61,6 +64,10 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     let cache = PathBuf::from(&a[2]).join(&set.id);
     let analysis = ingest::run(&set, &cache, &Default::default(), &mut |_| {})?;
     let mut p = Project::new(set);
+    if analysis.fov > 0.0 {
+        let set = otl_core::catalog::SetInfo { fov: analysis.fov, ..(*p.set).clone() };
+        p.set_width(&std::sync::Arc::new(set), analysis.fov);
+    }
     if let Some(f) = a.get(5) {
         let mut v = serde_json::to_value(&p)?;
         merge(&mut v, serde_json::from_slice(&std::fs::read(f)?)?);

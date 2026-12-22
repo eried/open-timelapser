@@ -6,7 +6,7 @@ use crate::analyze::{measure, FrameStats};
 use crate::catalog::{FileInfo, SetInfo};
 use crate::flow;
 use crate::jpeg::{self, Gray, Rgb};
-use crate::rot::{apply, dir_of, pixel_of, Pose};
+use crate::rot::{apply, Pose, Span};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Film strip and sky strip pictures.
 pub const THUMB: (usize, usize) = (256, 128);
 const CACHE_VERSION: u32 = 1;
+/// Plain photos were once measured as if they were 360 pictures.
+const PLAIN_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Analysis {
@@ -25,6 +27,9 @@ pub struct Analysis {
     pub stats: Vec<FrameStats>,
     pub matches: Vec<Option<Match>>,
     pub gap: Option<GapMethod>,
+    /// How wide plain photos turned out to be, when they do not say. 0: nothing found.
+    #[serde(default)]
+    pub fov: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,14 +88,15 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
     fs::create_dir_all(cache)?;
     let store = cache.join("analysis.json");
     let n = set.files.len();
+    let version = if set.is_360 { CACHE_VERSION } else { PLAIN_VERSION };
     if let Some(a) = fs::read(&store).ok().and_then(|b| serde_json::from_slice::<Analysis>(&b).ok()) {
-        if a.version == CACHE_VERSION && a.stats.len() == n && a.gap.is_some() {
+        if a.version == version && a.stats.len() == n && a.gap.is_some() {
             on(Step::Ready { done: n, total: n, analysis: &a });
             return Ok(a);
         }
     }
-    let mut a = Analysis { version: CACHE_VERSION, stats: vec![], matches: vec![], gap: None };
-    let mut aligner = Aligner::new(Anchor::Ground);
+    let mut a = Analysis { version, stats: vec![], matches: vec![], gap: None, fov: 0.0 };
+    let mut aligner = Aligner::new(Anchor::Ground, set.span());
     let batch = (rayon::current_num_threads() * 2).max(8);
     for (b, files) in set.files.chunks(batch).enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -110,7 +116,15 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
         on(Step::Ready { done: a.stats.len(), total: n, analysis: &a });
     }
     centre(&mut a.matches);
-    a.gap = Some(choose_gap_method(cache, &a));
+    let mut span = set.span();
+    if set.fov == 0.0 && !set.is_360 {
+        if let Some(fov) = find_width(set, cache, &a) {
+            a.fov = fov;
+            span = SetInfo { fov, ..set.clone() }.span();
+            a.matches = realign(cache, &a.stats, &Anchor::Ground, span, cancel, &mut |_| {})?;
+        }
+    }
+    a.gap = Some(choose_gap_method(cache, &a, span));
     fs::write(&store, serde_json::to_vec(&a)?)?;
     on(Step::Ready { done: n, total: n, analysis: &a });
     Ok(a)
@@ -140,21 +154,22 @@ fn prepare(f: &FileInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result
 /// Aligns frames in order. Keeps a few references so a long night that changes from
 /// dusk to darkness still finds something similar to compare with.
 pub struct Aligner {
+    span: Span,
     anchor: Anchor,
     refs: Vec<(Reference, Pose)>,
     last: Pose,
 }
 
 impl Aligner {
-    pub fn new(anchor: Anchor) -> Self {
-        Aligner { anchor, refs: vec![], last: Pose::default() }
+    pub fn new(anchor: Anchor, span: Span) -> Self {
+        Aligner { span, anchor, refs: vec![], last: Pose::default() }
     }
 
     pub fn next(&mut self, stats: &[FrameStats], grays: &[Option<Gray>]) -> Vec<Option<Match>> {
         let good = |i: usize| stats[i].ok && stats[i].luma > 8.0;
         if self.refs.is_empty() {
             if let Some(i) = (0..grays.len()).find(|&i| good(i) && grays[i].is_some()) {
-                let r = Reference::new(grays[i].as_ref().unwrap(), &self.anchor);
+                let r = Reference::new(grays[i].as_ref().unwrap(), &self.anchor, self.span);
                 if r.usable() {
                     self.refs.push((r, Pose::default()));
                 }
@@ -187,7 +202,7 @@ impl Aligner {
         }
         if let Some((i, m)) = top.and_then(|i| out[i].map(|m| (i, m))) {
             if m.conf < 0.6 && m.conf > crate::align::WEAK {
-                self.refs.push((Reference::new(grays[i].as_ref().unwrap(), &self.anchor), m.pose));
+                self.refs.push((Reference::new(grays[i].as_ref().unwrap(), &self.anchor, self.span), m.pose));
             }
         }
         out
@@ -195,8 +210,8 @@ impl Aligner {
 }
 
 /// Aligns again from the stored previews, for another anchor.
-pub fn realign(cache: &Path, stats: &[FrameStats], anchor: &Anchor, cancel: &AtomicBool, on: &mut dyn FnMut(usize)) -> Result<Vec<Option<Match>>> {
-    let mut al = Aligner::new(anchor.clone());
+pub fn realign(cache: &Path, stats: &[FrameStats], anchor: &Anchor, span: Span, cancel: &AtomicBool, on: &mut dyn FnMut(usize)) -> Result<Vec<Option<Match>>> {
+    let mut al = Aligner::new(anchor.clone(), span);
     let batch = (rayon::current_num_threads() * 2).max(8);
     let mut out = Vec::with_capacity(stats.len());
     for (b, s) in stats.chunks(batch).enumerate() {
@@ -237,7 +252,7 @@ fn centre(m: &mut [Option<Match>]) {
 }
 
 /// A frame turned back to the reference direction, small, for comparing pictures.
-pub fn upright(p: &Rgb, pose: &Pose, w: usize, h: usize) -> Gray {
+pub fn upright(p: &Rgb, pose: &Pose, span: Span, w: usize, h: usize) -> Gray {
     let mut g = p.gray();
     while g.w > w {
         g = g.half();
@@ -246,15 +261,54 @@ pub fn upright(p: &Rgb, pose: &Pose, w: usize, h: usize) -> Gray {
     let px = (0..w * h)
         .into_par_iter()
         .map(|i| {
-            let (u, v) = pixel_of(apply(&r, dir_of((i % w) as f32, (i / w) as f32, w, h)), g.w, g.h);
-            g.at(u, v)
+            let (u, v) = span.pixel(apply(&r, span.dir((i % w) as f32, (i / w) as f32, w, h)), g.w, g.h);
+            // Past the side of a plain photo its edge goes on, instead of the other side.
+            g.at(if span == Span::Sphere { u } else { u.clamp(0.0, g.w as f32 - 1.0) }, v)
         })
         .collect();
     Gray { w, h, px }
 }
 
+/// How wide plain photos are, from how they line up: a camera that turned moves things at the
+/// sides further than in the middle, and by how much depends on the lens. None when the camera
+/// hardly turned, and then it does not matter either.
+fn find_width(set: &SetInfo, cache: &Path, a: &Analysis) -> Option<f32> {
+    let good: Vec<usize> = (0..a.stats.len()).filter(|&i| a.stats[i].ok && a.stats[i].luma > 8.0).collect();
+    let pick: Vec<Gray> = good.iter().step_by((good.len() / 16).max(1)).filter_map(|&i| load_cached(cache, i).ok().map(|p| gray1280(&p))).collect();
+    let (first, rest) = pick.split_first()?;
+    // How well they line up on average.
+    let score = |fov: f32| {
+        let r = Reference::new(first, &Anchor::Ground, SetInfo { fov, ..set.clone() }.span());
+        let m: Vec<Match> = rest.par_iter().map(|g| r.align(g, Pose::default())).collect();
+        m.iter().map(|m| m.conf).sum::<f32>() / m.len().max(1) as f32
+    };
+    let usual = set.width_seen();
+    let base = score(usual);
+    let (mut best, mut top) = (usual, base);
+    let mut step = 10.0;
+    for fov in [35.0, 45.0, 55.0, 75.0, 85.0, 95.0, 105.0, 115.0] {
+        let s = score(fov);
+        if s > top {
+            (best, top) = (fov, s);
+        }
+    }
+    if top < base + 0.02 {
+        return None;
+    }
+    while step > 1.0 {
+        step *= 0.5;
+        for fov in [best - step, best + step] {
+            let s = score(fov);
+            if s > top {
+                (best, top) = (fov, s);
+            }
+        }
+    }
+    Some(best)
+}
+
 /// Hides good frames, rebuilds them both ways and keeps the method that came closer.
-fn choose_gap_method(cache: &Path, a: &Analysis) -> GapMethod {
+fn choose_gap_method(cache: &Path, a: &Analysis, span: Span) -> GapMethod {
     let n = a.stats.len();
     let fine = |i: usize| a.matches[i].map_or(false, |m| m.conf > 0.5) && a.stats[i].ok;
     let calm = |i: usize| (a.stats[i].luma - a.stats[i - 1].luma).abs() + (a.stats[i].luma - a.stats[i + 1].luma).abs() < 0.08 * a.stats[i].luma;
@@ -263,7 +317,7 @@ fn choose_gap_method(cache: &Path, a: &Analysis) -> GapMethod {
     let wins: Vec<bool> = pick
         .par_iter()
         .filter_map(|&i| {
-            let g = |j: usize| load_cached(cache, j).ok().map(|p| upright(&p, &a.matches[j].unwrap().pose, flow::FLOW_W, flow::FLOW_H));
+            let g = |j: usize| load_cached(cache, j).ok().map(|p| upright(&p, &a.matches[j].unwrap().pose, span, flow::FLOW_W, flow::FLOW_H));
             let (p, m, q) = (g(i - 1)?, g(i)?, g(i + 1)?);
             let f = flow::estimate(&p, &q);
             let zero = flow::Flow { w: p.w, h: p.h, v: vec![[0.0; 2]; p.px.len()] };

@@ -34,6 +34,9 @@ fn plain(layers: Vec<shot::ShotLayer>) -> Shot {
         at: 0.0,
         patch: Default::default(),
         outline: vec![],
+        span: Default::default(),
+        slide: [0.0; 2],
+        horizon: 0.0,
     }
 }
 fn draw(r: &mut Renderer, s: &Shot, w: u32, h: u32) -> Rgb {
@@ -189,7 +192,7 @@ fn cleanup_lowers_noise_and_keeps_moving_things() {
 
 fn star_set(n: usize) -> (crate::project::Project, crate::ingest::Analysis) {
     let files = (0..n).map(|i| crate::catalog::FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i as i64 * 1000, width: 2560, height: 1280 }).collect();
-    let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 1.0, is_360: true };
+    let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 1.0, is_360: true, fov: 0.0 };
     let s = crate::analyze::FrameStats { ok: true, luma: 50.0, sky: 50.0, ground: 50.0, cells: vec![[50.0; 3]; 512], ..Default::default() };
     let mut a: crate::ingest::Analysis = serde_json::from_str(r#"{"version":1,"stats":[],"matches":[],"gap":"blend"}"#).unwrap();
     a.stats = vec![s; n];

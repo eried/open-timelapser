@@ -35,7 +35,13 @@ pub fn decode(bytes: &[u8]) -> Result<Rgb> {
     if px.len() != w * h * 3 {
         bail!("the photo is incomplete");
     }
-    Ok(Rgb { w, h, px })
+    Ok(Rgb { w, h, px }.turned(orientation(bytes)))
+}
+
+/// How the camera was held, 1 to 8 as EXIF counts. 1 is upright.
+pub fn orientation(b: &[u8]) -> u32 {
+    let x = ::exif::Reader::new().read_from_container(&mut std::io::Cursor::new(b)).ok();
+    x.and_then(|x| x.get_field(::exif::Tag::Orientation, ::exif::In::PRIMARY)?.value.get_uint(0)).unwrap_or(1)
 }
 
 /// Size of the working preview. Matches the one Insta360 X5 photos carry.
@@ -91,9 +97,9 @@ pub fn preview(b: &[u8]) -> Result<Rgb> {
         return Ok(p);
     }
     let full = decode(b)?;
-    let w = PREVIEW.0.min(full.w);
-    let h = (full.h * w / full.w).max(1);
-    Ok(full.resize(w, h))
+    let k = (PREVIEW.0 as f32 / full.w.max(full.h) as f32).min(1.0);
+    let side = |v: usize| ((v as f32 * k).round() as usize).max(1);
+    Ok(full.resize(side(full.w), side(full.h)))
 }
 
 /// Cameras add data after the end marker, so look for the marker anywhere in the second half.
@@ -163,6 +169,53 @@ fn exif(s: &Stamp) -> Vec<u8> {
 }
 
 impl Rgb {
+    /// Upright, from how the camera was held.
+    pub fn turned(self, o: u32) -> Rgb {
+        if !(2..=8).contains(&o) {
+            return self;
+        }
+        let (w, h) = if o >= 5 { (self.h, self.w) } else { (self.w, self.h) };
+        let mut px = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = match o {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, w - 1 - x),
+                    7 => (h - 1 - y, w - 1 - x),
+                    _ => (h - 1 - y, x),
+                };
+                let (to, from) = ((y * w + x) * 3, (sy * self.w + sx) * 3);
+                px[to..to + 3].copy_from_slice(&self.px[from..from + 3]);
+            }
+        }
+        Rgb { w, h, px }
+    }
+
+    /// Smoothly to a larger size.
+    pub fn enlarge(&self, w: usize, h: usize) -> Rgb {
+        let mut px = vec![0u8; w * h * 3];
+        let (kx, ky) = (self.w as f32 / w as f32, self.h as f32 / h as f32);
+        for y in 0..h {
+            let v = ((y as f32 + 0.5) * ky - 0.5).clamp(0.0, self.h as f32 - 1.0);
+            let (y0, b) = (v as usize, v.fract());
+            let y1 = (y0 + 1).min(self.h - 1);
+            for x in 0..w {
+                let u = ((x as f32 + 0.5) * kx - 0.5).clamp(0.0, self.w as f32 - 1.0);
+                let (x0, a) = (u as usize, u.fract());
+                let x1 = (x0 + 1).min(self.w - 1);
+                for c in 0..3 {
+                    let at = |x: usize, y: usize| self.px[(y * self.w + x) * 3 + c] as f32;
+                    let (t, l) = (at(x0, y0) * (1.0 - a) + at(x1, y0) * a, at(x0, y1) * (1.0 - a) + at(x1, y1) * a);
+                    px[(y * w + x) * 3 + c] = (t * (1.0 - b) + l * b + 0.5) as u8;
+                }
+            }
+        }
+        Rgb { w, h, px }
+    }
+
     /// Averages 2 x 2 blocks.
     pub fn half(&self) -> Rgb {
         let (w, h) = (self.w / 2, self.h / 2);
@@ -299,6 +352,29 @@ mod tests {
             assert!(decode(&j[..cut]).is_err(), "cut at {cut}");
         }
         assert!(decode(&[0u8; 5000]).is_err());
+    }
+
+    #[test]
+    fn photos_held_upright_are_turned() {
+        // Left half red, right half blue, with a note on how the camera was held.
+        let (w, h) = (64, 32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [250u8, 0, 0] } else { [0, 0, 250] }).collect();
+        let tag = |o: u8| {
+            let mut out = Vec::new();
+            let mut e = jpeg_encoder::Encoder::new(&mut out, 95);
+            let tiff = [b"II*\0".as_slice(), &[8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, o, 0, 0, 0, 0, 0, 0, 0]].concat();
+            e.add_app_segment(1, &[b"Exif\0\0".as_slice(), &tiff].concat()).unwrap();
+            e.encode(&px, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+            out
+        };
+        // 6: turn clockwise, so the left side ends up at the top. 8: the other way.
+        for (o, top_red) in [(6, true), (8, false)] {
+            let p = decode(&tag(o)).unwrap();
+            assert_eq!((p.w, p.h), (32, 64));
+            assert_eq!(p.px[16 * 3] > 200, top_red, "{o}");
+        }
+        let p = decode(&tag(3)).unwrap();
+        assert!((p.w, p.h) == (64, 32) && p.px[2] > 200);
     }
 
     #[test]

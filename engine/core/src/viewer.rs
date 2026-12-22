@@ -355,7 +355,7 @@ impl Painter {
                 last = begun;
                 s.now.t = s.now.t.clamp(0.0, end);
                 let f = sc.timeline.photo_at(s.now.t);
-                let cam = s.aim.unwrap_or_else(|| sc.timeline.camera(f));
+                let cam = s.aim.map_or_else(|| sc.timeline.camera(f), |c| sc.timeline.within(c));
                 let rate_now = s.now.rate;
                 if let Some(r) = &mut s.rec {
                     r.push(Sample { f, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov, rate: rate_now });

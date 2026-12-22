@@ -283,10 +283,12 @@ pub struct View {
     /// Whole-video tilt, set by hand or by Level horizon.
     pub level_pitch: f32,
     pub level_roll: f32,
+    /// For plain photos: how far down the picture the sky ends, 0 to 1.
+    pub horizon: f32,
 }
 impl Default for View {
     fn default() -> Self {
-        View { projection: Projection::Flat, aspect: 9.0 / 16.0, yaw: 0.0, pitch: 10.0, fov: 80.0, level_pitch: 0.0, level_roll: 0.0 }
+        View { projection: Projection::Flat, aspect: 9.0 / 16.0, yaw: 0.0, pitch: 10.0, fov: 80.0, level_pitch: 0.0, level_roll: 0.0, horizon: 0.5 }
     }
 }
 
@@ -554,7 +556,11 @@ impl Project {
         Project {
             version: VERSION,
             name: set.files.first().map_or_else(|| set.stamp.clone(), |f| crate::overlay::title(f.time_ms)),
-            view: View { fov: if set.is_360 { 80.0 } else { 60.0 }, ..Default::default() },
+            view: match set.span() {
+                crate::rot::Span::Sphere => View::default(),
+                // The whole photo, as it was taken.
+                crate::rot::Span::Window { x, y } => View { aspect: x / y, pitch: 0.0, fov: set.width_seen(), ..Default::default() },
+            },
             set: Arc::new(set),
             decisions: BTreeMap::new(),
             threshold: 0.15,
@@ -574,6 +580,15 @@ impl Project {
             fx: Default::default(),
             music: Default::default(),
         }
+    }
+
+    /// The photos turned out to be `fov` degrees wide. The view keeps showing the same part.
+    pub fn set_width(&mut self, set: &Arc<SetInfo>, fov: f32) {
+        let k = (fov.to_radians() * 0.5).tan() / (self.set.width_seen().to_radians() * 0.5).tan();
+        let scaled = |deg: f32| (deg.to_radians().tan() * k).atan().to_degrees();
+        let v = &mut self.view;
+        (v.yaw, v.pitch, v.fov) = (scaled(v.yaw), scaled(v.pitch), scaled(v.fov * 0.5) * 2.0);
+        self.set = set.clone();
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -655,6 +670,7 @@ impl Project {
         }
         soft(&mut self.view.level_pitch, -45.0, 45.0);
         soft(&mut self.view.level_roll, -45.0, 45.0);
+        self.view.horizon = fix(self.view.horizon, 0.0, 1.0, 0.5);
         self.ease = fix(self.ease, 0.0, 500.0, 12.0);
         self.align.strength = fix(self.align.strength, 0.0, 1.0, 1.0);
         self.light.strength = fix(self.light.strength, 0.0, 1.0, 1.0);
@@ -717,6 +733,11 @@ impl History {
     /// The photos moved to another folder. Applies to every step.
     pub fn relink(&mut self, set: &Arc<SetInfo>) {
         self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| p.set = set.clone());
+    }
+    /// See [`Project::set_width`]. Applies to every step.
+    pub fn set_width(&mut self, fov: f32) {
+        let set = Arc::new(SetInfo { fov, ..(*self.now.set).clone() });
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| p.set_width(&set, fov));
     }
     pub fn can(&self) -> (bool, bool) {
         (!self.past.is_empty(), !self.future.is_empty())

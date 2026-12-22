@@ -2,7 +2,7 @@
 
 use crate::ingest::Analysis;
 use crate::project::{Look, Project, Projection};
-use crate::rot::{self, mul, Pose, M3};
+use crate::rot::{self, mul, Pose, Span, M3};
 use std::f32::consts::PI;
 use crate::timeline::{Timeline, Warp};
 
@@ -91,6 +91,7 @@ pub struct Trail {
     pub sky: bool,
     /// How bright, with the fade in at the start.
     pub strength: f32,
+    pub span: Span,
 }
 impl Trail {
     pub(super) fn block_len(&self, b: usize) -> usize {
@@ -130,6 +131,12 @@ pub struct Shot {
     /// A drawn outline of the mount, each corner degrees round and degrees down from
     /// straight down, as the camera sees it. Fewer than 3: the shape from the settings.
     pub outline: Vec<[f32; 2]>,
+    pub span: Span,
+    /// For plain photos: where the middle of the view is on them, at distance 1. They are
+    /// panned over like a print, not turned.
+    pub slide: [f32; 2],
+    /// How high the sky begins, at distance 1.
+    pub horizon: f32,
 }
 
 impl Shot {
@@ -231,7 +238,7 @@ pub type Aim = Option<crate::timeline::Camera>;
 
 pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
     let f = tl.photo_at(t);
-    let cam = aim.unwrap_or_else(|| tl.camera(f));
+    let cam = aim.map_or_else(|| tl.camera(f), |c| tl.within(c));
     let turn = |i: usize| tl.turn(i);
     // Factors were measured on stored values; light is mixed in linear space.
     let gain = |i: usize| tl.gain(i).map(|g| g.powf(2.2));
@@ -269,11 +276,14 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         let lens = tl.used.chunks(super::BLOCK).map(|c| c.iter().filter(|u| **u).count()).collect();
         let filter = [fx.trail_bright[0], fx.trail_bright[1], if fx.trail_size >= 1.0 { 0.0 } else { 1.0 + 15.0 * fx.trail_size }];
         let ease = if fx.trail_ease == 0 { 1.0 } else { ((f - first as f32 + 1.0) / fx.trail_ease as f32).clamp(0.0, 1.0) };
-        Trail { key: hash(&(&frames, fade, filter, if fade < 1.0 { end } else { 0 })), frames, lens, fade, end, filter, sky: fx.trail_sky, strength: fx.trail_boost * ease }
+        Trail { span: tl.span, key: hash(&(tl.span, &frames, fade, filter, if fade < 1.0 { end } else { 0 })), frames, lens, fade, end, filter, sky: fx.trail_sky, strength: fx.trail_boost * ease }
     });
 
-    let projection = p.view.projection;
+    let plain = tl.span != Span::Sphere;
+    // Wide and planet views need the whole surroundings.
+    let projection = if plain && p.view.projection != Projection::Full { Projection::Flat } else { p.view.projection };
     let (view, fov) = match projection {
+        Projection::Flat if plain => (rot::view(0.0, 0.0, cam.roll), cam.fov),
         Projection::Full => (rot::IDENT, 360.0),
         // A planet looks straight down; looking up or down leans it.
         Projection::Planet => (rot::view(cam.yaw, (cam.pitch - 90.0).clamp(-180.0, 90.0), cam.roll), (150.0 + cam.fov * 1.4).clamp(120.0, 345.0)),
@@ -285,11 +295,11 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
     Shot {
         layers,
         view,
-        level: mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, p.view.level_roll).mat()),
+        level: if plain { rot::IDENT } else { mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, p.view.level_roll).mat()) },
         projection,
         fov,
         look,
-        cover: p.fx.patch_below,
+        cover: if plain { 0.0 } else { p.fx.patch_below },
         cover_shape: [
             if p.fx.mount == crate::project::Mount::Car { p.fx.mount_length } else { 1.0 },
             p.fx.mount_turn,
@@ -307,6 +317,12 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
             picture: (!p.fx.mount_picture.is_empty()).then(|| p.fx.mount_picture.clone().into()),
             colour: p.fx.mount_colour.map(|c| c.powf(2.2)),
         },
-        outline: p.fx.mount_outline.clone(),
+        outline: if plain { vec![] } else { p.fx.mount_outline.clone() },
+        span: tl.span,
+        slide: if plain && projection == Projection::Flat { [cam.yaw.to_radians().tan(), cam.pitch.to_radians().tan()] } else { [0.0; 2] },
+        horizon: match tl.span {
+            Span::Window { y, .. } => (1.0 - 2.0 * p.view.horizon) * y,
+            Span::Sphere => 0.0,
+        },
     }
 }

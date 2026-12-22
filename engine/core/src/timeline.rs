@@ -6,7 +6,7 @@ use crate::analyze::{judge, Verdict};
 use crate::ingest::{Analysis, GapMethod};
 use crate::project::{AlignMode, Blend, GapChoice, Join, Pace, Project, Sample, Smooth};
 use std::collections::{BTreeMap, HashSet};
-use crate::rot::Pose;
+use crate::rot::{Pose, Span};
 use anyhow::{bail, Result};
 
 /// Longer gaps are closed instead of invented.
@@ -81,6 +81,11 @@ pub struct Timeline {
     ease: f32,
     base: Camera,
     keys: Vec<crate::project::Key>,
+    pub span: Span,
+    /// For plain photos: the left, right, bottom and top of what every used photo shows, at
+    /// distance 1. The view stays inside, so no edge comes into the picture.
+    room: [f32; 4],
+    aspect: f32,
 }
 
 struct Segment {
@@ -156,7 +161,11 @@ impl Timeline {
             ease: p.ease.max(0.0),
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
             keys: p.keys.clone(),
+            span: p.set.span(),
+            room: [0.0; 4],
+            aspect: p.view.aspect,
         };
+        t.room = t.shared(from, to);
         {
             let mut ids = vec![];
             for (i, s) in t.slots.iter().enumerate() {
@@ -368,6 +377,49 @@ impl Timeline {
             c.fov = (c.fov * 2f32.powf(-k.zoom)).clamp(2.0, 170.0);
             c.warmth = k.warmth;
         }
+        self.within(c)
+    }
+
+    /// What all used photos from `from` to `to` show once they are lined up. A photo that is
+    /// far off may cost at most a fifth on each side.
+    fn shared(&self, from: usize, to: usize) -> [f32; 4] {
+        let Span::Window { x, y } = self.span else { return [0.0; 4] };
+        let mut r = [-x, x, -y, y];
+        for m in (from..to).filter(|&i| self.used[i]).map(|i| crate::rot::transpose(&self.poses[i].mat())) {
+            let at = |sx: f32, sy: f32| {
+                let d = crate::rot::apply(&m, [sx * x, sy * y, 1.0]);
+                let z = d[2].max(0.1);
+                (d[0] / z, d[1] / z)
+            };
+            let (tl, tr, bl, br) = (at(-1.0, 1.0), at(1.0, 1.0), at(-1.0, -1.0), at(1.0, -1.0));
+            r[0] = r[0].max(tl.0.max(bl.0));
+            r[1] = r[1].min(tr.0.min(br.0));
+            r[2] = r[2].max(bl.1.max(br.1));
+            r[3] = r[3].min(tl.1.min(tr.1));
+        }
+        [r[0].min(-0.6 * x), r[1].max(0.6 * x), r[2].min(-0.6 * y), r[3].max(0.6 * y)]
+    }
+
+    /// Keeps a view of plain photos inside them: zoomed in enough, and not past a side.
+    pub fn within(&self, mut c: Camera) -> Camera {
+        if self.span == Span::Sphere {
+            return c;
+        }
+        let [left, right, bottom, top] = self.room;
+        let e = crate::render::extents(crate::project::Projection::Flat, c.fov, self.aspect);
+        let (s, k) = (c.roll.to_radians().sin().abs(), c.roll.to_radians().cos().abs());
+        let (w, h) = (e[0] * k + e[1] * s, e[0] * s + e[1] * k);
+        let z = 1f32.min((right - left) * 0.5 / w).min((top - bottom) * 0.5 / h);
+        if z < 1.0 {
+            c.fov = (e[0].max(e[1]) * z).atan().to_degrees() * 2.0;
+        }
+        let keep = |deg: f32, lo: f32, hi: f32, half: f32| {
+            let at = deg.clamp(-85.0, 85.0).to_radians().tan();
+            let (lo, hi) = (lo + half, hi - half);
+            (if lo > hi { (lo + hi) * 0.5 } else { at.clamp(lo, hi) }).atan().to_degrees()
+        };
+        c.yaw = keep((c.yaw + 180.0).rem_euclid(360.0) - 180.0, left, right, w * z);
+        c.pitch = keep(c.pitch, bottom, top, h * z);
         c
     }
 
@@ -746,7 +798,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project(n: usize) -> (Project, Analysis) {
         let files = (0..n).map(|i| FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i as i64 * 10_000, width: 5888, height: 2944 }).collect();
-        let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true };
+        let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true, fov: 0.0 };
         let s = FrameStats { ok: true, luma: 50.0, sky: 50.0, ground: 50.0, cells: vec![[50.0; 3]; 512], ..Default::default() };
         let mut a: Analysis = serde_json::from_str(r#"{"version":1,"stats":[],"matches":[],"gap":"blend"}"#).unwrap();
         a.stats = vec![s; n];

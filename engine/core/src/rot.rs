@@ -134,9 +134,107 @@ pub fn pixel_of(d: V3, w: usize, h: usize) -> (f32, f32) {
     ((lon / (2.0 * PI) + 0.5) * w as f32 - 0.5, (0.5 - lat / PI) * h as f32 - 0.5)
 }
 
+/// What part of the world a photo shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Span {
+    /// All around: a 360 picture.
+    #[default]
+    Sphere,
+    /// A plain photo, straight ahead. Half its width and height at distance 1.
+    Window { x: f32, y: f32 },
+}
+
+impl Span {
+    /// A plain photo of `w` by `h` that sees `fov` degrees along its longer side.
+    pub fn window(fov: f32, w: u32, h: u32) -> Span {
+        let (t, w, h) = ((fov.to_radians() * 0.5).tan(), w.max(1) as f32, h.max(1) as f32);
+        Span::Window { x: t * (w / h).min(1.0), y: t * (h / w).min(1.0) }
+    }
+
+    /// Pixel centre to direction.
+    #[inline]
+    pub fn dir(&self, x: f32, y: f32, w: usize, h: usize) -> V3 {
+        match *self {
+            Span::Sphere => dir_of(x, y, w, h),
+            Span::Window { x: a, y: b } => {
+                let d = [((x + 0.5) / w as f32 * 2.0 - 1.0) * a, (1.0 - (y + 0.5) / h as f32 * 2.0) * b, 1.0];
+                let n = (d[0] * d[0] + d[1] * d[1] + 1.0).sqrt();
+                d.map(|v| v / n)
+            }
+        }
+    }
+
+    /// Direction to pixel position. Far outside the picture for what a plain photo cannot see.
+    #[inline]
+    pub fn pixel(&self, d: V3, w: usize, h: usize) -> (f32, f32) {
+        match *self {
+            Span::Sphere => pixel_of(d, w, h),
+            Span::Window { x: a, y: b } => {
+                if d[2] < 1e-3 {
+                    return (-1e6, -1e6);
+                }
+                ((d[0] / d[2] / a + 1.0) * 0.5 * w as f32 - 0.5, (1.0 - d[1] / d[2] / b) * 0.5 * h as f32 - 0.5)
+            }
+        }
+    }
+
+    /// Whether a pixel position is on the picture, with a little room for sampling.
+    #[inline]
+    pub fn sees(&self, x: f32, y: f32, w: usize, h: usize) -> bool {
+        *self == Span::Sphere || (x >= 1.0 && y >= 1.0 && x <= w as f32 - 2.0 && y <= h as f32 - 2.0)
+    }
+
+    /// How far a pixel position moves for a small extra turn about x, y and z: across, then down.
+    #[inline]
+    pub fn slope(&self, d: V3, w: usize, h: usize) -> [V3; 2] {
+        let (w, h) = (w as f32, h as f32);
+        match *self {
+            Span::Sphere => {
+                let q = (d[0] * d[0] + d[2] * d[2]).max(1e-4);
+                let c = q.sqrt();
+                let (kx, ky) = (w / (2.0 * PI), -h / PI);
+                [[-d[0] * d[1] / q * kx, kx, -d[2] * d[1] / q * kx], [-d[2] / c * ky, 0.0, d[0] / c * ky]]
+            }
+            Span::Window { x: a, y: b } => {
+                let z = d[2].max(1e-3);
+                let (x, y) = (d[0] / z, d[1] / z);
+                let (kx, ky) = (w / (2.0 * a), -h / (2.0 * b));
+                [[-x * y * kx, (1.0 + x * x) * kx, -y * kx], [-(1.0 + y * y) * ky, x * y * ky, x * ky]]
+            }
+        }
+    }
+
+    /// Angle of one pixel at the middle, in radians.
+    pub fn pixel_angle(&self, w: usize) -> f32 {
+        match *self {
+            Span::Sphere => 2.0 * PI / w as f32,
+            Span::Window { x, .. } => 2.0 * x / w as f32,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_maps_there_and_back_and_its_slope_is_right() {
+        for s in [Span::Sphere, Span::window(70.0, 1600, 900), Span::window(70.0, 900, 1600)] {
+            let d = s.dir(300.0, 500.0, 1600, 900);
+            let (x, y) = s.pixel(d, 1600, 900);
+            assert!((x - 300.0).abs() < 0.01 && (y - 500.0).abs() < 0.01, "{s:?} {x} {y}");
+            let j = s.slope(d, 1600, 900);
+            for k in 0..3 {
+                let mut v = [0.0; 3];
+                v[k] = 1e-3;
+                let (u, w) = s.pixel(apply(&from_vec(v), d), 1600, 900);
+                assert!((u - x - j[0][k] * 1e-3).abs() < 0.02 && (w - y - j[1][k] * 1e-3).abs() < 0.02, "{s:?} axis {k}");
+            }
+        }
+        // The long side sees the whole angle.
+        let e = Span::window(90.0, 1600, 800).dir(1599.5, 399.5, 1600, 800);
+        assert!((e[0].atan2(e[2]).to_degrees() - 45.0).abs() < 0.01);
+    }
 
     #[test]
     fn angles_undo_view() {

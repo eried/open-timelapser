@@ -18,6 +18,9 @@ class FakeEngine implements Engine {
     'first_ms': 1775169092000, 'last_ms': 1775170082000, 'width': 5888, 'height': 2944, 'bytes': 1500000000, 'card': card,
   };
 
+  /// What is different about the photos, such as flat ones.
+  Json photos = {};
+
   /// Whether the AI in-betweener is there.
   bool ai = false;
 
@@ -115,7 +118,7 @@ class FakeEngine implements Engine {
         throw EngineError('No timelapse is open.');
       case 'project':
         return {
-          'edit': edit, 'set': set(), 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
+          'edit': edit, 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
           'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
@@ -177,7 +180,18 @@ class FakeEngine implements Engine {
         ];
       case 'video_info':
         if ((args['path'] as String).endsWith('short.OSV')) {
-          return {'kind': 'osv', 'frames': 12, 'fps': 0.2, 'w': 7680, 'h': 3840, 'interval_s': 5.0, 'guessed': true, 'start': '2026-09-24 22:06', 'bytes_per_photo': 10500000, 'free': 5000000000};
+          return {
+            'kind': 'osv',
+            'frames': 12,
+            'fps': 0.2,
+            'w': 7680,
+            'h': 3840,
+            'interval_s': 5.0,
+            'guessed': true,
+            'start': '2026-09-24 22:06',
+            'bytes_per_photo': 10500000,
+            'free': 5000000000,
+          };
         }
         if ((args['path'] as String).toLowerCase().endsWith('.osv')) {
           return {'kind': 'osv', 'frames': 1674, 'fps': 0.2, 'w': 7680, 'h': 3840, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'bytes_per_photo': 10500000, 'free': 5000000000};

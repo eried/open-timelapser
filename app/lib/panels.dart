@@ -320,20 +320,30 @@ class _Steady extends StatelessWidget {
           const SizedBox(height: 6),
           const Text('Lock to', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
-          Choice<String>(const {'ground': 'Ground', 'mount': 'Car or tripod', 'outside': 'Outside', 'area': 'Area I draw'}, kind, (k) {
-            set({
-              'anchor': k == 'area' ? {'kind': 'area', 'x0': 0.4, 'y0': 0.5, 'x1': 0.6, 'y1': 0.65} : {'kind': k},
-            });
-          }),
+          Choice<String>(
+            m.is360
+                ? const {'ground': 'Ground', 'mount': 'Car or tripod', 'outside': 'Outside', 'area': 'Area I draw'}
+                : const {'ground': 'All but the top', 'area': 'Area I draw'},
+            kind,
+            (k) {
+              set({
+                'anchor': k == 'area' ? {'kind': 'area', 'x0': 0.4, 'y0': 0.5, 'x1': 0.6, 'y1': 0.65} : {'kind': k},
+              });
+            },
+          ),
           Quiet(switch (kind) {
             'mount' => 'Keeps the car or tripod still while the world moves past.',
             'outside' => 'Keeps the scenery at the horizon still and ignores the car.',
             'area' => 'Draw a box around something that should stay still.',
-            _ => 'Keeps everything below the sky still.',
+            _ => m.is360 ? 'Keeps everything below the sky still.' : 'Leaves out the top third, where the sky moves.',
           }),
           if (kind == 'area') AreaPicker(s, anchor),
           ValueListenableBuilder(valueListenable: s.showSteady, builder: (context, on, _) => Toggle('Show the correction on the picture', on, (v) => s.showSteady.value = v)),
-          const Quiet('Each photo is turned, never stretched or shifted: sideways, up and down, and around the centre. The trail shows the last photos\' turns, ten times larger.'),
+          Quiet(
+            m.is360
+                ? 'Each photo is turned, never stretched or shifted: sideways, up and down, and around the centre. The trail shows the last photos\' turns, ten times larger.'
+                : 'The picture is zoomed in just enough to hide the moving edges. The trail shows the last photos\' turns, ten times larger.',
+          ),
         ]),
         const Divider(),
         Part('How much', [
@@ -350,34 +360,35 @@ class _Steady extends StatelessWidget {
               onEnd: s.settle,
             ),
         ]),
-        const Divider(),
-        Part('Horizon', [
-          SmallButton('Level the horizon', () => s.tool('level', 'Looking for the horizon'), icon: Icons.straighten),
-          Dial(
-            label: 'Lean forward or back',
-            value: num_(m.view['level_pitch']),
-            min: -20,
-            max: 20,
-            reset: 0,
-            show: _deg,
-            onChanged: (v) => s.edit({
-              'view': {'level_pitch': v},
-            }, label: 'lp'),
-            onEnd: s.settle,
-          ),
-          Dial(
-            label: 'Lean left or right',
-            value: num_(m.view['level_roll']),
-            min: -20,
-            max: 20,
-            reset: 0,
-            show: _deg,
-            onChanged: (v) => s.edit({
-              'view': {'level_roll': v},
-            }, label: 'lr'),
-            onEnd: s.settle,
-          ),
-        ]),
+        if (m.is360) const Divider(),
+        if (m.is360)
+          Part('Horizon', [
+            SmallButton('Level the horizon', () => s.tool('level', 'Looking for the horizon'), icon: Icons.straighten),
+            Dial(
+              label: 'Lean forward or back',
+              value: num_(m.view['level_pitch']),
+              min: -20,
+              max: 20,
+              reset: 0,
+              show: _deg,
+              onChanged: (v) => s.edit({
+                'view': {'level_pitch': v},
+              }, label: 'lp'),
+              onEnd: s.settle,
+            ),
+            Dial(
+              label: 'Lean left or right',
+              value: num_(m.view['level_roll']),
+              min: -20,
+              max: 20,
+              reset: 0,
+              show: _deg,
+              onChanged: (v) => s.edit({
+                'view': {'level_roll': v},
+              }, label: 'lr'),
+              onEnd: s.settle,
+            ),
+          ]),
         if (s.frames case final f?) ...[
           const Divider(),
           Part('Measured movement', [
@@ -407,7 +418,7 @@ class _AreaPickerState extends State<AreaPicker> {
   Widget build(BuildContext context) {
     final i = widget.s.status.value.photo.round().clamp(0, widget.s.model!.count - 1);
     return AspectRatio(
-      aspectRatio: 2,
+      aspectRatio: widget.s.model!.photoAspect,
       child: LayoutBuilder(
         builder: (context, c) {
           final size = c.biggest;
@@ -789,14 +800,17 @@ class _View extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final still = m.takes.every((t) => !t.enabled) && m.keys.isEmpty;
+    // Flat photos end at their sides.
+    final (side, up) = m.is360 ? (180.0, 90.0) : (m.photoFov / 2, m.photoFov / 2);
     return Part('View', [
       if (!still) const Quiet('Where the camera rests outside moves and points.'),
+      if (!m.is360) const Quiet('Zoom in to have room to pan.'),
       Dial(
         label: 'Zoom',
         value: num_(m.view['fov']),
         min: 2,
-        max: 170,
-        reset: 80,
+        max: m.is360 ? 170 : m.photoFov,
+        reset: m.is360 ? 80 : m.photoFov,
         show: (v) => '${v.round()}°',
         onChanged: (v) => s.edit({
           'view': {'fov': v},
@@ -806,8 +820,8 @@ class _View extends StatelessWidget {
       Dial(
         label: 'Direction',
         value: num_(m.view['yaw']),
-        min: -180,
-        max: 180,
+        min: -side,
+        max: side,
         reset: 0,
         show: (v) => '${v.round()}°',
         onChanged: (v) => s.edit({
@@ -818,9 +832,9 @@ class _View extends StatelessWidget {
       Dial(
         label: 'Height',
         value: num_(m.view['pitch']),
-        min: -90,
-        max: 90,
-        reset: 10,
+        min: -up,
+        max: up,
+        reset: m.is360 ? 10 : 0,
         show: (v) => '${v.round()}°',
         onChanged: (v) => s.edit({
           'view': {'pitch': v},
@@ -1319,7 +1333,25 @@ class _Effects extends StatelessWidget {
             ),
           ],
         ]),
-        if (m.is360) ...[const Divider(), _Mount(s, fx)],
+        if (m.is360) ...[
+          const Divider(),
+          _Mount(s, fx),
+        ] else if (fx['remove_passing'] == true || num_(fx['star_trails']) > 0 && fx['trail_sky'] != false) ...[
+          const Divider(),
+          Part('Horizon', [
+            Dial(
+              label: 'The sky ends',
+              value: num_(m.view['horizon'], 0.5),
+              reset: 0.5,
+              show: (v) => '${(v * 100).round()}% down',
+              onChanged: (v) => s.edit({
+                'view': {'horizon': v},
+              }, label: 'horizon'),
+              onEnd: s.settle,
+            ),
+            const Quiet('Star trails stay above it, and people and cars are removed below it.'),
+          ]),
+        ],
       ],
     );
   }
@@ -1884,9 +1916,13 @@ class _CompareState extends State<_Compare> {
           if (_file != null && !_busy) ...[
             const SizedBox(height: 8),
             _PictureStrip(s, _file!),
-            Quiet(_kind == 'sky' ? 'Straight up at the top. Click to go there.' : 'Where the preview looks. Click to go there.'),
+            Quiet(
+              _kind == 'sky'
+                  ? '${widget.m.is360 ? 'Straight up at the top.' : 'The top of the photos at the top.'} Click to go there.'
+                  : 'Where the preview looks. Click to go there.',
+            ),
           ],
-          if (_kind == 'sky')
+          if (_kind == 'sky' && widget.m.is360)
             Dial(
               label: 'Direction',
               value: _dir,

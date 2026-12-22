@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'engine.dart';
 import 'manager.dart';
 import 'export_sheet.dart';
 import 'panels.dart';
@@ -204,8 +203,23 @@ const shapes = <String, (String, double)>{
   'Full 360': ('full', 2),
 };
 
-String shapeOf(Json view) {
+/// The shapes that suit these photos. Flat ones have no surroundings to bend.
+Map<String, (String, double)> shapesFor(Model m) => m.is360
+    ? shapes
+    : {
+        asShot: ('flat', m.photoAspect),
+        ...{
+          for (final e in shapes.entries)
+            if (e.value.$1 == 'flat') e.key: e.value,
+        },
+      };
+
+const asShot = 'As shot';
+
+String shapeOf(Model m) {
+  final view = m.view;
   final p = view['projection'] as String;
+  if (!m.is360 && (num_(view['aspect']) - m.photoAspect).abs() < 0.01) return asShot;
   if (p != 'flat') return shapes.entries.firstWhere((e) => e.value.$1 == p).key;
   final a = num_(view['aspect']);
   return shapes.entries.where((e) => e.value.$1 == 'flat').reduce((x, y) => (x.value.$2 - a).abs() <= (y.value.$2 - a).abs() ? x : y).key;
@@ -236,7 +250,7 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = s.model!;
-    final shape = shapeOf(m.view);
+    final shape = shapeOf(m);
     return SizedBox(
       height: 48,
       child: Row(
@@ -302,15 +316,12 @@ class _TopBar extends StatelessWidget {
             tooltip: 'Shape of the video',
             initialValue: shape,
             onSelected: (k) {
-              final (p, a) = shapes[k]!;
+              final (p, a) = shapesFor(m)[k]!;
               s.edit({
                 'view': {'projection': p, if (p == 'flat') 'aspect': a},
               });
             },
-            itemBuilder: (_) => [
-              for (final k in shapes.keys)
-                if (m.is360 || shapes[k]!.$1 == 'flat') PopupMenuItem(value: k, height: 38, child: Text(k)),
-            ],
+            itemBuilder: (_) => [for (final k in shapesFor(m).keys) PopupMenuItem(value: k, height: 38, child: Text(k))],
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               child: Row(

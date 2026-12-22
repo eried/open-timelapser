@@ -616,6 +616,9 @@ impl Inner {
                 s.files.iter_mut().for_each(|f| f.path = catalog::library_path(&store, set, f));
                 o.history.relink(&Arc::new(s));
             }
+            if o.analysis.fov > 0.0 && o.history.now.set.fov != o.analysis.fov {
+                o.history.set_width(o.analysis.fov);
+            }
             o.unsaved = true;
         });
         Ok(())
@@ -736,6 +739,7 @@ impl Inner {
     }
 
     fn realign(self: &Arc<Self>, want: &Anchor, a: &Analysis, cache: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let span = self.with(|o| Ok(o.history.now.set.span()))?;
         let file = cache.join(format!("match-{:x}.json", crc32fast::hash(&serde_json::to_vec(want)?)));
         let current = || self.mine(cancel, |o| o.anchor == *want).unwrap_or(false);
         let n = a.stats.len();
@@ -744,7 +748,7 @@ impl Inner {
             Some(m) => m,
             None => {
                 let stop = AtomicBool::new(false);
-                let r = ingest::realign(cache, &a.stats, want, &stop, &mut |done| {
+                let r = ingest::realign(cache, &a.stats, want, span, &stop, &mut |done| {
                     stop.store(!current(), Ordering::Relaxed);
                     self.emit(json!({"event": "aligning", "done": done, "total": n}));
                 });
@@ -1408,7 +1412,7 @@ impl Inner {
 fn set_model(s: &SetInfo) -> Value {
     let f = &s.files[0];
     json!({
-        "id": s.id, "camera": s.camera, "stamp": s.stamp, "count": s.files.len(), "interval": s.interval_s, "is_360": s.is_360,
+        "id": s.id, "camera": s.camera, "stamp": s.stamp, "count": s.files.len(), "interval": s.interval_s, "is_360": s.is_360, "fov": s.width_seen(),
         "first_ms": f.time_ms, "last_ms": s.files[s.files.len() - 1].time_ms, "width": f.width, "height": f.height,
         "bytes": s.files.iter().map(|f| f.size).sum::<u64>(), "card": on_card(&f.path),
     })

@@ -1,6 +1,7 @@
 //! Finds timelapse sets in folders and copies them off a card.
 //! The only module that opens files on the camera card, and it only reads them.
 
+use crate::rot::Span;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -31,9 +32,25 @@ pub struct SetInfo {
     pub files: Vec<FileInfo>,
     pub interval_s: f64,
     pub is_360: bool,
+    /// What a plain photo sees along its longer side, in degrees. 0: not known.
+    #[serde(default)]
+    pub fov: f32,
 }
 
+/// For plain photos that do not say how wide they are: about a 28 mm lens, as on phones.
+const USUAL_FOV: f32 = 65.0;
+
 impl SetInfo {
+    /// How wide a plain photo is taken to be.
+    pub fn width_seen(&self) -> f32 {
+        if (5.0..=150.0).contains(&self.fov) { self.fov } else { USUAL_FOV }
+    }
+    pub fn span(&self) -> Span {
+        match self.files.iter().find(|f| f.width > 0 && f.height > 0) {
+            Some(f) if !self.is_360 => Span::window(self.width_seen(), f.width, f.height),
+            _ => Span::Sphere,
+        }
+    }
     pub fn bytes(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
@@ -42,6 +59,8 @@ impl SetInfo {
 struct Found {
     info: FileInfo,
     camera: String,
+    /// Degrees seen along the longer side, when the photo says so.
+    fov: f32,
     /// `20260402_223132` and the counter, for names like `IMG_20260402_223132_00_478.jpg`.
     stamp: Option<(String, u32)>,
 }
@@ -88,6 +107,7 @@ fn push_set(sets: &mut Vec<SetInfo>, stamp: String, camera: String, v: Vec<Found
     if v.len() < MIN_FRAMES {
         return;
     }
+    let fov = v[0].fov;
     let files: Vec<FileInfo> = v.into_iter().map(|f| f.info).collect();
     let (w, h) = (files[0].width, files[0].height);
     let mut hash = crc32fast::Hasher::new();
@@ -99,6 +119,7 @@ fn push_set(sets: &mut Vec<SetInfo>, stamp: String, camera: String, v: Vec<Found
         id: format!("{}-{:08x}", stamp, hash.finalize()),
         interval_s: median_interval_ms(&files) as f64 / 1000.0,
         is_360: w == 2 * h,
+        fov,
         camera,
         stamp,
         files,
@@ -184,7 +205,7 @@ fn inspect(path: &Path) -> Result<Found> {
         (&mut file).take(96 << 10).read_to_end(&mut head)?;
     }
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-    let (mut time_ms, mut camera, mut size) = (mtime, String::new(), None);
+    let (mut time_ms, mut camera, mut size, mut fov, mut turned) = (mtime, String::new(), None, 0.0, false);
     if let Ok(x) = exif::Reader::new().read_from_container(&mut Cursor::new(&head)) {
         if let Some(t) = exif_time(&x) {
             time_ms = t;
@@ -192,13 +213,19 @@ fn inspect(path: &Path) -> Result<Found> {
         camera = exif_text(&x, exif::Tag::Model).unwrap_or_default();
         let n = |t| x.get_field(t, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)).filter(|v| *v > 0);
         size = n(exif::Tag::PixelXDimension).zip(n(exif::Tag::PixelYDimension));
+        // As if on 36 mm wide film.
+        fov = n(exif::Tag::FocalLengthIn35mmFilm).map_or(0.0, |f| (18.0 / f as f32).atan().to_degrees() * 2.0);
+        turned = n(exif::Tag::Orientation).is_some_and(|o| (5..=8).contains(&o));
     }
     // Over USB, hopping through a photo costs far more than this one read.
     let (width, height) = size.or_else(|| jpeg_size(&mut file)).context("not a JPEG")?;
+    // The camera was held upright: the photo is turned when it is read.
+    let (width, height) = if turned { (height, width) } else { (width, height) };
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     Ok(Found {
         info: FileInfo { path: path.to_path_buf(), size: meta.len(), time_ms, width, height },
         camera,
+        fov,
         stamp: parse_stamp(&stem),
     })
 }
@@ -362,6 +389,34 @@ mod tests {
         assert!(s.is_360);
         // Still a picture anyone can open.
         assert_eq!(crate::jpeg::decode(&fs::read(&s.files[1].path).unwrap()).unwrap().w, 64);
+    }
+
+    #[test]
+    fn plain_photos_say_how_wide_they_are_and_how_they_were_held() {
+        let d = tempfile::tempdir().unwrap();
+        // Two directories: held upright, and 24 mm.
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend([8, 0, 0, 0, 2, 0]);
+        tiff.extend([0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+        tiff.extend([0x69, 0x87, 4, 0, 1, 0, 0, 0, 38, 0, 0, 0]);
+        tiff.extend([0, 0, 0, 0, 1, 0]);
+        tiff.extend([0x05, 0xA4, 3, 0, 1, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0]);
+        for k in 0..3 {
+            let mut out = Vec::new();
+            let mut e = jpeg_encoder::Encoder::new(&mut out, 90);
+            e.add_app_segment(1, &[b"Exif\0\0".as_slice(), &tiff].concat()).unwrap();
+            e.encode(&vec![90u8; 64 * 48 * 3], 64, 48, jpeg_encoder::ColorType::Rgb).unwrap();
+            fs::write(d.path().join(format!("DSC_{k:04}.jpg")), out).unwrap();
+        }
+        let s = scan(&[d.path().to_path_buf()]).remove(0);
+        assert!(!s.is_360 && (s.files[0].width, s.files[0].height) == (48, 64), "{s:?}");
+        assert!((s.width_seen() - 73.74).abs() < 0.1, "{}", s.fov);
+        let Span::Window { x, y } = s.span() else { panic!() };
+        assert!((y - 0.75).abs() < 0.001 && (x - 0.5625).abs() < 0.001);
+        // Projects from before keep opening.
+        let mut old = serde_json::to_value(&s).unwrap();
+        old.as_object_mut().unwrap().remove("fov");
+        assert_eq!(serde_json::from_value::<SetInfo>(old).unwrap().width_seen(), USUAL_FOV);
     }
 
     #[test]
