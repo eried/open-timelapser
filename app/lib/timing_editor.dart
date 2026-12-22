@@ -223,7 +223,7 @@ class _Row extends StatelessWidget {
                   onChanged: onEase,
                 ),
         ),
-        ListIcon(goIcon, 'Go to this point', onGo),
+        GoButton('Go to this point', onGo),
         ListIcon(Icons.close, 'Remove this point', onRemove),
       ],
     ),
@@ -436,7 +436,7 @@ class _KeysEditorState extends State<KeysEditor> {
                                                 onChanged: (v) => _change(i, 'ease', v),
                                               ),
                                       ),
-                                      ListIcon(goIcon, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
+                                      GoButton('Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
                                       ListIcon(Icons.close, 'Remove this keyframe', () => _save(keys..removeAt(i))),
                                     ],
                                   ),
@@ -464,9 +464,6 @@ class _KeysEditorState extends State<KeysEditor> {
     },
   );
 }
-
-/// Goes to a moment on the timeline.
-const goIcon = Icons.arrow_circle_right_outlined;
 
 bool _same(Object? f, double? at) => at != null && (num_(f) - at).abs() < 0.01;
 

@@ -230,6 +230,32 @@ fn inspect(path: &Path) -> Result<Found> {
     })
 }
 
+/// Shutter time in seconds, ISO and aperture of a photo, each 0 when it does not say. Read once.
+pub fn settings(path: &Path) -> [f32; 3] {
+    use std::collections::HashMap;
+    static KNOWN: std::sync::Mutex<Option<HashMap<PathBuf, [f32; 3]>>> = std::sync::Mutex::new(None);
+    let mut g = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = g.get_or_insert_with(HashMap::new);
+    if let Some(v) = known.get(path) {
+        return *v;
+    }
+    let read = || -> Option<[f32; 3]> {
+        let mut head = vec![];
+        File::open(path).ok()?.take(128 << 10).read_to_end(&mut head).ok()?;
+        let x = exif::Reader::new().read_from_container(&mut Cursor::new(&head)).ok()?;
+        let n = |t| {
+            x.get_field(t, exif::In::PRIMARY).map_or(0.0, |f| match &f.value {
+                exif::Value::Rational(v) => v.first().map_or(0.0, |r| r.to_f64()) as f32,
+                v => v.get_uint(0).unwrap_or(0) as f32,
+            })
+        };
+        Some([exif::Tag::ExposureTime, exif::Tag::PhotographicSensitivity, exif::Tag::FNumber].map(|t| Some(n(t)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0)))
+    };
+    let v = read().unwrap_or_default();
+    known.insert(path.to_path_buf(), v);
+    v
+}
+
 fn exif_is_longer_than(head: &[u8]) -> bool {
     head.len() > 4 && head[2..4] == [0xFF, 0xE1] && u16::from_be_bytes([head[4], head[5]]) as usize + 4 > head.len()
 }

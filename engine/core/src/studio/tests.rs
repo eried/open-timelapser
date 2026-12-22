@@ -348,6 +348,20 @@ fn a_closed_project_leaves_the_picture_it_opens_with() {
 }
 
 #[test]
+fn nothing_is_lined_up_while_that_is_off() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"align": {"on": false}}}));
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"align": {"anchor": {"kind": "area", "x0": 0.2, "y0": 0.55, "x1": 0.6, "y1": 0.8}}}}));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "aligning"));
+    // Switched on, what was chosen meanwhile is worked out.
+    r.go(json!({"op": "edit", "patch": {"align": {"on": true}}}));
+    r.wait("aligning", |v| v["event"] == "aligning" && v["done"] == v["total"]);
+}
+
+#[test]
 fn every_edit_works_while_playing() {
     let _lock = crate::test_lock::timing();
     let r = Rig::new(20);

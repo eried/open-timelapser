@@ -216,11 +216,12 @@ impl Inner {
             "overlay_boxes" => {
                 let (w, h): (u32, u32) = (arg(v, "w")?, arg(v, "h")?);
                 let at = self.viewer.status().photo;
-                let [c, m] = self.with(|o| {
+                let [c, m, i] = self.with(|o| {
                     let p = &o.history.now;
-                    Ok(crate::overlay::boxes(&p.fx, crate::overlay::time_at(p, at), w.clamp(16, 8192), h.clamp(16, 8192)))
+                    let f = crate::overlay::facts(p, &o.analysis, o.timeline()?.duration(), at);
+                    Ok(crate::overlay::boxes(&p.fx, &f, w.clamp(16, 8192), h.clamp(16, 8192)))
                 })?;
-                return Ok(json!({"clock": c, "moon": m}));
+                return Ok(json!({"clock": c, "moon": m, "info": i}));
             }
             "fonts" => return Ok(json!(crate::overlay::fonts().into_iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>())),
             "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
@@ -736,16 +737,17 @@ impl Inner {
         let job = self.with(|o| {
             o.unsaved = true;
             let want = o.history.now.align.anchor.clone();
-            if o.busy || want == o.anchor {
+            // Photos that are not lined up need nothing worked out. Switching it on comes here again.
+            if o.busy || want == o.anchor || !o.history.now.align.on {
                 return Ok(None);
             }
-            o.anchor = want.clone();
-            Ok(Some((want, o.analysis.clone(), o.dir.join("cache"), o.cancel.clone())))
+            let was = std::mem::replace(&mut o.anchor, want.clone());
+            Ok(Some((want, was, o.analysis.clone(), o.dir.join("cache"), o.cancel.clone())))
         })?;
-        if let Some((want, a, cache, cancel)) = job {
+        if let Some((want, was, a, cache, cancel)) = job {
             let me = self.clone();
             std::thread::spawn(move || {
-                if let Err(e) = me.realign(&want, &a, &cache, &cancel) {
+                if let Err(e) = me.realign(&want, was, &a, &cache, &cancel) {
                     me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
                 }
             });
@@ -753,10 +755,10 @@ impl Inner {
         Ok(())
     }
 
-    fn realign(self: &Arc<Self>, want: &Anchor, a: &Analysis, cache: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+    fn realign(self: &Arc<Self>, want: &Anchor, was: Anchor, a: &Analysis, cache: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
         let span = self.with(|o| Ok(o.history.now.set.span()))?;
         let file = cache.join(format!("match-{:x}.json", crc32fast::hash(&serde_json::to_vec(want)?)));
-        let current = || self.mine(cancel, |o| o.anchor == *want).unwrap_or(false);
+        let current = || self.mine(cancel, |o| o.anchor == *want && o.history.now.align.on).unwrap_or(false);
         let n = a.stats.len();
         let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n);
         let m = match known {
@@ -768,6 +770,13 @@ impl Inner {
                     self.emit(json!({"event": "aligning", "done": done, "total": n}));
                 });
                 if !current() {
+                    // Switched off half way: the old matches are still the ones in use.
+                    self.mine(cancel, |o| {
+                        if o.anchor == *want {
+                            o.anchor = was;
+                        }
+                    });
+                    self.emit(json!({"event": "aligning", "done": n, "total": n}));
                     return Ok(());
                 }
                 let m = r?;

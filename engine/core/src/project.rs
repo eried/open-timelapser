@@ -378,6 +378,35 @@ pub struct Effects {
     pub clock_font: String,
     /// Size of the lines below the time, compared with the time.
     pub date_size: f32,
+    /// What else is written on the picture, in a block of its own.
+    pub info: Vec<Info>,
+    pub info_at: Corner,
+    pub info_xy: Option<[f32; 2]>,
+    pub info_size: f32,
+    /// Latitude and longitude, for the sun and the moon.
+    pub spot: Option<[f32; 2]>,
+    /// Hours the camera's clock is ahead of UTC.
+    pub spot_zone: f32,
+}
+
+/// Something the picture can say about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Info {
+    /// Shutter, sensitivity and aperture of the photo.
+    Camera,
+    /// Which photo it is.
+    Photo,
+    /// Time since the first photo.
+    Elapsed,
+    /// How much faster than life it runs.
+    Speed,
+    /// A line that fills up over the video.
+    Progress,
+    /// A curve of how bright the sky is.
+    Aurora,
+    Sun,
+    Moon,
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -419,6 +448,12 @@ impl Default for Effects {
             moon_xy: None,
             clock_font: String::new(),
             date_size: 0.38,
+            info: vec![],
+            info_at: Corner::TopLeft,
+            info_xy: None,
+            info_size: 1.0,
+            spot: None,
+            spot_zone: 0.0,
         }
     }
 }

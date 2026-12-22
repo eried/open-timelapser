@@ -163,7 +163,7 @@ class TimelineViewState extends State<TimelineView> {
       context: context,
       position: RelativeRect.fromRect(at & Size.zero, Offset.zero & screen.size),
       items: [
-        item('go', const Icon(goIcon, size: 17), 'Go to photo ${f.round() + 1}'),
+        item('go', const PlayheadIcon(), 'Go to photo ${f.round() + 1}'),
         item('edit', const Icon(Icons.edit_outlined, size: 16), 'Edit'),
         if (i < list.length - 1) ...[
           const PopupMenuDivider(),
@@ -470,28 +470,26 @@ class TimelineViewState extends State<TimelineView> {
   }
 
   Widget _labels(Model? m) {
-    Widget name(String t, double h, Color c, [VoidCallback? open]) {
-      final row = SizedBox(
-        height: h,
-        child: Row(
-          children: [
-            const SizedBox(width: 12),
-            Container(width: 3, height: 14, color: c),
-            const SizedBox(width: 7),
-            Flexible(
-              child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-            ),
-            if (open != null) ...[const SizedBox(width: 3), Icon(Icons.edit_outlined, size: 12, color: Tone.fog)],
-          ],
+    // A lane's name opens the panel that belongs to it.
+    Widget name(String t, double h, Color c, String panel) => Tooltip(
+      message: 'Open $t',
+      child: InkWell(
+        onTap: () => s.panelAsked.value = panel,
+        child: SizedBox(
+          height: h,
+          child: Row(
+            children: [
+              const SizedBox(width: 12),
+              Container(width: 3, height: 14, color: c),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
         ),
-      );
-      return open == null
-          ? row
-          : Tooltip(
-              message: 'Exact values',
-              child: InkWell(onTap: open, child: row),
-            );
-    }
+      ),
+    );
 
     return Column(
       children: [
@@ -513,10 +511,10 @@ class TimelineViewState extends State<TimelineView> {
             },
           ),
         ),
-        name('Photos', _photos, Tone.fog),
-        if (widget.camera) name('Framing', _camera, Tone.twilight, () => showDialog<void>(context: context, builder: (_) => KeysEditor(s))),
-        if (widget.speed) name('Timing', _speed, Tone.lamp, () => showDialog<void>(context: context, builder: (_) => TimingEditor(s))),
-        if (widget.light) name('Light', _light, Tone.aurora),
+        name('Photos', _photos, Tone.fog, 'photos'),
+        if (widget.camera) name('Framing', _camera, Tone.twilight, 'move'),
+        if (widget.speed) name('Timing', _speed, Tone.lamp, 'speed'),
+        if (widget.light) name('Light', _light, Tone.aurora, 'light'),
       ],
     );
   }

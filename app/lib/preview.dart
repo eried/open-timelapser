@@ -364,7 +364,7 @@ class _ArrangerState extends State<_Arranger> {
     try {
       final r = s.engine.call('overlay_boxes', {'w': box.width.round(), 'h': box.height.round()}) as Map;
       return {
-        for (final k in ['clock', 'moon'])
+        for (final k in ['clock', 'moon', 'info'])
           if (r[k] case final List b) k: Rect.fromLTWH(num_(b[0]), num_(b[1]), num_(b[2]), num_(b[3])),
       };
     } on Object {
@@ -425,12 +425,16 @@ class _ArrangerState extends State<_Arranger> {
 
   List<Widget> _frame(String what, Rect b) {
     final r = Rect.fromLTWH(b.left * box.width, b.top * box.height, b.width * box.width, b.height * box.height).inflate(4);
-    final name = what == 'clock' ? 'Clock' : 'Moon';
+    final (name, words) = switch (what) {
+      'clock' => ('Clock', 'clock'),
+      'moon' => ('Moon', 'moon'),
+      _ => ('Information', 'information'),
+    };
     return [
       Positioned.fromRect(
         rect: r,
         child: Tooltip(
-          message: 'Drag to move the ${what == 'clock' ? 'clock' : 'moon'}',
+          message: 'Drag to move the $words',
           child: MouseRegion(
             cursor: SystemMouseCursors.move,
             child: GestureDetector(
@@ -467,7 +471,7 @@ class _ArrangerState extends State<_Arranger> {
         left: r.right - 7,
         top: r.bottom - 7,
         child: Tooltip(
-          message: 'Drag to resize the ${what == 'clock' ? 'clock' : 'moon'}',
+          message: 'Drag to resize the $words',
           child: MouseRegion(
             cursor: SystemMouseCursors.resizeDownRight,
             child: GestureDetector(

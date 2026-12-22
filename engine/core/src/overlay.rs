@@ -3,11 +3,11 @@
 //! The clock reads the time each photo was taken, as the camera wrote it (its own local time),
 //! moved by `clock_shift` minutes. Between photos it can run smoothly.
 
-use crate::project::{Corner, Detail, Effects, Project};
+use crate::project::{Corner, Detail, Effects, Info, Project};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use std::sync::Mutex;
 
-static FONT: &[u8] = include_bytes!("../assets/roboto-medium.ttf");
+static FONT: &[u8] = include_bytes!("../assets/barlow-condensed.ttf");
 
 /// The time shown at a photo position, in milliseconds.
 pub fn time_at(p: &Project, at: f32) -> i64 {
@@ -134,6 +134,107 @@ pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + (m <= 2) as i64, m, (doy - (153 * mp + 2) / 5 + 1) as u32)
 }
 
+/// What the overlay says at one moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub time_ms: i64,
+    /// Lines of the information block.
+    pub info: Vec<String>,
+    /// How much of the video is over, 0 to 1.
+    pub progress: Option<f32>,
+    /// Brightness of the sky over the whole video, 0 to 1, and how much of it is over.
+    pub sky: Option<(std::sync::Arc<Vec<f32>>, f32)>,
+}
+
+impl From<i64> for Facts {
+    fn from(time_ms: i64) -> Facts {
+        Facts { time_ms, ..Default::default() }
+    }
+}
+
+/// `7 s`, `1/250 s`, `0.5 s`.
+fn shutter(s: f32) -> String {
+    if s >= 0.3 { format!("{} s", (s * 10.0).round() / 10.0) } else { format!("1/{} s", (1.0 / s).round()) }
+}
+
+fn span(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s:02} s"),
+        (h, m, _) => format!("{h} h {m:02} min"),
+    }
+}
+
+/// Everything the overlay needs to know at photo position `at` of a video of `long` seconds.
+pub fn facts(p: &Project, a: &crate::ingest::Analysis, long: f64, at: f32) -> Facts {
+    let mut f = Facts::from(time_at(p, at));
+    let (fx, files) = (&p.fx, &p.set.files);
+    if fx.info.is_empty() || files.is_empty() {
+        return f;
+    }
+    let (from, to) = (p.section[0] as usize, (p.section[1] as usize).clamp(1, files.len()));
+    let from = from.min(to - 1);
+    let i = (at.round().max(0.0) as usize).min(files.len() - 1);
+    let done = ((at - from as f32) / (to - 1 - from).max(1) as f32).clamp(0.0, 1.0);
+    let utc = f.time_ms - (fx.spot_zone * 3_600_000.0) as i64;
+    let clock = |utc: i64| format("HH:mm", utc + (fx.spot_zone * 3_600_000.0) as i64);
+    for k in &fx.info {
+        match k {
+            Info::Camera => {
+                let [s, iso, n] = crate::catalog::settings(&files[i].path);
+                let parts: Vec<String> = [(s > 0.0).then(|| shutter(s)), (iso > 0.0).then(|| format!("ISO {iso}")), (n > 0.0).then(|| format!("f/{}", (n * 10.0).round() / 10.0))].into_iter().flatten().collect();
+                if !parts.is_empty() {
+                    f.info.push(parts.join("   "));
+                }
+            }
+            Info::Photo => f.info.push(format!("Photo {} of {}", i.clamp(from, to - 1) - from + 1, to - from)),
+            Info::Elapsed => f.info.push(format!("{} passed", span(f.time_ms - time_at(p, from as f32)))),
+            Info::Speed => {
+                let real = (files[to - 1].time_ms - files[from].time_ms) as f64 / 1000.0;
+                if long > 0.0 && real > 0.0 {
+                    f.info.push(format!("{}x speed", (real / long).round().max(1.0)));
+                }
+            }
+            Info::Progress => f.progress = Some(done),
+            Info::Aurora => {
+                let v: Vec<f32> = a.stats.get(from..to).unwrap_or_default().iter().map(|s| s.sky).collect();
+                // A few black or blinded photos must not flatten the rest.
+                let mut sorted = v.clone();
+                sorted.sort_by(f32::total_cmp);
+                let at = |k: f32| sorted.get(((v.len() as f32 - 1.0).max(0.0) * k).round() as usize).copied().unwrap_or(0.0);
+                let (lo, hi) = (at(0.02), at(0.98));
+                if v.len() > 1 && hi > lo {
+                    // As many steps as can be told apart, each the mean of its photos.
+                    let n = v.len().min(160);
+                    let c = (0..n).map(|k| {
+                        let part = &v[k * v.len() / n..((k + 1) * v.len() / n).max(k * v.len() / n + 1)];
+                        ((part.iter().sum::<f32>() / part.len() as f32 - lo) / (hi - lo)).clamp(0.0, 1.0)
+                    });
+                    f.sky = Some((std::sync::Arc::new(c.collect()), done));
+                }
+            }
+            Info::Sun => {
+                if let Some(s) = fx.spot {
+                    let h = crate::sky::sun(utc, s);
+                    f.info.push(format!("{}, sun {}°", crate::sky::light(h), h.round() + 0.0));
+                    if let Some((t, rises)) = crate::sky::next_turn(utc, s) {
+                        f.info.push(format!("{} {}", if rises { "Sunrise" } else { "Sunset" }, clock(t)));
+                    }
+                }
+            }
+            Info::Moon => {
+                if let Some(s) = fx.spot {
+                    let (h, lit) = crate::sky::moon(utc, s);
+                    let place = if h > 0.0 { format!("{}° up", h.round()) } else { "below the horizon".into() };
+                    f.info.push(format!("Moon {}% lit, {place}", (lit * 100.0).round()));
+                }
+            }
+        }
+    }
+    f
+}
+
 /// How far the moon is through its month: 0 new, 0.5 full.
 pub fn moon(time_ms: i64) -> f32 {
     // A new moon on 6 January 2000 at 18:14 UTC.
@@ -141,7 +242,7 @@ pub fn moon(time_ms: i64) -> f32 {
 }
 
 pub fn wanted(fx: &Effects) -> bool {
-    fx.clock || fx.moon || !fx.place.trim().is_empty()
+    fx.clock || fx.moon || !fx.info.is_empty() || !fx.place.trim().is_empty()
 }
 
 /// Where a spot is, as fractions of the picture. Phones cover the bottom fifth of a tall video.
@@ -166,13 +267,16 @@ fn align(at: [f32; 2]) -> (f32, f32) {
 }
 
 /// Names what `draw` would draw, so it is only redrawn when that changes. 0 is nothing.
-pub fn key(fx: &Effects, time_ms: i64, w: u32, h: u32) -> u64 {
+pub fn key(fx: &Effects, f: &Facts, w: u32, h: u32) -> u64 {
+    let time_ms = f.time_ms;
     if !wanted(fx) {
         return 0;
     }
     let phase = if fx.moon { (moon(time_ms) * 200.0) as i32 } else { -1 };
     let layout = format!("{:?}", (fx.clock_at, fx.clock_xy, fx.clock_size, fx.date_size, fx.moon_at, fx.moon_xy, fx.moon_size, &fx.clock_font, fx.moon));
-    crate::render::shot::hash(&(lines(fx, time_ms), phase, w, h, layout))
+    let steps = |v: f32| (v * 600.0) as u32;
+    let said = format!("{:?}", (&f.info, f.progress.map(steps), f.sky.as_ref().map(|s| steps(s.1)), &fx.info, fx.info_at, fx.info_xy, fx.info_size));
+    crate::render::shot::hash(&(lines(fx, time_ms), phase, w, h, layout, said))
 }
 
 /// The font chosen, or the one built in.
@@ -234,6 +338,59 @@ fn walk(font: &FontArc, size: f32, s: &str) -> (Vec<(ab_glyph::GlyphId, f32)>, f
     (out, x)
 }
 
+/// The information block: where it starts, how it lines up, and its measures.
+struct Block {
+    left: f32,
+    top: f32,
+    wide: f32,
+    tall: f32,
+    ax: f32,
+    size: f32,
+    widths: Vec<f32>,
+}
+
+const BAR: f32 = 0.55;
+const CURVE: f32 = 2.4;
+
+fn block(fx: &Effects, f: &Facts, w: u32, h: u32, font: &FontArc) -> Option<Block> {
+    if f.info.is_empty() && f.progress.is_none() && f.sky.is_none() {
+        return None;
+    }
+    let size = w.min(h) as f32 * 0.036 * fx.info_size;
+    let widths: Vec<f32> = f.info.iter().map(|s| walk(font, size, s).1).collect();
+    let mut wide = widths.iter().cloned().fold(0.0, f32::max);
+    if f.progress.is_some() || f.sky.is_some() {
+        wide = wide.max(size * 9.0);
+    }
+    let tall = size * (1.25 * f.info.len() as f32 + if f.sky.is_some() { CURVE } else { 0.0 } + if f.progress.is_some() { BAR } else { 0.0 });
+    let at = fx.info_xy.unwrap_or_else(|| spot(fx.info_at, w, h));
+    let (ax, ay) = align(at);
+    let (px, py) = (at[0] * w as f32, at[1] * h as f32);
+    let left = match ax as i32 {
+        -1 => px,
+        1 => px - wide,
+        _ => px - wide / 2.0,
+    };
+    Some(Block { left, top: if ay < 0.0 { py } else { py - tall }, wide, tall, ax, size, widths })
+}
+
+/// A dot of ink with a soft edge, or a stretch of a line made of them.
+fn stroke(ink: &mut [f32], w: u32, h: u32, a: [f32; 2], b: [f32; 2], r: f32, v: f32) {
+    let (x0, x1) = (a[0].min(b[0]) - r - 1.0, a[0].max(b[0]) + r + 2.0);
+    let (y0, y1) = (a[1].min(b[1]) - r - 1.0, a[1].max(b[1]) + r + 2.0);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).max(1e-6);
+    for y in y0.max(0.0) as u32..(y1.max(0.0) as u32).min(h) {
+        for x in x0.max(0.0) as u32..(x1.max(0.0) as u32).min(w) {
+            let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
+            let t = ((px * dx + py * dy) / len).clamp(0.0, 1.0);
+            let d = ((px - t * dx).powi(2) + (py - t * dy).powi(2)).sqrt();
+            let k = &mut ink[(y * w + x) as usize];
+            *k = k.max((r - d + 0.5).clamp(0.0, 1.0) * v);
+        }
+    }
+}
+
 fn place(fx: &Effects, time_ms: i64, w: u32, h: u32, font: &FontArc) -> Placed {
     let unit = w.min(h) as f32;
     let words = lines(fx, time_ms);
@@ -273,9 +430,10 @@ fn place(fx: &Effects, time_ms: i64, w: u32, h: u32, font: &FontArc) -> Placed {
     Placed { words, sizes, widths, px, ax, top, tall, wide, moon }
 }
 
-/// Where the clock and the moon are drawn, as left, top, width and height, each 0 to 1 of the picture.
-pub fn boxes(fx: &Effects, time_ms: i64, w: u32, h: u32) -> [Option<[f32; 4]>; 2] {
-    let p = place(fx, time_ms, w, h, &font(&fx.clock_font));
+/// Where the clock, the moon and the information are drawn, as left, top, width and height, each 0 to 1 of the picture.
+pub fn boxes(fx: &Effects, f: &Facts, w: u32, h: u32) -> [Option<[f32; 4]>; 3] {
+    let font = font(&fx.clock_font);
+    let p = place(fx, f.time_ms, w, h, &font);
     let (fw, fh) = (w as f32, h as f32);
     let clock = (!p.words.is_empty()).then(|| {
         let left = match p.ax as i32 {
@@ -286,11 +444,39 @@ pub fn boxes(fx: &Effects, time_ms: i64, w: u32, h: u32) -> [Option<[f32; 4]>; 2
         [left / fw, p.top / fh, p.wide / fw, p.tall / fh]
     });
     let moon = p.moon.map(|(x, y, r)| [(x - r) / fw, (y - r) / fh, 2.0 * r / fw, 2.0 * r / fh]);
-    [clock, moon]
+    let info = block(fx, f, w, h, &font).map(|b| [b.left / fw, b.top / fh, b.wide / fw, b.tall / fh]);
+    [clock, moon, info]
+}
+
+/// The left end of a line `wide` long that hangs from `px`.
+fn hang(px: f32, ax: f32, wide: f32) -> f32 {
+    match ax as i32 {
+        -1 => px,
+        1 => px - wide,
+        _ => px - wide / 2.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write(ink: &mut [f32], w: u32, h: u32, font: &FontArc, size: f32, s: &str, left: f32, top: f32) {
+    let base = top + font.as_scaled(PxScale::from(size)).ascent();
+    for (id, x) in walk(font, size, s).0 {
+        let g = id.with_scale_and_position(size, ab_glyph::point(left + x, base));
+        let Some(o) = font.outline_glyph(g) else { continue };
+        let b = o.px_bounds();
+        o.draw(|gx, gy, a| {
+            let (px, py) = (gx as i32 + b.min.x as i32, gy as i32 + b.min.y as i32);
+            if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                let k = &mut ink[(py as u32 * w + px as u32) as usize];
+                *k = k.max(a);
+            }
+        });
+    }
 }
 
 /// RGBA with colour already multiplied by alpha. A soft shadow keeps it readable.
-pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+pub fn draw(fx: &Effects, facts: &Facts, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let time_ms = facts.time_ms;
     let font = font(&fx.clock_font);
     let mut ink = vec![0f32; (w * h) as usize];
     let unit = w.min(h) as f32;
@@ -298,27 +484,37 @@ pub fn draw(fx: &Effects, time_ms: i64, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let mut y = p.top;
     for (i, s) in p.words.iter().enumerate() {
         let size = p.sizes[i];
-        let f = font.as_scaled(PxScale::from(size));
-        let left = match p.ax as i32 {
-            -1 => p.px,
-            1 => p.px - p.widths[i],
-            _ => p.px - p.widths[i] / 2.0,
-        };
-        let base = y + f.ascent();
-        for (id, x) in walk(&font, size, s).0 {
-            let g = id.with_scale_and_position(size, ab_glyph::point(left + x, base));
-            if let Some(o) = font.outline_glyph(g) {
-                let b = o.px_bounds();
-                o.draw(|gx, gy, a| {
-                    let (px, py) = (gx as i32 + b.min.x as i32, gy as i32 + b.min.y as i32);
-                    if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
-                        let k = &mut ink[(py as u32 * w + px as u32) as usize];
-                        *k = k.max(a);
-                    }
-                });
-            }
-        }
+        write(&mut ink, w, h, &font, size, s, hang(p.px, p.ax, p.widths[i]), y);
         y += size * 1.25;
+    }
+    if let Some(b) = block(fx, facts, w, h, &font) {
+        let mut y = b.top;
+        for (s, wide) in facts.info.iter().zip(&b.widths) {
+            write(&mut ink, w, h, &font, b.size, s, hang(b.left + b.wide * (b.ax + 1.0) / 2.0, b.ax, *wide), y);
+            y += b.size * 1.25;
+        }
+        let pen = (b.size * 0.055).max(0.8);
+        if let Some((v, done)) = &facts.sky {
+            let (y0, high) = (y + b.size * (CURVE - 0.45), b.size * (CURVE - 0.9));
+            let at = |k: f32| {
+                let i = (k as usize).min(v.len() - 1);
+                let t = k - i as f32;
+                let y = v[i] + (v[(i + 1).min(v.len() - 1)] - v[i]) * t;
+                [b.left + b.wide * k / (v.len() - 1) as f32, y0 - high * y]
+            };
+            let now = done * (v.len() - 1) as f32;
+            for k in 0..v.len() - 1 {
+                stroke(&mut ink, w, h, at(k as f32), at(k as f32 + 1.0), pen, if (k as f32) < now { 1.0 } else { 0.38 });
+            }
+            let c = at(now);
+            stroke(&mut ink, w, h, c, c, pen * 3.2, 1.0);
+            y += b.size * CURVE;
+        }
+        if let Some(done) = facts.progress {
+            let m = y + b.size * BAR * 0.6;
+            stroke(&mut ink, w, h, [b.left, m], [b.left + b.wide, m], pen, 0.38);
+            stroke(&mut ink, w, h, [b.left, m], [b.left + b.wide * done, m], pen * 1.5, 1.0);
+        }
     }
     if let Some((cx, cy, r)) = p.moon {
         disc(&mut ink, w, h, cx, cy, r, moon(time_ms));
@@ -414,9 +610,9 @@ mod tests {
         assert_eq!(lines(&fx, t), ["22:04", "12 March 2026", "Abisko"]);
         assert_eq!(title(t), "12 March 2026, 22.04");
         assert_eq!(lines(&Effects::default(), t), Vec::<String>::new());
-        assert_eq!(key(&Effects::default(), t, 10, 10), 0);
-        assert_eq!(key(&fx, t, 10, 10), key(&fx, t + 30_000, 10, 10));
-        assert_ne!(key(&fx, t, 10, 10), key(&fx, t + 60_000, 10, 10));
+        assert_eq!(key(&Effects::default(), &t.into(), 10, 10), 0);
+        assert_eq!(key(&fx, &t.into(), 10, 10), key(&fx, &(t + 30_000).into(), 10, 10));
+        assert_ne!(key(&fx, &t.into(), 10, 10), key(&fx, &(t + 60_000).into(), 10, 10));
     }
 
     #[test]
@@ -457,7 +653,7 @@ mod tests {
     #[test]
     fn draws_in_the_safe_area() {
         let fx = Effects { clock: true, moon: true, place: "Æøå ñ".into(), ..Default::default() };
-        let (w, h, px) = draw(&fx, 1_773_353_040_000, 270, 480);
+        let (w, h, px) = draw(&fx, &1_773_353_040_000.into(), 270, 480);
         let lit: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4] > 200).collect();
         assert!(lit.len() > 300);
         assert!(lit.iter().all(|i| i / w as usize >= 200 && i / (w as usize) < 390));
@@ -480,7 +676,7 @@ mod tests {
     #[test]
     fn goes_where_it_is_put() {
         let lit_rows = |fx: &Effects| {
-            let (w, h, px) = draw(fx, 1_773_353_040_000, 270, 480);
+            let (w, h, px) = draw(fx, &1_773_353_040_000.into(), 270, 480);
             let rows: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4] > 200).map(|i| i / w as usize).collect();
             (*rows.iter().min().unwrap(), *rows.iter().max().unwrap())
         };
@@ -498,14 +694,14 @@ mod tests {
     fn boxes_cover_what_is_drawn() {
         let mut fx = Effects { clock: true, moon: true, moon_at: Corner::TopRight, clock_xy: Some([0.2, 0.6]), ..Default::default() };
         let (w, h) = (360, 640);
-        let [c, m] = boxes(&fx, 1_700_000_000_000, w, h);
+        let [c, m, _] = boxes(&fx, &1_700_000_000_000.into(), w, h);
         let (c, m) = (c.unwrap(), m.unwrap());
         // Hangs from its point: left-aligned, above it because it sits low.
         assert!((c[0] - 0.2).abs() < 1e-4 && (c[1] + c[3] - 0.6).abs() < 1e-4, "{c:?}");
         assert!(c[2] > 0.1 && c[3] > 0.05);
         assert!(m[0] + m[2] <= 1.0 && m[1] >= 0.0 && m[0] > 0.5 && m[1] < 0.2, "{m:?}");
         // Every inked pixel lies in a box, give or take the shadow.
-        let (_, _, px) = draw(&fx, 1_700_000_000_000, w, h);
+        let (_, _, px) = draw(&fx, &1_700_000_000_000.into(), w, h);
         let inside = |b: [f32; 4], x: f32, y: f32| x >= b[0] - 0.02 && x <= b[0] + b[2] + 0.02 && y >= b[1] - 0.02 && y <= b[1] + b[3] + 0.02;
         for (i, a) in px.chunks(4).enumerate() {
             if a[0] > 200 {
@@ -515,6 +711,45 @@ mod tests {
         }
         // Bigger clock, bigger box.
         fx.clock_size = 2.0;
-        assert!(boxes(&fx, 1_700_000_000_000, w, h)[0].unwrap()[2] > c[2] * 1.8);
+        assert!(boxes(&fx, &1_700_000_000_000.into(), w, h)[0].unwrap()[2] > c[2] * 1.8);
+    }
+
+    #[test]
+    fn tells_what_the_photos_say() {
+
+        let files = (0..11).map(|i| crate::catalog::FileInfo { path: format!("none{i}.jpg").into(), size: 1, time_ms: 1_775_169_092_000 + i * 60_000, width: 2, height: 1 }).collect();
+        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 60.0, is_360: true, fov: 0.0 };
+        let mut p = Project::new(set);
+        p.fx.info = vec![Info::Camera, Info::Photo, Info::Elapsed, Info::Speed, Info::Progress, Info::Aurora, Info::Sun, Info::Moon];
+        let mut a = crate::ingest::Analysis::default();
+        a.stats = (0..11).map(|i| crate::analyze::FrameStats { sky: 1.0 + i as f32, ..Default::default() }).collect();
+        let f = facts(&p, &a, 2.0, 5.0);
+        // Without a place there is no sun, and photos that say nothing are not made up.
+        assert_eq!(f.info, ["Photo 6 of 11", "5 min 00 s passed", "300x speed"]);
+        assert_eq!(f.progress, Some(0.5));
+        assert_eq!((f.sky.as_ref().unwrap().0[0], f.sky.as_ref().unwrap().0[10]), (0.0, 1.0));
+        p.fx.spot = Some([69.65, 18.96]);
+        p.fx.spot_zone = 2.0;
+        let f = facts(&p, &a, 2.0, 5.0);
+        assert!(f.info.iter().any(|l| l.contains("sun")) && f.info.iter().any(|l| l.starts_with("Moon ")), "{:?}", f.info);
+        // All of it lies in its box, on every shape.
+        for (w, h) in [(360, 640), (640, 360)] {
+            for at in [Corner::TopLeft, Corner::BottomRight, Corner::TopMiddle] {
+                p.fx.info_at = at;
+                let b = boxes(&p.fx, &f, w, h)[2].unwrap();
+                assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= 1.001 && b[1] + b[3] <= 1.001, "{at:?} {b:?}");
+                let (_, _, px) = draw(&p.fx, &f, w, h);
+                let mut n = 0;
+                for (i, c) in px.chunks(4).enumerate() {
+                    if c[0] > 200 {
+                        let (x, y) = ((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+                        assert!(x >= b[0] - 0.02 && x <= b[0] + b[2] + 0.02 && y >= b[1] - 0.02 && y <= b[1] + b[3] + 0.02, "ink at {x},{y} outside {b:?}");
+                        n += 1;
+                    }
+                }
+                assert!(n > 200);
+            }
+        }
+        assert_eq!((shutter(7.0), shutter(0.5), shutter(0.004)), ("7 s".into(), "0.5 s".into(), "1/250 s".into()));
     }
 }

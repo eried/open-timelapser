@@ -22,6 +22,7 @@ pub mod project;
 pub mod remote;
 pub mod render;
 pub mod rot;
+pub mod sky;
 pub mod studio;
 pub mod stitch;
 pub mod synth;

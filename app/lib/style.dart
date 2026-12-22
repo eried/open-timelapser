@@ -375,6 +375,56 @@ class Quiet extends StatelessWidget {
   );
 }
 
+/// The marker of the timeline, for going to a moment.
+class PlayheadIcon extends StatelessWidget {
+  const PlayheadIcon({super.key, this.size = 17});
+  final double size;
+  @override
+  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: _Marker(Tone.lamp));
+}
+
+class _Marker extends CustomPainter {
+  _Marker(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (w, h) = (size.width, size.height);
+    final p = Paint()
+      ..color = color
+      ..strokeWidth = w * 0.1;
+    canvas.drawPath(
+      Path()
+        ..moveTo(w * 0.18, h * 0.1)
+        ..lineTo(w * 0.82, h * 0.1)
+        ..lineTo(w * 0.5, h * 0.5)
+        ..close(),
+      p,
+    );
+    canvas.drawLine(Offset(w * 0.5, h * 0.4), Offset(w * 0.5, h * 0.95), p);
+  }
+
+  @override
+  bool shouldRepaint(_Marker o) => o.color != color;
+}
+
+/// A button with the timeline's marker: goes to that moment.
+class GoButton extends StatelessWidget {
+  const GoButton(this.label, this.onPressed, {super.key});
+  final String label;
+  final VoidCallback onPressed;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    child: InkResponse(
+      radius: 18,
+      onTap: onPressed,
+      child: const SizedBox.square(dimension: 32, child: Center(child: PlayheadIcon())),
+    ),
+  );
+}
+
 /// An icon button for scrolling lists. No tooltip, because its overlay breaks the
 /// accessibility tree on Windows when it scrolls away. Screen readers get the label.
 class ListIcon extends StatelessWidget {

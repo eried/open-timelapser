@@ -14,7 +14,7 @@ import 'histogram.dart';
 import 'phone_sheet.dart';
 import 'session.dart';
 import 'style.dart';
-import 'timing_editor.dart' show KeysEditor, NumberField, goIcon;
+import 'timing_editor.dart' show KeysEditor, NumberField, TimingEditor;
 
 enum PanelKind {
   photos('Photos', Icons.photo_library_outlined),
@@ -311,13 +311,17 @@ class _Steady extends StatelessWidget {
     final a = m.align;
     final anchor = a['anchor'] as Json;
     final kind = anchor['kind'] as String;
+    // Off, nothing below is used, and nothing is worked out.
+    final on = a['on'] as bool;
     final axes = [for (final v in a['axes'] as List) num_(v, 1)];
     void set(Json v, [String? label]) => s.edit({'align': v}, label: label);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Part('Steady picture', [
-          Toggle('Line up the photos', a['on'] as bool, (v) => set({'on': v})),
+          Toggle('Line up the photos', on, (v) => set({'on': v})),
+          if (!on) const Quiet('The photos stay exactly as they were taken.'),
+          if (on) ...[
           const SizedBox(height: 6),
           const Text('Lock to', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
@@ -345,9 +349,10 @@ class _Steady extends StatelessWidget {
                 ? 'Each photo is turned, never stretched or shifted: sideways, up and down, and around the centre. The trail shows the last photos\' turns, ten times larger.'
                 : 'The picture is zoomed in just enough to hide the moving edges. The trail shows the last photos\' turns, ten times larger.',
           ),
+          ],
         ]),
-        const Divider(),
-        Part('How much', [
+        if (on) const Divider(),
+        if (on) Part('How much', [
           Choice<String>(const {'lock': 'Lock completely', 'jumps': 'Only remove jumps'}, a['mode'] as String, (v) => set({'mode': v})),
           Dial(label: 'Strength', value: num_(a['strength']), reset: 1, onChanged: (v) => set({'strength': v}, 'align'), onEnd: s.settle),
           for (final (i, name) in const [(1, 'Sideways'), (0, 'Up and down'), (2, 'Rotation')])
@@ -414,10 +419,27 @@ class AreaPicker extends StatefulWidget {
 
 class _AreaPickerState extends State<AreaPicker> {
   Offset? _from, _to;
+  int _photo = 0;
 
   @override
-  Widget build(BuildContext context) {
-    final i = widget.s.status.value.photo.round().clamp(0, widget.s.model!.count - 1);
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: widget.s.status,
+    builder: (context, st, _) {
+      final n = widget.s.model?.count ?? 0;
+      if (n == 0) return const SizedBox();
+      // While playing it stays on one photo, to be drawn on in peace.
+      if (!st.playing) _photo = st.photo.round().clamp(0, n - 1);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _picker(_photo.clamp(0, n - 1)),
+          Quiet('Photo ${_photo + 1}, at the playhead, as the camera took it. The box counts for every photo.'),
+        ],
+      );
+    },
+  );
+
+  Widget _picker(int i) {
     return AspectRatio(
       aspectRatio: widget.s.model!.photoAspect,
       child: LayoutBuilder(
@@ -649,7 +671,7 @@ class _TakeCard extends StatelessWidget {
                 child: Text(t.name, style: TextStyle(fontSize: 13, color: t.enabled ? Tone.snow : Tone.fog)),
               ),
               Text('photos ${t.from.round() + 1} to ${t.to.round() + 1}', style: quiet.copyWith(fontSize: 11)),
-              ListIcon(goIcon, 'Go to where it begins', () => s.seekPhoto(t.from)),
+              GoButton('Go to where it begins', () => s.seekPhoto(t.from)),
               SizedBox(
                 height: 30,
                 child: FittedBox(
@@ -788,7 +810,7 @@ class _Keys extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(child: Text('Photo ${num_(k['f']).round() + 1}', style: const TextStyle(fontSize: 13))),
                 Text('${num_(k['yaw']).round()}°, ${num_(k['pitch']).round()}°', style: quiet.merge(digits)),
-                ListIcon(goIcon, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
+                GoButton('Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
                 ListIcon(Icons.close, 'Delete', () => s.run('key_delete', {'f': k['f']})),
               ],
             ),
@@ -799,6 +821,7 @@ class _Keys extends StatelessWidget {
           runSpacing: 6,
           children: [
             SmallButton(keyHere(s) ? 'Update keyframe' : 'Add keyframe', () => s.run('key_here'), icon: Icons.add),
+            if (m.keys.isNotEmpty) SmallButton('Edit all', () => showDialog<void>(context: context, builder: (_) => KeysEditor(s)), icon: Icons.edit_outlined),
             if (m.keys.length > 1)
               SmallButton('Remove all', () {
                 final n = m.keys.length;
@@ -978,6 +1001,8 @@ class _Speed extends StatelessWidget {
             });
           }),
           if (on) Quiet(onPhone ? 'Drag points in the Timing lane. Double-tap adds one, holding one shows more.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more.'),
+          const SizedBox(height: 6),
+          SmallButton('Edit the points', () => showDialog<void>(context: context, builder: (_) => TimingEditor(s)), icon: Icons.edit_outlined),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
@@ -1439,7 +1464,9 @@ class _OverlayState extends State<_Overlay> {
               onEnd: s.settle,
             ),
           ],
-          if (fx['clock'] == true || fx['moon'] == true) const Quiet('While this panel is open, drag the boxes on the picture to move them, and their corner to resize.'),
+          const SizedBox(height: 8),
+          _InfoPart(s, widget.m),
+          if (fx['clock'] == true || fx['moon'] == true || (fx['info'] as List?)?.isNotEmpty == true) const Quiet('While this panel is open, drag the boxes on the picture to move them, and their corner to resize.'),
           const SizedBox(height: 6),
           TextField(
             controller: _place,
@@ -1452,6 +1479,133 @@ class _OverlayState extends State<_Overlay> {
             },
           ),
         ]),
+      ],
+    );
+  }
+}
+
+/// What else the picture can say about itself, in a block of its own.
+class _InfoPart extends StatefulWidget {
+  const _InfoPart(this.s, this.m);
+  final Session s;
+  final Model m;
+  @override
+  State<_InfoPart> createState() => _InfoPartState();
+}
+
+class _InfoPartState extends State<_InfoPart> {
+  static const _kinds = {
+    'camera': ('Camera settings', 'Shutter, ISO and aperture, where the photos say'),
+    'photo': ('Photo number', null),
+    'elapsed': ('Time passed', null),
+    'speed': ('How much faster than life', null),
+    'aurora': ('Sky brightness', 'A curve of what the app measured. It jumps with the aurora, but is not the Kp number'),
+    'sun': ('Sun', 'Day, twilight or night, and the next sunset or sunrise'),
+    'moon': ('Moon', 'How much is lit and how high it stands'),
+    'progress': ('Progress line', null),
+  };
+
+  late final _spot = TextEditingController(text: _words(widget.m.fx['spot'] as List?));
+  bool _wrong = false;
+
+  static String _words(List? v) => v == null ? '' : '${num_(v[0]).toStringAsFixed(3)}, ${num_(v[1]).toStringAsFixed(3)}';
+
+  @override
+  void dispose() {
+    _spot.dispose();
+    super.dispose();
+  }
+
+  /// `69.65, 18.96`, as maps copy it.
+  static List<double>? parse(String t) {
+    final n = [for (final m in RegExp(r'-?\d+(?:\.\d+)?').allMatches(t)) double.parse(m.group(0)!)];
+    return n.length == 2 && n[0].abs() <= 90 && n[1].abs() <= 180 ? n : null;
+  }
+
+  void _place(String t) {
+    final v = parse(t);
+    setState(() => _wrong = t.trim().isNotEmpty && v == null);
+    if (v == null && t.trim().isNotEmpty) return;
+    final fx = widget.m.fx;
+    final first = widget.m.raw['set']?['first_ms'] as int?;
+    widget.s.edit({
+      'fx': {
+        'spot': v,
+        // The camera most likely keeps the same time as this computer did that day.
+        if (fx['spot'] == null && v != null && first != null) 'spot_zone': DateTime.fromMillisecondsSinceEpoch(first).timeZoneOffset.inMinutes / 60,
+      },
+    }, label: 'spot');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (s, fx) = (widget.s, widget.m.fx);
+    final on = [for (final k in (fx['info'] as List?) ?? const []) k as String];
+    void set(Json v, [String? label]) => s.edit({'fx': v}, label: label);
+    final sky = on.contains('sun') || on.contains('moon');
+    String zone(double h) => 'UTC${h < 0 ? '−' : '+'}${h.abs().truncate()}${h % 1 == 0 ? '' : ':${((h.abs() % 1) * 60).round().toString().padLeft(2, '0')}'}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Information', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        for (final e in _kinds.entries)
+          Toggle(
+            e.value.$1,
+            on.contains(e.key),
+            // Always in the same order, whichever was switched on first.
+            (v) => set({
+              'info': [
+                for (final k in _kinds.keys)
+                  if (k == e.key ? v : on.contains(k)) k,
+              ],
+            }),
+            note: e.value.$2,
+          ),
+        if (sky) ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _spot,
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              labelText: 'Where it was taken',
+              hintText: '69.650, 18.960',
+              helperText: 'Latitude and longitude, as you copy them from a map. Stays in this project.',
+              helperMaxLines: 3,
+              errorText: _wrong ? 'Two numbers, such as 69.650, 18.960' : null,
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: _place,
+            onEditingComplete: () {
+              s.settle();
+              FocusScope.of(context).unfocus();
+            },
+          ),
+          Dial(
+            label: 'The camera\'s clock',
+            value: num_(fx['spot_zone']),
+            min: -12,
+            max: 14,
+            divisions: 104,
+            reset: 0,
+            show: zone,
+            onChanged: (v) => set({'spot_zone': v}, 'zone'),
+            onEnd: s.settle,
+          ),
+        ],
+        if (on.isNotEmpty) ...[
+          Dial(
+            label: 'Size',
+            value: num_(fx['info_size'], 1),
+            min: 0.4,
+            max: 4,
+            reset: 1,
+            onChanged: (v) => set({'info_size': v}, 'info size'),
+            onEnd: s.settle,
+          ),
+          const SizedBox(height: 4),
+          Choice<String>(spots, fx['info_xy'] != null ? '' : (fx['info_at'] as String?) ?? 'top_left', (v) => set({'info_at': v, 'info_xy': null})),
+        ],
       ],
     );
   }
@@ -1553,7 +1707,7 @@ class _ClockState extends State<_Clock> {
             children: [
               Expanded(
                 child: Text(
-                  'Font: ${font.isEmpty ? 'Roboto (built in)' : font.split(RegExp(r'[\\/]')).last.split('.').first}',
+                  'Font: ${font.isEmpty ? 'Barlow Condensed (built in)' : font.split(RegExp(r'[\\/]')).last.split('.').first}',
                   style: const TextStyle(fontSize: 13),
                   overflow: TextOverflow.ellipsis,
                 ),

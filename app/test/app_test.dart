@@ -461,7 +461,11 @@ void main() {
       ],
     };
     await start(t);
+    // The lane's name opens its panel, and the table is one press away.
     await t.tap(find.text('Timing').last);
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Edit the points'));
+    await t.tap(find.text('Edit the points'));
     await t.pumpAndSettle();
     expect(find.text('To the next point'), findsOneWidget);
     // Photo numbers count from 1.
@@ -479,13 +483,16 @@ void main() {
     await t.pumpAndSettle();
   });
 
-  testWidgets('camera lane name opens exact keyframes', (t) async {
+  testWidgets('exact keyframes, by way of the lane name', (t) async {
     e.edit['keys'] = [
       {'f': 10.0, 'yaw': 5.0, 'pitch': 0.0, 'roll': 0.0, 'zoom': 1.0, 'warmth': 0.0},
       {'f': 50.0, 'yaw': -20.0, 'pitch': 3.0, 'roll': 0.0, 'zoom': 0.0, 'warmth': 0.0},
     ];
     await start(t);
     await t.tap(find.text('Framing').last);
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Edit all'));
+    await t.tap(find.text('Edit all'));
     await t.pumpAndSettle();
     expect(find.text('Framing keyframes'), findsOneWidget);
     expect(find.widgetWithText(TextField, '2.00'), findsOneWidget);
@@ -514,8 +521,12 @@ void main() {
       ],
     };
     await start(t, size: const Size(412, 915));
-    for (final lane in ['Framing', 'Timing']) {
+    for (final (lane, edit) in [('Framing', 'Edit all'), ('Timing', 'Edit the points')]) {
       await t.tap(find.text(lane).last);
+      await t.pumpAndSettle();
+      await Scrollable.ensureVisible(t.element(find.text(edit)), alignment: 0.5);
+      await t.pumpAndSettle();
+      await t.tap(find.text(edit));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull, reason: lane);
       await t.tap(find.text('Done'));
@@ -882,7 +893,8 @@ void main() {
     await t.tap(find.text('Write the format'));
     await t.pump();
     expect((e.edit['fx'] as Map)['clock_format'], 'HH:mm:ss\nd MMMM yyyy');
-    await t.ensureVisible(find.text('Change'));
+    await Scrollable.ensureVisible(t.element(find.text('Change')), alignment: 0.5);
+    await t.pump();
     await t.tap(find.text('Change'));
     await t.pumpAndSettle();
     await t.tap(find.text('Arial'));
@@ -1038,6 +1050,65 @@ void main() {
     await t.pumpAndSettle();
     expect(keys(), isEmpty);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('information on the picture, and a place for the sun', (t) async {
+    await start(t);
+    await panel(t, PanelKind.overlay);
+    Future<void> press(String what) async {
+      await Scrollable.ensureVisible(t.element(find.text(what)), alignment: 0.5);
+      await t.pump();
+      await t.tap(find.text(what));
+      await t.pump();
+    }
+
+    await press('Sun');
+    await press('Camera settings');
+    final fx = e.edit['fx'] as Map;
+    expect(fx['info'], ['camera', 'sun']);
+    final field = find.widgetWithText(TextField, 'Where it was taken');
+    await Scrollable.ensureVisible(t.element(field), alignment: 0.5);
+    await t.pump();
+    await t.enterText(field, 'somewhere');
+    await t.pump();
+    expect(find.text('Two numbers, such as 69.650, 18.960'), findsOneWidget);
+    expect(fx['spot'], isNull);
+    await t.enterText(field, '(69.65, 18.96)');
+    await t.pump();
+    expect(fx['spot'], [69.65, 18.96]);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('without lining up, its settings are gone', (t) async {
+    await start(t);
+    await panel(t, PanelKind.steady);
+    expect(find.text('Lock to'), findsOneWidget);
+    await t.tap(find.text('Line up the photos'));
+    await t.pump();
+    expect(find.text('Lock to'), findsNothing);
+    expect(find.text('How much'), findsNothing);
+    expect(find.text('The photos stay exactly as they were taken.'), findsOneWidget);
+  });
+
+  testWidgets('the area is drawn on the photo at the playhead', (t) async {
+    (e.edit['align'] as Map)['anchor'] = {'kind': 'area', 'x0': 0.4, 'y0': 0.5, 'x1': 0.6, 'y1': 0.65};
+    await start(t);
+    await panel(t, PanelKind.steady);
+    expect(find.textContaining('Photo 11, at the playhead'), findsOneWidget);
+    e.now = const Status(duration: 3.3, photo: 42, fov: 80, drawn: 1);
+    e.emit({'event': 'edited'});
+    await t.pump(const Duration(milliseconds: 50));
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.textContaining('Photo 43, at the playhead'), findsOneWidget);
+  });
+
+  testWidgets('a lane name opens its panel', (t) async {
+    await start(t);
+    for (final (lane, shows) in [('Light', 'Even out the light'), ('Timing', 'Length of the video'), ('Framing', 'Recorded moves'), ('Photos', 'Trim timelapse')]) {
+      await t.tap(find.descendant(of: find.byType(TimelineView), matching: find.text(lane)));
+      await t.pumpAndSettle();
+      expect(find.text(shows), findsOneWidget, reason: lane);
+    }
   });
 
   testWidgets('double-clicking a lane opens what was pressed', (t) async {

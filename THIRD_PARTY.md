@@ -14,3 +14,8 @@ Makes the AI in-between pictures. Copied into `rife/` next to the app by
   `tool/get_rife_android.sh`. It contains ncnn (BSD 3-Clause, Copyright (c) 2017 THL A29 Limited,
   a Tencent company), libwebp (BSD 3-Clause, Copyright (c) 2010 Google Inc.) and glslang (BSD
   3-Clause and others, Copyright (c) The Khronos Group Inc. and others).
+
+## Barlow Condensed (all apps)
+
+The clock's own font: SIL Open Font License 1.1, Copyright 2017 The Barlow Project Authors
+(<https://github.com/jpt/barlow>). The licence is in `engine/core/assets/barlow_license.txt`.

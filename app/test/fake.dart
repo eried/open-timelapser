@@ -81,6 +81,7 @@ class FakeEngine extends Engine {
       'clock_date': true, //
       'clock_12h': false, 'clock_shift': 0, 'moon_at': 'bottom_left', 'moon_size': 1.0, 'clock_format': '', 'clock_detail': 'minutes', //
       'clock_smooth': true, 'clock_xy': null, 'moon_xy': null, 'clock_font': '', 'date_size': 0.38,
+      'info': <String>[], 'info_at': 'top_left', 'info_xy': null, 'info_size': 1.0, 'spot': null, 'spot_zone': 0.0, //
     },
     'music': {'path': null, 'offset': 0.0, 'beats': <double>[], 'mute': false},
   };

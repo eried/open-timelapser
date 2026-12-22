@@ -317,12 +317,13 @@ const FEW: u32 = 6;
 const BIG: u32 = if cfg!(target_os = "android") { 3 } else { 9 };
 
 /// Puts the clock and the moon on the picture, where there are any.
-fn overlay_on(r: &mut Renderer, p: &Project, at: f32, size: (u32, u32)) {
+fn overlay_on(r: &mut Renderer, c: &Scene, at: f32, size: (u32, u32)) {
+    let p = &c.project;
     if p.view.projection == Projection::Full {
         return r.set_overlay(0, || (1, 1, vec![0; 4]));
     }
-    let time = overlay::time_at(p, at);
-    r.set_overlay(overlay::key(&p.fx, time, size.0, size.1), || overlay::draw(&p.fx, time, size.0, size.1));
+    let f = overlay::facts(p, &c.analysis, c.timeline.duration(), at);
+    r.set_overlay(overlay::key(&p.fx, &f, size.0, size.1), || overlay::draw(&p.fx, &f, size.0, size.1));
 }
 
 fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
@@ -381,7 +382,7 @@ impl Painter {
         if let Some(t) = &s.trail {
             self.trail(t, &c.cache);
         }
-        overlay_on(&mut self.r, p, s.at, (w, h));
+        overlay_on(&mut self.r, c, s.at, (w, h));
         let bgra = self.out.bgra();
         use wgpu::{TextureFormat as F, TextureUsages as U};
         let t = self.gpu.texture(w, h, if bgra { F::Bgra8Unorm } else { F::Rgba8Unorm }, U::RENDER_ATTACHMENT | U::COPY_SRC);
@@ -559,7 +560,7 @@ impl Painter {
             }
             let full = want_sharp && self.big_ready(&s);
             let r = if full { self.big.as_mut().unwrap() } else { &mut self.r };
-            overlay_on(r, p, s.at, size);
+            overlay_on(r, &scene, s.at, size);
             // With none of its photos here yet, the last picture stays up.
             let mut plain = false;
             let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
