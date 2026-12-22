@@ -224,8 +224,9 @@ class _EditorState extends State<Editor> {
         if (open == null)
           Expanded(child: _picture(m))
         else
-          // As tall as the picture needs, but never so tall that the panel has no room.
-          SizedBox(height: math.min(size.width / aspect, size.height * (size.height < 720 ? 0.32 : 0.42)), width: double.infinity, child: _picture(m)),
+          // As tall as the picture needs, but never so tall that the panel has no room. The photo
+          // manager needs the most.
+          SizedBox(height: math.min(size.width / aspect, size.height * (s.managerOpen ? 0.24 : (size.height < 720 ? 0.32 : 0.42))), width: double.infinity, child: _picture(m)),
         const SizedBox(height: 8),
         Transport(s, narrow: true),
         _strip(),

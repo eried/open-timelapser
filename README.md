@@ -60,7 +60,7 @@ tool\build_windows.ps1
 - [x] Phone as remote control (Android)
 - [x] Osmo 360 clips without DJI Studio
 - [ ] Microsoft Store
-- [ ] The whole app on Android
+- [x] The whole app on Android (being tested, not in the releases yet)
 - [ ] Mac
 - [ ] iPhone
 

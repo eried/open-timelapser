@@ -422,7 +422,7 @@ void main() {
     expect(find.text('Photo manager'), findsNWidgets(2));
     // Already showing those: the count is no longer a button.
     expect(find.ancestor(of: find.text('2 to review'), matching: find.byWidgetPredicate((w) => w is InkWell && w.onTap == null)), findsOneWidget);
-    expect(find.textContaining('These stay in until you decide. Click to see one'), findsOneWidget);
+    expect(find.textContaining('These stay in until you decide. Click one to see it'), findsOneWidget);
   });
 
   testWidgets('steady can show its correction on the picture', (t) async {

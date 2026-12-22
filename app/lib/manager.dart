@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device.dart';
 import 'engine.dart';
 import 'gap_explorer.dart';
 import 'panels.dart' show AiProgress, reasonOf;
@@ -82,16 +83,32 @@ class _PhotoManagerState extends State<PhotoManager> {
     };
   }
 
+  /// On a phone, holding a photo starts picking several: taps then add or take away one, and
+  /// holding another takes everything between them.
+  bool _many = false;
+
+  void _hold(int i, List<int> list) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      final (a, b) = (_many && _anchor != null ? list.indexOf(_anchor!) : -1, list.indexOf(i));
+      if (!_many) _chosen.clear();
+      a >= 0 && b >= 0 ? _chosen.addAll(list.sublist(math.min(a, b), math.max(a, b) + 1)) : _chosen.add(i);
+      _many = true;
+      _anchor = i;
+    });
+  }
+
   void _tap(int i, List<int> list) {
     final keys = HardwareKeyboard.instance;
     setState(() {
       if (keys.isShiftPressed && _anchor != null) {
         final (a, b) = (list.indexOf(_anchor!), list.indexOf(i));
         if (a >= 0 && b >= 0) _chosen.addAll(list.sublist(math.min(a, b), math.max(a, b) + 1));
-      } else if (keys.isControlPressed || keys.isMetaPressed) {
+      } else if (keys.isControlPressed || keys.isMetaPressed || _many && _chosen.isNotEmpty) {
         _chosen.contains(i) ? _chosen.remove(i) : _chosen.add(i);
         _anchor = i;
       } else {
+        _many = false;
         _chosen
           ..clear()
           ..add(i);
@@ -158,15 +175,17 @@ class _PhotoManagerState extends State<PhotoManager> {
     );
   }
 
+  static String get _several => onPhone ? 'Tap one to see it, hold to pick several.' : 'Click one to see it, Ctrl or Shift to pick several.';
+
   Widget _bar(Model m, List<int> list) {
     final chosen = _chosen.where((i) => i < m.count).toList()..sort();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
       child: chosen.isEmpty
           ? Quiet(switch (_show) {
-              _Show.review => m.review.isEmpty ? 'Nothing to review.' : 'These stay in until you decide. Click to see one, Ctrl or Shift to pick several.',
+              _Show.review => m.review.isEmpty ? 'Nothing to review.' : 'These stay in until you decide. $_several',
               _Show.out => 'Tick a photo to bring it back.',
-              _ => 'Tick or untick photos. Click one to see it, Ctrl or Shift to pick several.',
+              _ => 'Tick or untick photos. $_several',
             })
           : Wrap(
               spacing: 6,
@@ -243,6 +262,7 @@ class _PhotoManagerState extends State<PhotoManager> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _tap(i, list),
+          onLongPress: onPhone ? () => _hold(i, list) : null,
           child: Opacity(
             opacity: inSection ? 1 : 0.45,
             child: Column(

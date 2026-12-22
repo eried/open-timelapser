@@ -105,6 +105,22 @@ void main() {
     expect(find.byType(Editor), findsNothing);
   });
 
+  testWidgets('holding photos in the manager picks several', (t) async {
+    await start(t);
+    await t.tap(find.text('Photo manager'));
+    await t.pump(const Duration(milliseconds: 300));
+    final photos = find.descendant(of: find.byType(PhotoManager), matching: find.byWidgetPredicate((w) => w is InkWell && w.onLongPress != null));
+    await t.longPress(photos.at(0));
+    await t.pump();
+    await t.longPress(photos.at(3));
+    await t.pump();
+    expect(find.text('4 picked'), findsOneWidget);
+    await t.tap(photos.at(1));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('3 picked'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('home has one way in and the remote', (t) async {
     await start(t, open: false);
     await t.tap(find.text('New'));

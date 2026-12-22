@@ -764,8 +764,8 @@ class _Keys extends StatelessWidget {
         if (m.keys.isEmpty)
           Quiet(
             m.takes.any((t) => t.enabled)
-                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe (K).'
-                : 'Go to a moment, frame it by dragging, then Add keyframe (K). The camera glides between keyframes.',
+                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${onPhone ? '' : ' (K)'}.'
+                : 'Go to a moment, frame it by dragging, then Add keyframe${onPhone ? '' : ' (K)'}. The camera glides between keyframes.',
           ),
         for (final k in m.keys)
           InkWell(
