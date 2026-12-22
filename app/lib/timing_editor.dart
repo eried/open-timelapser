@@ -6,22 +6,17 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'ease.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
 
-/// How the speed travels from a point to the next. Null follows the lane's default.
-const eases = <String?, String>{null: 'Lane default', 'smooth': 'Smooth curve', 'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Block', 'hold': 'Jump'};
-
-/// Points that hold their speed are drawn square on the lane.
-bool isBlock(Json p, bool steps) {
-  final e = p['ease'] as String?;
-  return e == 'block' || e == 'hold' || (e == null && steps);
-}
-
 class TimingEditor extends StatefulWidget {
-  const TimingEditor(this.s, {super.key});
+  const TimingEditor(this.s, {super.key, this.at});
   final Session s;
+
+  /// The photo of the point to show first.
+  final double? at;
 
   @override
   State<TimingEditor> createState() => _TimingEditorState();
@@ -113,7 +108,7 @@ class _TimingEditorState extends State<TimingEditor> {
                                           width: w,
                                           child: Text(t, style: quiet),
                                         ),
-                                const SizedBox(width: 40),
+                                const SizedBox(width: 72),
                               ],
                             ),
                           ),
@@ -124,6 +119,8 @@ class _TimingEditorState extends State<TimingEditor> {
                               for (final (i, p) in pts.indexed)
                                 _Row(
                                   key: ValueKey('${p['f']}-$i'),
+                                  lit: _same(p['f'], widget.at),
+                                  onGo: () => s.seekPhoto(num_(p['f'])),
                                   p: p,
                                   last: i == pts.length - 1,
                                   min: m.from.toDouble(),
@@ -145,7 +142,14 @@ class _TimingEditorState extends State<TimingEditor> {
                   alignment: WrapAlignment.spaceBetween,
                   runSpacing: 8,
                   children: [
-                    SmallButton('Add a point at the playhead', _add, icon: Icons.add),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        SmallButton('Add a point at the playhead', _add, icon: Icons.add),
+                        if (pts.length > 1) SmallButton('Remove all', () => _save([]), icon: Icons.delete_outline),
+                      ],
+                    ),
                     FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
                   ],
                 ),
@@ -162,6 +166,8 @@ class _Row extends StatelessWidget {
   const _Row({
     super.key,
     required this.p,
+    required this.lit,
+    required this.onGo,
     required this.last,
     required this.min,
     required this.max,
@@ -171,15 +177,16 @@ class _Row extends StatelessWidget {
     required this.onRemove,
   });
   final Json p;
-  final bool last;
+  final bool last, lit;
+  final VoidCallback onGo;
   final double min, max;
   final ValueChanged<double> onPhoto, onSpeed;
   final ValueChanged<String?> onEase;
   final VoidCallback onRemove;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
+  Widget build(BuildContext context) => _Lit(
+    lit,
     child: Row(
       children: [
         SizedBox(
@@ -202,12 +209,21 @@ class _Row extends StatelessWidget {
                     for (final e in eases.entries)
                       DropdownMenuItem(
                         value: e.key,
-                        child: Text(e.value, style: const TextStyle(fontSize: 13)),
+                        child: Row(
+                          children: [
+                            EaseIcon(e.key),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(e.value, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+                            ),
+                          ],
+                        ),
                       ),
                   ],
                   onChanged: onEase,
                 ),
         ),
+        ListIcon(goIcon, 'Go to this point', onGo),
         ListIcon(Icons.close, 'Remove this point', onRemove),
       ],
     ),
@@ -293,8 +309,11 @@ class _NumberFieldState extends State<NumberField> {
 
 /// Exact values for the Camera lane's keyframes: where each turns the view, and how it moves on.
 class KeysEditor extends StatefulWidget {
-  const KeysEditor(this.s, {super.key});
+  const KeysEditor(this.s, {super.key, this.at});
   final Session s;
+
+  /// The photo of the keyframe to show first.
+  final double? at;
 
   @override
   State<KeysEditor> createState() => _KeysEditorState();
@@ -316,8 +335,6 @@ class _KeysEditorState extends State<KeysEditor> {
     v == null ? ks[i].remove(k) : ks[i][k] = v;
     _save(ks);
   }
-
-  static const _eases = <String?, String>{null: 'Smooth curve', 'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Stay, then move', 'hold': 'Stay, then cut'};
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -370,9 +387,9 @@ class _KeysEditorState extends State<KeysEditor> {
                             shrinkWrap: true,
                             children: [
                               for (final (i, k) in ks.indexed)
-                                Padding(
+                                _Lit(
+                                  _same(k['f'], widget.at),
                                   key: ValueKey('${k['f']}-$i'),
-                                  padding: const EdgeInsets.symmetric(vertical: 3),
                                   child: Row(
                                     children: [
                                       for (final (field, w, digits, suffix, get, put) in <(String, double, int, String?, double Function(), double Function(double))>[
@@ -402,16 +419,24 @@ class _KeysEditorState extends State<KeysEditor> {
                                                 isExpanded: true,
                                                 value: k['ease'] as String?,
                                                 items: [
-                                                  for (final e in _eases.entries)
+                                                  for (final e in keyEases.entries)
                                                     DropdownMenuItem(
                                                       value: e.key,
-                                                      child: Text(e.value, style: const TextStyle(fontSize: 13)),
+                                                      child: Row(
+                                                        children: [
+                                                          EaseIcon(e.key),
+                                                          const SizedBox(width: 8),
+                                                          Flexible(
+                                                            child: Text(e.value, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+                                                          ),
+                                                        ],
+                                                      ),
                                                     ),
                                                 ],
                                                 onChanged: (v) => _change(i, 'ease', v),
                                               ),
                                       ),
-                                      ListIcon(Icons.my_location, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
+                                      ListIcon(goIcon, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
                                       ListIcon(Icons.close, 'Remove this keyframe', () => _save(keys..removeAt(i))),
                                     ],
                                   ),
@@ -424,9 +449,12 @@ class _KeysEditorState extends State<KeysEditor> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+                Row(
+                  children: [
+                    if (ks.length > 1) SmallButton('Remove all', () => _save([]), icon: Icons.delete_outline),
+                    const Spacer(),
+                    FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+                  ],
                 ),
               ],
             ),
@@ -434,6 +462,38 @@ class _KeysEditorState extends State<KeysEditor> {
         ),
       );
     },
+  );
+}
+
+/// Goes to a moment on the timeline.
+const goIcon = Icons.arrow_circle_right_outlined;
+
+bool _same(Object? f, double? at) => at != null && (num_(f) - at).abs() < 0.01;
+
+/// A line of a table. The one that was asked for stands out, and is scrolled to.
+class _Lit extends StatefulWidget {
+  const _Lit(this.on, {super.key, required this.child});
+  final bool on;
+  final Widget child;
+  @override
+  State<_Lit> createState() => _LitState();
+}
+
+class _LitState extends State<_Lit> {
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.on) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Scrollable.ensureVisible(context, alignment: 0.4);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+    decoration: widget.on ? BoxDecoration(color: Tone.lamp.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(5)) : null,
+    child: widget.child,
   );
 }
 

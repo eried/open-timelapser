@@ -10,12 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'device.dart';
+import 'ease.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
 import 'timing_editor.dart';
 
-final _names = 76.0;
+final _names = 94.0;
 final _ruler = 22.0;
 final _photos = 54.0;
 final _camera = 46.0;
@@ -25,7 +26,7 @@ final _light = 54.0;
 /// Speeds shown in the lane, as powers of two.
 final _low = -3.0, _high = 3.0;
 
-enum _Grab { none, seek, from, to, point, pan, compare, trimFrom, trimTo, slide }
+enum _Grab { none, seek, from, to, point, key, pan, compare, trimFrom, trimTo, slide }
 
 class TimelineView extends StatefulWidget {
   const TimelineView(this.session, {super.key, this.camera = true, this.speed = true, this.light = true});
@@ -108,6 +109,88 @@ class TimelineViewState extends State<TimelineView> {
     return -1;
   }
 
+  List<Json> get _keys => [for (final k in s.model!.keys) Map<String, dynamic>.from(k)];
+
+  /// Where keyframes sit in their lane.
+  static double keyTop(double h) => h - 12;
+
+  int _keyAt(Offset p) {
+    final m = s.model;
+    if (m == null || !widget.camera) return -1;
+    final y = _ruler + _photos + keyTop(camera);
+    var (best, far) = (-1, 12.0 * _reach);
+    for (final (i, k) in m.keys.indexed) {
+      final d = (Offset(xOf(num_(k['f'])), y) - p).distance;
+      if (d < far) (best, far) = (i, d);
+    }
+    return best;
+  }
+
+  void _saveKeys(List<Json> ks) => s.edit({'keys': ks}, label: 'keyframes');
+  void _savePoints(List<Json> pts) => s.edit({
+    'speed': {'points': pts},
+  }, label: 'timing');
+
+  void _editKeys([double? at]) => showDialog<void>(
+    context: context,
+    builder: (_) => KeysEditor(s, at: at),
+  );
+  void _editPoints([double? at]) => showDialog<void>(
+    context: context,
+    builder: (_) => TimingEditor(s, at: at),
+  );
+
+  /// What can be done with one keyframe or point, right where it is.
+  Future<void> _options(Offset at, {required int key, required int point}) async {
+    final isKey = key >= 0;
+    final list = isKey ? _keys : _points;
+    final i = isKey ? key : point;
+    final f = num_(list[i]['f']);
+    final ease = list[i]['ease'] as String?;
+    PopupMenuItem<Object> item(Object value, Widget icon, String text, {bool on = false}) => PopupMenuItem(
+      value: value,
+      height: onPhone ? 44 : 36,
+      child: Row(
+        children: [
+          SizedBox(width: 24, child: Center(child: icon)),
+          const SizedBox(width: 10),
+          Text(text, style: TextStyle(fontSize: 13, color: on ? Tone.lamp : null)),
+        ],
+      ),
+    );
+    final screen = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final what = await showMenu<Object>(
+      context: context,
+      position: RelativeRect.fromRect(at & Size.zero, Offset.zero & screen.size),
+      items: [
+        item('go', const Icon(goIcon, size: 17), 'Go to photo ${f.round() + 1}'),
+        item('edit', const Icon(Icons.edit_outlined, size: 16), 'Edit'),
+        if (i < list.length - 1) ...[
+          const PopupMenuDivider(),
+          for (final e in (isKey ? keyEases : eases).entries) item((e.key,), EaseIcon(e.key, color: e.key == ease ? Tone.lamp : null), e.value, on: e.key == ease),
+        ],
+        const PopupMenuDivider(),
+        item('remove', const Icon(Icons.close, size: 17), 'Remove'),
+      ],
+    );
+    if (!mounted || what == null) return;
+    switch (what) {
+      case 'go':
+        s.seekPhoto(f);
+      case 'edit':
+        s.seekPhoto(f);
+        isKey ? _editKeys(f) : _editPoints(f);
+      case 'remove':
+        list.removeAt(i);
+        isKey ? _saveKeys(list) : _savePoints(list);
+        s.settle();
+      case (final String? e,):
+        e == null ? list[i].remove('ease') : list[i]['ease'] = e;
+        isKey ? _saveKeys(list) : _savePoints(list);
+        s.settle();
+    }
+  }
+
   void _down(PointerDownEvent e) {
     final m = s.model;
     if (m == null) return;
@@ -123,12 +206,14 @@ class TimelineViewState extends State<TimelineView> {
       return;
     }
     final i = _pointAt(p);
+    final k = _keyAt(p);
     if (e.buttons == kSecondaryMouseButton) {
-      if (i >= 0) {
-        s.edit({
-          'speed': {'points': _points..removeAt(i)},
-        });
-      }
+      if (i >= 0 || k >= 0) _options(e.position, key: k, point: i);
+      return;
+    }
+    if (k >= 0 && !s.status.value.recording) {
+      _grab = _Grab.key;
+      _point = k;
       return;
     }
     if (i >= 0) {
@@ -205,6 +290,16 @@ class TimelineViewState extends State<TimelineView> {
       case _Grab.to:
         final v = (f + 0.5).round().clamp(m.from + 1, _count);
         if (v != m.to) _section(m.from, v);
+      case _Grab.key:
+        final ks = _keys;
+        if (_point >= ks.length) return;
+        // Whole photos, and never past a neighbour.
+        final lo = _point > 0 ? num_(ks[_point - 1]['f']) + 1 : 0.0;
+        final hi = _point + 1 < ks.length ? num_(ks[_point + 1]['f']) - 1 : _count - 1.0;
+        final to = f.roundToDouble().clamp(lo, math.max(lo, hi));
+        if (to == num_(ks[_point]['f'])) return;
+        ks[_point]['f'] = to;
+        _saveKeys(ks);
       case _Grab.point:
         final pts = _points;
         if (_point >= pts.length) return;
@@ -258,27 +353,46 @@ class TimelineViewState extends State<TimelineView> {
   }, label: 'section');
 
   void _up(PointerEvent e) {
-    if (_grab case _Grab.point || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
+    if (_grab case _Grab.point || _Grab.key || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
     _take = null;
     _grab = _Grab.none;
     _fingers.remove(e.pointer);
   }
 
-  /// Holding a point removes it, as a right-click does.
+  /// Holding a keyframe or a point shows what a right-click does.
   void _hold(LongPressStartDetails d) {
-    final i = _pointAt(d.localPosition);
-    if (i < 0) return;
+    final (i, k) = (_pointAt(d.localPosition), _keyAt(d.localPosition));
+    if (i < 0 && k < 0) return;
     _grab = _Grab.none;
     HapticFeedback.mediumImpact();
-    s.edit({
-      'speed': {'points': _points..removeAt(i)},
-    });
+    _options(d.globalPosition, key: k, point: i);
   }
 
   void _doubleTap(TapDownDetails d) {
     final p = d.localPosition;
-    if (!_speedOn || p.dy < _speedY || p.dy > _speedY + _speed) return;
-    if (_pointAt(p) >= 0) return;
+    final f = photoAt(p.dx).clamp(0.0, _count - 1.0);
+    if (p.dy < _ruler) return;
+    // Each lane opens what was pressed.
+    if (p.dy < _ruler + _photos) {
+      s.showManager(true, show: 'all', photo: f.round());
+      return;
+    }
+    if (p.dy < _speedY) {
+      final k = _keyAt(p);
+      if (k >= 0) return _editKeys(num_(_keys[k]['f']));
+      final hit = s.model!.takes.where((t) => t.from <= f && f <= t.to).lastOrNull;
+      s.selectedTake = hit?.id ?? s.selectedTake;
+      s.panelAsked.value = 'move';
+      s.refreshScreens();
+      return;
+    }
+    if (p.dy > _speedY + speed) {
+      s.panelAsked.value = 'light';
+      return;
+    }
+    final at = _pointAt(p);
+    if (at >= 0) return _editPoints(num_(_points[at]['f']));
+    if (!_speedOn) return _editPoints();
     final pts = _points
       ..add({'f': photoAt(p.dx).clamp(0, _count - 1), 'speed': speedOf(_speed, p.dy - _speedY)})
       ..sort((a, b) => num_(a['f']).compareTo(num_(b['f'])));
@@ -642,23 +756,8 @@ class _Lanes extends CustomPainter {
       return;
     }
     _curve(canvas, w, m, c.yaw, _camera, Tone.twilight);
-    final dot = Paint()..color = Tone.snow;
-    for (final k in m.keys) {
-      final x = v.xOf(num_(k['f']));
-      // Keyframes that stay until the next are square, gliding ones diamonds.
-      if (k['ease'] == 'block' || k['ease'] == 'hold') {
-        canvas.drawRect(Rect.fromCenter(center: Offset(x, _camera - 8), width: 9, height: 9), dot);
-        continue;
-      }
-      canvas.drawPath(
-        Path()
-          ..moveTo(x, _camera - 13)
-          ..lineTo(x + 5, _camera - 8)
-          ..lineTo(x, _camera - 3)
-          ..lineTo(x - 5, _camera - 8)
-          ..close(),
-        dot,
-      );
+    for (final (i, k) in m.keys.indexed) {
+      paintMark(canvas, Offset(v.xOf(num_(k['f'])), TimelineViewState.keyTop(_camera)), k['ease'] as String?, last: i == m.keys.length - 1);
     }
   }
 
@@ -720,16 +819,12 @@ class _Lanes extends CustomPainter {
         ..strokeWidth = 1.8,
     );
     if (!on) return;
-    for (final p in m.speed['points'] as List) {
+    final all = m.speed['points'] as List;
+    for (final (i, p) in all.indexed) {
       final sp = num_(p['speed'], 1);
       final o = Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, sp));
-      // Points that hold their speed are square, gliding ones round.
-      if (isBlock(Map<String, dynamic>.from(p as Map), m.speed['steps'] == true)) {
-        canvas.drawRect(Rect.fromCenter(center: o, width: 9, height: 9), Paint()..color = Tone.snow);
-      } else {
-        canvas.drawCircle(o, 5, Paint()..color = Tone.snow);
-      }
-      _write(canvas, times(sp), o + Offset(8, o.dy > 16 ? -15 : 4), color: Tone.snow);
+      paintMark(canvas, o, (p['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1);
+      _write(canvas, times(sp), o + Offset(11, o.dy > 16 ? -15 : 4), color: Tone.snow);
     }
   }
 

@@ -265,15 +265,15 @@ class _PreviewState extends State<Preview> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Tooltip(
-                    message: 'Makes this view part of the camera move',
-                    child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
+                    message: 'You turned away from the camera move. This makes the new view part of it.',
+                    child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Keep as keyframe')),
                   ),
                   Tooltip(
-                    message: 'Forgets this view and shows the camera move again',
+                    message: 'Drops the new view. The camera goes on as it was.',
                     child: FilledButton.tonal(
                       style: _small.merge(FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow)),
                       onPressed: s.stopLooking,
-                      child: const Text('Back to the move'),
+                      child: const Text('Cancel'),
                     ),
                   ),
                 ],

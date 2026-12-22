@@ -61,7 +61,7 @@ void main() {
     expect((lanes().camera, lanes().speed, lanes().light), (false, true, false));
   });
 
-  testWidgets('two fingers zoom the night, and holding a speed point removes it', (t) async {
+  testWidgets('two fingers zoom the night, and holding a speed point offers to remove it', (t) async {
     e.edit['speed'] = {
       'enabled': true,
       'steps': false,
@@ -75,9 +75,11 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     final v = t.state<TimelineViewState>(find.byType(TimelineView));
     final lane = t.getRect(find.byType(TimelineView));
-    final left = lane.left + 76;
+    final left = lane.left + 94;
     await t.longPressAt(Offset(left + v.xOf(20), lane.top + 22 + 54 + 25));
-    await t.pump();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Remove'));
+    await t.pumpAndSettle();
     expect([for (final p in e.edit['speed']['points'] as List) p['f']], [60.0]);
 
     final whole = v.range.value.$2 - v.range.value.$1;

@@ -356,7 +356,8 @@ void main() {
     await t.pump(const Duration(milliseconds: 50));
     await t.pump(const Duration(milliseconds: 50));
     expect((e.edit['view'] as Map)['yaw'], 0.0);
-    await t.tap(find.text('Add keyframe'));
+    expect(find.text('Cancel'), findsOneWidget);
+    await t.tap(find.text('Keep as keyframe'));
     expect(e.made('key_here'), hasLength(1));
   });
 
@@ -906,7 +907,16 @@ void main() {
     (e.edit['takes'] as List).add({'id': 7, 'name': 'Take 1', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 5.0, 'to': 60.0, 'speed': 0.5});
     await start(t);
     await panel(t, PanelKind.move);
+    // Folded until pressed, and folded again the same way.
+    expect(find.text('Recorded at about 0.50x'), findsNothing);
+    await t.tap(find.text('Take 1'));
+    await t.pump();
     expect(find.text('Recorded at about 0.50x'), findsOneWidget);
+    await t.tap(find.text('Take 1'));
+    await t.pump();
+    expect(find.text('Recorded at about 0.50x'), findsNothing);
+    await t.tap(find.text('Take 1'));
+    await t.pump();
     await t.tap(find.text('Use the recorded speed'));
     expect(e.made('take').single, {'op': 'take', 'id': 7, 'use_speed': true});
   });
@@ -917,7 +927,9 @@ void main() {
     takes.add({'id': 2, 'name': 'Look', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 30.0, 'to': 50.0, 'speed': 1.0, 'join': 'add', 'strength': 1.0});
     await start(t);
     await panel(t, PanelKind.move);
-    // The upper move is open: added on top, with its strength.
+    await t.tap(find.text('Look'));
+    await t.pump();
+    // Added on top, with its strength.
     expect(find.text('Adds its turning to the moves below, from nothing at its start.'), findsOneWidget);
     expect(find.text('Strength'), findsOneWidget);
     await t.tap(find.text('Mix'));
@@ -945,8 +957,8 @@ void main() {
 
   Offset lane(WidgetTester t, double photo, double y) {
     final r = t.getRect(find.byType(TimelineView));
-    final w = r.width - 76;
-    return Offset(r.left + 76 + (photo + 0.5) / FakeEngine.n * w, r.top + y);
+    final w = r.width - 94;
+    return Offset(r.left + 94 + (photo + 0.5) / FakeEngine.n * w, r.top + y);
   }
 
   testWidgets('timeline: click seeks, handles set the section', (t) async {
@@ -968,10 +980,10 @@ void main() {
     await t.sendEventToBinding(p.scroll(const Offset(0, -400)));
     final (a, b) = v.range.value;
     expect(b - a, lessThan(60));
-    expect(lane(t, 30, 40).dx - t.getRect(find.byType(TimelineView)).left - 76, closeTo(v.xOf(30), 1));
+    expect(lane(t, 30, 40).dx - t.getRect(find.byType(TimelineView)).left - 94, closeTo(v.xOf(30), 1));
   });
 
-  testWidgets('speed lane: presets, drag a point, right-click removes it', (t) async {
+  testWidgets('speed lane: presets, drag a point, right-click offers to remove it', (t) async {
     await start(t);
     await panel(t, PanelKind.speed);
     await t.tap(find.text('Ramp up'));
@@ -986,8 +998,68 @@ void main() {
     await t.pump();
     final gone = await t.startGesture(Offset(end.dx, lane(t, 0, top + 25).dy), buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
     await gone.up();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Remove'));
+    await t.pumpAndSettle();
     expect(points(), hasLength(1));
     await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('keyframes on the timeline: drag, menu, double-click, remove all', (t) async {
+    e.edit['keys'] = <Json>[
+      for (final f in [20.0, 50.0, 80.0]) {'f': f, 'yaw': 5.0, 'pitch': 0.0, 'roll': 0.0, 'zoom': 0.0, 'warmth': 0.0, 'ease': null},
+    ];
+    await start(t);
+    List<Json> keys() => (e.edit['keys'] as List).cast<Json>();
+    const y = 22.0 + 54 + 46 - 12;
+    // Dragged to another photo, and never past its neighbour.
+    await t.dragFrom(lane(t, 50, y), lane(t, 60, y) - lane(t, 50, y), touchSlopX: 0);
+    expect(keys()[1]['f'], 60.0);
+    await t.dragFrom(lane(t, 60, y), lane(t, 95, y) - lane(t, 60, y), touchSlopX: 0);
+    expect(keys()[1]['f'], 79.0);
+    await t.pump(const Duration(seconds: 1));
+
+    // Its options are where it is.
+    final r = await t.startGesture(lane(t, 20, y), buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+    await r.up();
+    await t.pumpAndSettle();
+    expect(find.text('Go to photo 21'), findsOneWidget);
+    await t.tap(find.text('Slow start'));
+    await t.pumpAndSettle();
+    expect(keys()[0]['ease'], 'in');
+
+    // A double-click opens it.
+    await t.tapAt(lane(t, 20, y));
+    await t.pump(const Duration(milliseconds: 60));
+    await t.tapAt(lane(t, 20, y));
+    await t.pumpAndSettle();
+    expect(find.text('Framing keyframes'), findsOneWidget);
+    await t.tap(find.text('Remove all'));
+    await t.pumpAndSettle();
+    expect(keys(), isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('double-clicking a lane opens what was pressed', (t) async {
+    (e.edit['takes'] as List).add({'id': 3, 'name': 'Pan', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 10.0, 'to': 60.0, 'speed': 1.0});
+    await start(t);
+    Future<void> twice(double photo, double y) async {
+      await t.tapAt(lane(t, photo, y));
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tapAt(lane(t, photo, y));
+      await t.pumpAndSettle();
+    }
+
+    await twice(70, 40);
+    expect(find.byType(PhotoManager), findsOneWidget);
+    expect(find.text('1 picked'), findsOneWidget);
+    await t.tap(find.byTooltip('Close the photo manager').last);
+    await t.pumpAndSettle();
+    await twice(30, 22.0 + 54 + 12);
+    expect(find.text('Turn it sideways'), findsOneWidget);
+    await twice(30, 22.0 + 54 + 46 + 50 + 20);
+    expect(find.text('Even out the light'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('a number field offers its presets in a menu, as on the phone', (t) async {

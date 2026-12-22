@@ -53,7 +53,7 @@ const padGuide = [
   ('A', 'Record or stop'),
   ('X', 'Play or pause'),
   ('Y', 'Add keyframe'),
-  ('B', 'Back to the move'),
+  ('B', 'Cancel the new view'),
   ('Menu', 'Recentre'),
   ('LB and RB', 'Half or double speed'),
   ('D-pad', 'Photo before or after'),

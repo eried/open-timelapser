@@ -65,6 +65,17 @@ class _PhotoManagerState extends State<PhotoManager> {
   _Show _show = _Show.all;
   int _asked = -1;
   final _chosen = <int>{};
+
+  /// The photo to scroll to, once.
+  int? _find;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   int? _anchor;
   Session get s => widget.s;
 
@@ -134,6 +145,15 @@ class _PhotoManagerState extends State<PhotoManager> {
         _show = _Show.values.byName(s.managerShow);
         _chosen.clear();
       }
+    }
+    if (s.managerPhoto case final i?) {
+      // Asked for one photo, from the timeline.
+      s.managerPhoto = null;
+      _chosen
+        ..clear()
+        ..add(i);
+      _anchor = i;
+      _find = i;
     }
     final list = _list(m);
     final f = s.frames!;
@@ -230,11 +250,27 @@ class _PhotoManagerState extends State<PhotoManager> {
       valueListenable: s.status,
       builder: (context, st, _) {
         final here = st.photo.round();
-        return GridView.builder(
-          padding: const EdgeInsets.all(8),
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, childAspectRatio: 1.32, mainAxisSpacing: 6, crossAxisSpacing: 6),
-          itemCount: list.length,
-          itemBuilder: (context, k) => _tile(m, list[k], list, here == list[k]),
+        return LayoutBuilder(
+          builder: (context, box) {
+            if (_find case final i?) {
+              _find = null;
+              // As the grid below lays them out.
+              final wide = box.maxWidth - 16;
+              final across = ((wide + 6) / 138).ceil();
+              final high = (wide - (across - 1) * 6) / across / 1.32 + 6;
+              final to = (list.indexOf(i) ~/ across) * high - (box.maxHeight - high) / 2;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (_scroll.hasClients) _scroll.jumpTo(to.clamp(0.0, _scroll.position.maxScrollExtent));
+              });
+            }
+            return GridView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.all(8),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, childAspectRatio: 1.32, mainAxisSpacing: 6, crossAxisSpacing: 6),
+              itemCount: list.length,
+              itemBuilder: (context, k) => _tile(m, list[k], list, here == list[k]),
+            );
+          },
         );
       },
     );

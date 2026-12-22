@@ -436,11 +436,18 @@ class Session extends ChangeNotifier {
   /// The photo manager, open beside the picture.
   bool managerOpen = false;
 
+  /// The photo the manager scrolls to and picks, when opened from the timeline.
+  int? managerPhoto;
+
+  /// The panel asked for from the timeline, by name.
+  final panelAsked = ValueNotifier<String?>(null);
+
   /// Which photos the manager shows when asked from elsewhere: all, review, out or gaps.
   String managerShow = 'all';
   int managerAsked = 0;
-  void showManager(bool on, {String? show}) {
+  void showManager(bool on, {String? show, int? photo}) {
     managerOpen = on;
+    managerPhoto = photo;
     if (show != null) {
       managerShow = show;
       managerAsked++;

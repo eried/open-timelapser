@@ -167,8 +167,13 @@ fn covered(d: vec3f) -> f32 {
 struct Spot { d: vec3f, dx: vec3f, dy: vec3f, bias: f32 }
 
 fn hash3(p: vec2f) -> vec3f {
-  let q = vec3f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3)), dot(p, vec2f(419.2, 371.9)));
-  return fract(sin(q) * 43758.5453);
+  // Whole numbers only: the sine of a large number is different on every graphics chip, and the
+  // same timelapse should look the same on all of them.
+  var v = vec3u(bitcast<vec2u>(vec2i(p)), 7u) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> vec3u(16u);
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3f(v >> vec3u(8u)) / 16777216.0;
 }
 
 // Smart fill: each cell of the hole takes a turned patch of the ground from a random place

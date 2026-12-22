@@ -29,6 +29,25 @@ class _EditorState extends State<Editor> {
   PanelKind? _panel = PanelKind.photos;
   Session get s => widget.session;
 
+  @override
+  void initState() {
+    super.initState();
+    s.panelAsked.addListener(_asked);
+  }
+
+  @override
+  void dispose() {
+    s.panelAsked.removeListener(_asked);
+    super.dispose();
+  }
+
+  void _asked() {
+    final name = s.panelAsked.value;
+    if (name == null) return;
+    s.panelAsked.value = null;
+    setState(() => _panel = PanelKind.values.byName(name));
+  }
+
   void _export() => showDialog<void>(context: context, builder: (_) => ExportSheet(s));
 
   Map<ShortcutActivator, VoidCallback> get _keys {

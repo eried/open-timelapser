@@ -8,12 +8,13 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_icon.dart' show writeLogo;
 import 'device.dart';
+import 'ease.dart';
 import 'engine.dart';
 import 'histogram.dart';
 import 'phone_sheet.dart';
 import 'session.dart';
 import 'style.dart';
-import 'timing_editor.dart' show NumberField;
+import 'timing_editor.dart' show KeysEditor, NumberField, goIcon;
 
 enum PanelKind {
   photos('Photos', Icons.photo_library_outlined),
@@ -586,7 +587,7 @@ class _Takes extends StatelessWidget {
               return pad == null ? Quiet(line) : Tooltip(message: padGuide.map((g) => '${g.$1}: ${g.$2}').join('\n'), child: Quiet(line));
             },
           ),
-          for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == (s.selectedTake ?? takes.first.id), stacked: takes.length > 1),
+          for (final t in takes) _TakeCard(s, t, front: t == takes.first, open: t.id == s.selectedTake, stacked: takes.length > 1),
           if (takes.where((t) => t.enabled).length > 1)
             Dial(
               label: 'Ease from one move to the next',
@@ -637,16 +638,18 @@ class _TakeCard extends StatelessWidget {
       children: [
         InkWell(
           onTap: () {
-            s.selectedTake = t.id;
-            s.seekPhoto(t.from);
+            s.selectedTake = open ? null : t.id;
             s.refreshScreens();
           },
           child: Row(
             children: [
+              Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: Tone.fog),
+              const SizedBox(width: 4),
               Expanded(
                 child: Text(t.name, style: TextStyle(fontSize: 13, color: t.enabled ? Tone.snow : Tone.fog)),
               ),
               Text('photos ${t.from.round() + 1} to ${t.to.round() + 1}', style: quiet.copyWith(fontSize: 11)),
+              ListIcon(goIcon, 'Go to where it begins', () => s.seekPhoto(t.from)),
               SizedBox(
                 height: 30,
                 child: FittedBox(
@@ -767,21 +770,43 @@ class _Keys extends StatelessWidget {
                 ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${onPhone ? '' : ' (K)'}.'
                 : 'Go to a moment, frame it by dragging, then Add keyframe${onPhone ? '' : ' (K)'}. The camera glides between keyframes.',
           ),
-        for (final k in m.keys)
+        for (final (i, k) in m.keys.indexed)
           InkWell(
-            onTap: () => s.seekPhoto(num_(k['f'])),
+            onTap: () {
+              s.seekPhoto(num_(k['f']));
+              showDialog<void>(
+                context: context,
+                builder: (_) => KeysEditor(s, at: num_(k['f'])),
+              );
+            },
             child: Row(
               children: [
-                Icon(Icons.diamond_outlined, size: 13, color: Tone.twilight),
+                Tooltip(
+                  message: i == m.keys.length - 1 ? 'The last one' : 'To the next one: ${keyEases[k['ease']] ?? 'Smooth curve'}',
+                  child: EaseIcon(k['ease'] as String?, last: i == m.keys.length - 1, color: Tone.twilight),
+                ),
                 const SizedBox(width: 8),
                 Expanded(child: Text('Photo ${num_(k['f']).round() + 1}', style: const TextStyle(fontSize: 13))),
                 Text('${num_(k['yaw']).round()}°, ${num_(k['pitch']).round()}°', style: quiet.merge(digits)),
+                ListIcon(goIcon, 'Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
                 ListIcon(Icons.close, 'Delete', () => s.run('key_delete', {'f': k['f']})),
               ],
             ),
           ),
         const SizedBox(height: 6),
-        SmallButton(keyHere(s) ? 'Update keyframe' : 'Add keyframe', () => s.run('key_here'), icon: Icons.add),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            SmallButton(keyHere(s) ? 'Update keyframe' : 'Add keyframe', () => s.run('key_here'), icon: Icons.add),
+            if (m.keys.length > 1)
+              SmallButton('Remove all', () {
+                final n = m.keys.length;
+                s.edit({'keys': <Json>[]});
+                s.notice.value = '$n keyframes removed. Undo brings them back.';
+              }, icon: Icons.delete_outline),
+          ],
+        ),
         ValueListenableBuilder(
           valueListenable: s.snapBack,
           builder: (context, on, _) =>
@@ -952,7 +977,7 @@ class _Speed extends StatelessWidget {
               },
             });
           }),
-          if (on) Quiet(onPhone ? 'Drag points in the Timing lane. Double-tap adds one, holding one removes it.' : 'Drag points in the Timing lane. Double-click adds one, right-click removes it.'),
+          if (on) Quiet(onPhone ? 'Drag points in the Timing lane. Double-tap adds one, holding one shows more.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more.'),
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
