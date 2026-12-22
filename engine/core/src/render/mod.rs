@@ -2,6 +2,7 @@
 
 mod pool;
 pub mod shot;
+pub mod stitch;
 
 pub use pool::{Image, Pool, Upload, Uploads};
 pub use shot::{shot, Compare, Kind, Shot, Trail};
