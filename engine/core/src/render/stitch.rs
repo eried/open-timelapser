@@ -111,6 +111,7 @@ mod tests {
 
     #[test]
     fn gpu_matches_cpu() {
+        let _lock = crate::test_lock::heavy();
         let mut rig = crate::stitch::tests::true_rig();
         rig.lenses[1].gain = 1.1;
         let (fish, _) = crate::synth::fisheye_pair(&rig, 1024);

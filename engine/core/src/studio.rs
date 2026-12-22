@@ -228,8 +228,9 @@ impl Inner {
                 std::thread::spawn(move || {
                     let s = catalog::scan(&dirs);
                     let list: Vec<Value> = s.iter().map(set_model).collect();
+                    let clips: Vec<Value> = catalog::clips(&dirs).iter().filter_map(|p| me.clip_model(p)).collect();
                     *me.sets.lock().unwrap() = s;
-                    me.emit(json!({"event": "sets", "sets": list}));
+                    me.emit(json!({"event": "sets", "sets": list, "clips": clips}));
                 });
             }
             "import_video" => {
@@ -245,12 +246,18 @@ impl Inner {
                 let me = self.clone();
                 std::thread::spawn(move || {
                     let mut told = Instant::now() - Duration::from_secs(1);
-                    let r = crate::video_in::to_photos(&path, every, &me.root.join("photos"), &stop, &mut |n, total| {
+                    let mut progress = |n, total| {
                         if told.elapsed() > Duration::from_millis(100) {
                             told = Instant::now();
                             me.emit(json!({"event": "import_video", "state": "running", "done": n, "total": total}));
                         }
-                    });
+                    };
+                    let photos = me.root.join("photos");
+                    let r = if crate::osv::is_clip(&path) {
+                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu.clone(), &stop, &mut progress))
+                    } else {
+                        crate::video_in::to_photos(&path, every, &photos, &stop, &mut progress)
+                    };
                     *me.importing.lock().unwrap() = None;
                     match r {
                         Ok(dir) => {
@@ -265,7 +272,22 @@ impl Inner {
                     }
                 });
             }
-            "video_info" => return Ok(json!(crate::video_in::info(&arg::<PathBuf>(v, "path")?)?)),
+            "video_info" => {
+                let path = arg::<PathBuf>(v, "path")?;
+                let free = crate::tools::free_bytes(&self.root.join("photos"));
+                if crate::osv::is_clip(&path) {
+                    let c = crate::osv::read(&path)?;
+                    let (w, h) = crate::osv::OUT;
+                    return Ok(json!({
+                        "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s,
+                        "start": crate::osv::start_text(&c), "bytes_per_photo": crate::osv::BYTES_PER_PHOTO, "free": free,
+                    }));
+                }
+                let mut i = json!(crate::video_in::info(&path)?);
+                i["kind"] = json!("video");
+                i["free"] = json!(free);
+                return Ok(i);
+            }
             "import_video_stop" => {
                 if let Some(s) = self.importing.lock().unwrap().as_ref() {
                     s.store(true, Ordering::Relaxed);
@@ -1365,6 +1387,21 @@ impl Desk for Link {
         let Some(i) = self.0.upgrade() else { return };
         i.viewer.redraw();
         i.emit(json!({"event": "remote", "linked": on}));
+    }
+}
+
+impl Inner {
+    /// A camera clip for the start screen, with a small picture of it kept in the library.
+    fn clip_model(&self, p: &Path) -> Option<Value> {
+        let c = crate::osv::read(p).ok()?;
+        let dir = self.root.join("strips").join("osv");
+        let _ = std::fs::create_dir_all(&dir);
+        let thumb = dir.join(format!("{}-{}.jpg", p.file_stem().unwrap_or_default().to_string_lossy(), c.bytes));
+        let thumb = (thumb.is_file() || crate::osv::thumb(p, &thumb).is_ok()).then_some(thumb);
+        Some(json!({
+            "path": p, "name": p.file_name().unwrap_or_default().to_string_lossy(), "frames": c.frames, "interval_s": c.interval_s,
+            "start": crate::osv::start_text(&c), "thumb": thumb,
+        }))
     }
 }
 

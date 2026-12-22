@@ -111,13 +111,24 @@ pub fn colour(rig: &Rig, fish: [&Rgb; 2], d: V3) -> [f32; 3] {
 pub fn stitch_cpu(rig: &Rig, fish: [&Rgb; 2], w: usize, h: usize) -> Rgb {
     use rayon::prelude::*;
     let mut px = vec![0u8; w * h * 3];
-    px.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.chunks_exact_mut(3).enumerate() {
-            let c = colour(rig, fish, crate::rot::dir_of(x as f32, y as f32, w, h));
-            (0..3).for_each(|k| o[k] = (c[k] + 0.5).clamp(0.0, 255.0) as u8);
-        }
+    // Half the processor at most: fitting runs while the preview plays.
+    pool().install(|| {
+        px.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.chunks_exact_mut(3).enumerate() {
+                let c = colour(rig, fish, crate::rot::dir_of(x as f32, y as f32, w, h));
+                (0..3).for_each(|k| o[k] = (c[k] + 0.5).clamp(0.0, 255.0) as u8);
+            }
+        })
     });
     Rgb { w, h, px }
+}
+
+fn pool() -> &'static rayon::ThreadPool {
+    static P: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+        rayon::ThreadPoolBuilder::new().num_threads((n / 2).max(1)).thread_name(|i| format!("stitch fit {i}")).build().expect("threads")
+    })
 }
 
 /// Centre and radius of the lit disc of a fisheye picture (it is black outside).
@@ -427,6 +438,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fit_recovers_the_lenses() {
+        let _lock = crate::test_lock::heavy();
         let t = true_rig();
         let got = check_fit(t, t);
         assert_eq!(got.lenses[0].gain, 1.0);
@@ -435,6 +447,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fit_evens_the_gain() {
+        let _lock = crate::test_lock::heavy();
         let t = true_rig();
         let mut dim = t;
         dim.lenses[1].gain = 0.8;
@@ -459,6 +472,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fit_finds_a_quarter_turned_lens() {
+        let _lock = crate::test_lock::heavy();
         let mut t = true_rig();
         t.lenses[0].turn = [0.0, 0.0, 90.0];
         t.lenses[1].turn = [181.0, 0.0, 90.8];

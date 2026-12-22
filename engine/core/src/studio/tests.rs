@@ -202,6 +202,7 @@ fn exports_at_a_chosen_size() {
 
 #[test]
 fn preview_plays_records_and_replays_the_move() {
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(20);
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"pace": {"length": 3.0}}}));
@@ -248,6 +249,7 @@ fn preview_plays_records_and_replays_the_move() {
 
 #[test]
 fn looking_around_becomes_a_key() {
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(12);
     r.open(false);
     r.go(json!({"op": "seek_photo", "f": 6.0}));
@@ -266,6 +268,7 @@ fn looking_around_becomes_a_key() {
 
 #[test]
 fn preview_equals_export() {
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(12);
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"pace": {"rate": 6.0}}}));
@@ -289,6 +292,7 @@ fn preview_equals_export() {
 
 #[test]
 fn every_edit_works_while_playing() {
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(20);
     r.open(false);
     r.go(json!({"op": "size", "w": 320, "h": 180}));
@@ -565,6 +569,55 @@ fn a_video_is_imported_as_a_set() {
     assert!(f["message"].as_str().unwrap().contains("could not be opened"), "{f}");
 }
 
+fn osv_at(dir: &Path, name: &str, frames: u32, preview: bool) -> PathBuf {
+    // Started 2026-09-24 20:06:39 UTC, 5 s a photo.
+    let created = crate::catalog::days_from_civil(2026, 9, 24) as u64 * 86400 + 20 * 3600 + 6 * 60 + 39 + crate::osv::FROM_1904;
+    crate::osv::fake::clip(dir, name, frames, preview, created, false, frames as u64 * 5)
+}
+
+#[test]
+fn osv_info_has_space_and_times() {
+    let r = Rig::new(0);
+    let p = osv_at(r.dir.path(), "CAM_20260924220639_0012_D.OSV", 1674, true);
+    let i = r.go(json!({"op": "video_info", "path": p}));
+    assert_eq!((i["kind"].as_str(), i["frames"].as_u64(), i["w"].as_u64(), i["h"].as_u64()), (Some("osv"), Some(1674), Some(7680), Some(3840)), "{i}");
+    assert_eq!((i["interval_s"].as_f64(), i["start"].as_str(), i["bytes_per_photo"].as_u64()), (Some(5.0), Some("2026-09-24 22:06"), Some(10_500_000)), "{i}");
+    assert!((i["fps"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    assert!(i["free"].as_u64().unwrap() > 0, "{i}");
+    // An ordinary video says what it is and how much room there is too.
+    let v = r.dir.path().join("clip.mp4");
+    {
+        let mut e = crate::encode::open(&crate::encode::Spec { w: 256, h: 128, fps: 30, codec: crate::encode::Codec::H264, bitrate: 1_000_000, sound: false }, &v).unwrap();
+        for k in 0..3u64 {
+            e.picture(&vec![60u8; 256 * 128 * 3 / 2], k).unwrap();
+        }
+        e.finish().unwrap();
+    }
+    let i = r.go(json!({"op": "video_info", "path": v}));
+    assert_eq!(i["kind"], "video");
+    assert!(i["free"].as_u64().unwrap() > 0, "{i}");
+    // An empty clip, as the camera leaves when a recording is cut short, says so.
+    std::fs::write(r.dir.path().join("CAM_1.OSV"), b"").unwrap();
+    assert!(r.ask(json!({"op": "video_info", "path": r.dir.path().join("CAM_1.OSV")})).unwrap_err().contains("empty"));
+}
+
+#[test]
+fn scan_lists_clips_but_not_empty_ones() {
+    let r = Rig::new(0);
+    let card = r.dir.path().join("card").join("DCIM").join("CAM_001");
+    std::fs::create_dir_all(&card).unwrap();
+    osv_at(&card, "CAM_20260924220639_0012_D.OSV", 1674, true);
+    std::fs::write(card.join("CAM_20260924220201_0009_D.OSV"), b"").unwrap();
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("card")]}));
+    let s = r.event("sets");
+    let clips = s["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 1, "{s}");
+    let c = &clips[0];
+    assert_eq!((c["name"].as_str(), c["frames"].as_u64(), c["interval_s"].as_f64(), c["start"].as_str()), (Some("CAM_20260924220639_0012_D.OSV"), Some(1674), Some(5.0), Some("2026-09-24 22:06")), "{c}");
+    assert!(Path::new(c["thumb"].as_str().unwrap()).is_file(), "{c}");
+    assert!(c["path"].as_str().unwrap().ends_with("CAM_20260924220639_0012_D.OSV"));
+}
+
 fn red() -> crate::ai::Maker {
     Arc::new(|a: &Path, _: &Path, _: f32, o: &Path, _: &AtomicBool| {
         let p = crate::jpeg::decode(&std::fs::read(a)?)?;
@@ -660,6 +713,7 @@ fn export_cancel_is_not_held_up_by_a_picture_being_made() {
 
 #[test]
 fn corners_clicked_on_the_preview_come_back_where_they_were_clicked() {
+    let _lock = crate::test_lock::timing();
     let r = Rig::new(12);
     r.open(false);
     // Looking straight down, as the app does while the outline is drawn.

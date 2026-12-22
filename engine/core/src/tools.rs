@@ -14,6 +14,22 @@ use std::path::{Path, PathBuf};
 const STRIP_W: usize = 1600;
 
 /// A few small pictures of a set that is not open yet.
+/// Free bytes on the drive holding `dir` (or its nearest existing parent).
+#[cfg(windows)]
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let at = dir.ancestors().find(|p| p.exists())?;
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(at.as_os_str()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+#[cfg(not(windows))]
+pub fn free_bytes(_: &Path) -> Option<u64> {
+    None
+}
+
 pub fn strip_thumbs(set: &SetInfo, dir: &Path, n: usize) -> Vec<PathBuf> {
     let _ = std::fs::create_dir_all(dir);
     let last = set.files.len() - 1;

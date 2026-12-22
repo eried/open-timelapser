@@ -133,7 +133,23 @@ fn split_by_gap(v: Vec<Found>) -> Vec<Vec<Found>> {
     out
 }
 
+/// Non-empty Osmo `.OSV` clips in these folders.
+pub fn clips(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for r in roots {
+        walk_for(r, 0, &mut out, &|n| n.to_ascii_lowercase().ends_with(".osv"));
+    }
+    out.sort();
+    out.dedup();
+    out.retain(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0));
+    out
+}
+
 fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    walk_for(dir, depth, out, &is_jpeg_name)
+}
+
+fn walk_for(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, keep: &dyn Fn(&str) -> bool) {
     if depth > 6 {
         return;
     }
@@ -145,8 +161,8 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             continue;
         }
         match e.file_type() {
-            Ok(t) if t.is_dir() => walk(&p, depth + 1, out),
-            Ok(_) if is_jpeg_name(&name) => out.push(p),
+            Ok(t) if t.is_dir() => walk_for(&p, depth + 1, out, keep),
+            Ok(_) if keep(&name) => out.push(p),
             _ => {}
         }
     }

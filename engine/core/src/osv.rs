@@ -183,6 +183,22 @@ pub fn local_stamp(name: &str) -> Option<i64> {
 /// The size of the photos a clip becomes.
 pub const OUT: (u32, u32) = (7680, 3840);
 
+/// About how big one stitched photo is: measured 10.1 MB on a bright clip, rounded up.
+pub const BYTES_PER_PHOTO: u64 = 10_500_000;
+
+/// `2026-09-24 22:06`: the clip's start in the camera's local time.
+pub fn start_text(c: &Clip) -> String {
+    let s = c.start_local.unwrap_or(c.start_utc);
+    let (y, mo, d) = crate::overlay::civil(s.div_euclid(86_400));
+    let t = s.rem_euclid(86_400);
+    format!("{y:04}-{mo:02}-{d:02} {:02}:{:02}", t / 3600, t / 60 % 60)
+}
+
+/// The name ends in `.osv`, in any case.
+pub fn is_clip(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osv"))
+}
+
 /// A cover darker than this (0 to 1) says too little to line the lenses up with.
 pub const DARK_COVER: f32 = 0.08;
 
@@ -673,6 +689,7 @@ mod tests {
 
     #[test]
     fn a_clip_becomes_stamped_photos() {
+        let _lock = crate::test_lock::heavy();
         let d = tempfile::tempdir().unwrap();
         let mut m = made(NAME, 12, false);
         known(&d.path().join("lenses"), &m.clip);
@@ -714,6 +731,7 @@ mod tests {
 
     #[test]
     fn the_fit_is_saved_and_reused() {
+        let _lock = crate::test_lock::heavy();
         let d = tempfile::tempdir().unwrap();
         let mut m = made(NAME, 3, false);
         run(&mut m, 1, SMALL, d.path()).unwrap();
@@ -726,6 +744,7 @@ mod tests {
 
     #[test]
     fn a_dark_cover_borrows_the_cameras_fit() {
+        let _lock = crate::test_lock::heavy();
         let d = tempfile::tempdir().unwrap();
         // With nothing to borrow, a dark clip is still fitted.
         let mut night = made("CAM_20260924230000_0013_D.OSV", 3, true);
