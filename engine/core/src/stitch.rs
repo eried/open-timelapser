@@ -215,6 +215,183 @@ pub fn seed(fish: [&Rgb; 2]) -> Rig {
     Rig { lenses: [lens(fish[0], 0.0), lens(fish[1], 180.0)], band: 3.0 }
 }
 
+/// Damped Gauss-Newton over the values `nudge` changes (centres excluded), on picture `level`.
+fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, nudge: &dyn Fn(&mut Rig, usize, f32)) -> Rig {
+    let which: Vec<usize> = (0..16).filter(|i| i % 8 > 1).collect();
+    let probe = [0.0, 0.0, 0.002, 0.002, 0.05, 0.05, 0.05, 0.01];
+    let residual = |r: &Rig| -> Vec<f32> {
+        work.iter()
+            .flat_map(|(f, p)| {
+                let want = &p[level];
+                let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
+                got.px.iter().zip(&want.px).map(|(a, b)| *a as f32 - *b as f32).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let cost = |r: &[f32]| r.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+    let mut now = residual(&best);
+    let mut c = cost(&now);
+    let mut damp = 1e-3;
+    for _ in 0..12 {
+        let cols: Vec<Vec<f32>> = which
+            .iter()
+            .map(|&i| {
+                let mut r = best;
+                nudge(&mut r, i, probe[i % 8]);
+                residual(&r).iter().zip(&now).map(|(a, b)| (a - b) / probe[i % 8]).collect()
+            })
+            .collect();
+        let n = which.len();
+        let mut a = vec![vec![0.0f64; n]; n];
+        let mut g = vec![0.0f64; n];
+        for i in 0..n {
+            for j in i..n {
+                a[i][j] = cols[i].iter().zip(&cols[j]).map(|(x, y)| *x as f64 * *y as f64).sum();
+                a[j][i] = a[i][j];
+            }
+            g[i] = cols[i].iter().zip(&now).map(|(x, y)| *x as f64 * *y as f64).sum();
+        }
+        let mut moved = false;
+        for _ in 0..6 {
+            let mut m = a.clone();
+            (0..n).for_each(|i| m[i][i] *= 1.0 + damp);
+            let Some(step) = solve(m, g.iter().map(|v| -v).collect()) else { break };
+            let mut r = best;
+            for (k, &i) in which.iter().enumerate() {
+                nudge(&mut r, i, step[k] as f32);
+            }
+            let next = residual(&r);
+            let nc = cost(&next);
+            if nc < c {
+                (best, now, c, moved) = (r, next, nc, true);
+                damp = (damp / 3.0).max(1e-7);
+                break;
+            }
+            damp *= 4.0;
+        }
+        if !moved {
+            break;
+        }
+    }
+    best
+}
+
+/// Solves m·x = b by elimination with row swaps.
+fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for c in 0..n {
+        let p = (c..n).max_by(|&i, &j| m[i][c].abs().total_cmp(&m[j][c].abs()))?;
+        if m[p][c].abs() < 1e-12 {
+            return None;
+        }
+        m.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..n {
+            let k = m[r][c] / m[c][c];
+            for j in c..n {
+                m[r][j] -= k * m[c][j];
+            }
+            b[r] -= k * b[c];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for c in (0..n).rev() {
+        x[c] = (b[c] - (c + 1..n).map(|j| m[c][j] * x[j]).sum::<f64>()) / m[c][c];
+    }
+    Some(x)
+}
+
+/// Lens values that make our stitch of each pair of fisheyes look like the camera's own
+/// stitched picture of it.
+pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)]) -> Rig {
+    let Some(first) = frames.first() else { return seed };
+    // Fisheyes about 960 px across; lens values are scaled to match and back at the end.
+    let k = (960.0 / first.0[0].w as f32).min(1.0);
+    let small = |p: &Rgb| p.resize((p.w as f32 * k).round() as usize, (p.h as f32 * k).round() as usize);
+    let work: Vec<([Rgb; 2], [Rgb; 3])> = frames.iter().map(|(f, p)| ([small(&f[0]), small(&f[1])], [p.resize(240, 120), p.resize(480, 240), p.resize(960, 480)])).collect();
+    let scaled = |r: &Rig, by: f32| {
+        let mut r = *r;
+        for l in &mut r.lenses {
+            (l.cx, l.cy, l.f) = (l.cx * by, l.cy * by, l.f * by);
+        }
+        r
+    };
+    let score = |r: &Rig, level: usize| -> f64 {
+        work.iter()
+            .map(|(f, p)| {
+                let want = &p[level];
+                let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
+                got.px.iter().zip(&want.px).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum::<u64>() as f64 / got.px.len() as f64
+            })
+            .sum()
+    };
+    let mut best = scaled(&seed, k);
+    // Which way each lens's picture is turned, and which way the camera faced.
+    let mut low = f64::MAX;
+    let start = best;
+    for yaw in (0..8).map(|i| i as f32 * 45.0) {
+        for roll0 in [0.0, 90.0, 180.0, 270.0] {
+            for roll1 in [0.0, 90.0, 180.0, 270.0] {
+                let mut r = start;
+                r.lenses[0].turn = [yaw, 0.0, roll0];
+                r.lenses[1].turn = [yaw + 180.0, 0.0, roll1];
+                let s = score(&r, 0);
+                if s < low {
+                    (low, best) = (s, r);
+                }
+            }
+        }
+    }
+    // Then each value in turn, in ever smaller steps.
+    let first_steps = [8.0, 8.0, 0.02, 0.02, 2.0, 2.0, 2.0, 0.1];
+    let nudge = |r: &mut Rig, i: usize, by: f32| {
+        let l = &mut r.lenses[i / 8];
+        match i % 8 {
+            0 => l.cx += by,
+            1 => l.cy += by,
+            2 => l.f *= 1.0 + by,
+            3 => l.k += by,
+            4..=6 => l.turn[i % 8 - 4] += by,
+            _ => l.gain *= 1.0 + by,
+        }
+    };
+    for halving in 0..7 {
+        let level = 1;
+        let scale = 0.5f32.powi(halving);
+        let mut now = score(&best, level);
+        for _ in 0..8 {
+            let mut better = false;
+            // The centres stay where the lit circles are: moving one looks almost the same as
+            // turning the lens a little, so fitting both only drifts.
+            for i in (0..16).filter(|i| i % 8 > 1) {
+                let step = first_steps[i % 8] * scale;
+                for by in [step, -step] {
+                    let mut r = best;
+                    nudge(&mut r, i, by);
+                    let s = score(&r, level);
+                    if s < now {
+                        (now, best, better) = (s, r, true);
+                        break;
+                    }
+                }
+            }
+            if !better {
+                break;
+            }
+        }
+    }
+    // Last, all values together by least squares on the sharper pictures.
+    best = refine(best, &work, 2, &nudge);
+    // Lens 0 keeps its brightness; lens 1 is evened to it.
+    let g = best.lenses[0].gain;
+    best.lenses[0].gain = 1.0;
+    best.lenses[1].gain /= g;
+    for l in &mut best.lenses {
+        l.turn = l.turn.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0);
+    }
+    scaled(&best, 1.0 / k)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -229,6 +406,63 @@ pub(crate) mod tests {
     fn dark(p: &Rgb, x: usize, y: usize) -> bool {
         let i = (y * p.w + x) * 3;
         (p.px[i] as u32 + p.px[i + 1] as u32 + p.px[i + 2] as u32) < 120
+    }
+
+    /// Degrees between two lens turns.
+    fn apart(a: &Lens, b: &Lens) -> f32 {
+        let (m, n) = (turn(a), turn(b));
+        let tr: f32 = (0..3).map(|i| (0..3).map(|k| m[k][i] * n[k][i]).sum::<f32>()).sum();
+        ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    fn check_fit(truth: Rig, render: Rig) -> Rig {
+        let (fish, preview) = crate::synth::fisheye_pair(&render, 1024);
+        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)]);
+        for (g, t) in got.lenses.iter().zip(truth.lenses) {
+            assert!((g.cx - t.cx).abs() < 2.0 && (g.cy - t.cy).abs() < 2.0, "centre {} {} vs {} {}", g.cx, g.cy, t.cx, t.cy);
+            assert!(apart(g, &t) < 0.2, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
+        }
+        got
+    }
+
+    #[test]
+    fn fit_recovers_the_lenses() {
+        let t = true_rig();
+        let got = check_fit(t, t);
+        assert_eq!(got.lenses[0].gain, 1.0);
+        assert!((got.lenses[1].gain - 1.0).abs() < 0.03, "{}", got.lenses[1].gain);
+    }
+
+    #[test]
+    fn fit_evens_the_gain() {
+        let t = true_rig();
+        let mut dim = t;
+        dim.lenses[1].gain = 0.8;
+        let got = check_fit(t, dim);
+        assert_eq!(got.lenses[0].gain, 1.0);
+        assert!((got.lenses[1].gain - 1.25).abs() < 0.03 * 1.25, "{}", got.lenses[1].gain);
+        // Across the seam (left and right of the picture's middle) brightness matches the world.
+        let (fish, truth) = crate::synth::fisheye_pair(&dim, 1024);
+        let p = stitch_cpu(&got, [&fish[0], &fish[1]], 1920, 960);
+        for mid in [480usize, 1440] {
+            let (mut diff, mut n) = (0.0f64, 0.0f64);
+            for y in 200..760 {
+                for x in mid - 40..mid + 40 {
+                    let i = (y * 1920 + x) * 3;
+                    diff += (0..3).map(|c| p.px[i + c] as f64 - truth.px[i + c] as f64).sum::<f64>();
+                    n += 3.0;
+                }
+            }
+            assert!((diff / n).abs() < 2.0, "seam at {mid} off by {}", diff / n);
+        }
+    }
+
+    #[test]
+    fn fit_finds_a_quarter_turned_lens() {
+        let mut t = true_rig();
+        t.lenses[0].turn = [0.0, 0.0, 90.0];
+        t.lenses[1].turn = [181.0, 0.0, 90.8];
+        check_fit(t, t);
     }
 
     #[test]
