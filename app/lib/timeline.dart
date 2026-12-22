@@ -12,11 +12,13 @@ import 'package:material_ui/material_ui.dart';
 import 'device.dart';
 import 'ease.dart';
 import 'engine.dart';
+import 'panels.dart' show PanelKind;
 import 'session.dart';
 import 'style.dart';
 import 'timing_editor.dart';
 
-final _names = 94.0;
+/// Room for the lanes' names, or on a phone for their icons.
+double get _names => onPhone ? 40 : 94;
 final _ruler = 22.0;
 final _photos = 54.0;
 final _camera = 46.0;
@@ -425,14 +427,12 @@ class TimelineViewState extends State<TimelineView> {
           _count = m.count;
           _fit();
         }
-        // On its own the strip of photos needs no name, and gets the whole width.
-        final bare = onPhone && !widget.camera && !widget.speed && !widget.light;
         return SizedBox(
           height: _ruler + _photos + camera + speed + light + 4,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!bare) SizedBox(width: _names, child: _labels(m)),
+              SizedBox(width: _names, child: _labels(m)),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, c) {
@@ -471,22 +471,26 @@ class TimelineViewState extends State<TimelineView> {
 
   Widget _labels(Model? m) {
     // A lane's name opens the panel that belongs to it.
-    Widget name(String t, double h, Color c, String panel) => Tooltip(
-      message: 'Open $t',
+    Widget name(PanelKind k, double h, Color c) => Tooltip(
+      message: 'Open ${k.label}',
       child: InkWell(
-        onTap: () => s.panelAsked.value = panel,
+        onTap: () => s.panelAsked.value = k.name,
         child: SizedBox(
           height: h,
-          child: Row(
-            children: [
-              const SizedBox(width: 12),
-              Container(width: 3, height: 14, color: c),
-              const SizedBox(width: 7),
-              Flexible(
-                child: Text(t, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
-              ),
-            ],
-          ),
+          child: onPhone
+              ? Center(
+                  child: Icon(k.icon, size: 18, color: c, semanticLabel: k.label),
+                )
+              : Row(
+                  children: [
+                    const SizedBox(width: 12),
+                    Container(width: 3, height: 14, color: c),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(k.label, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                    ),
+                  ],
+                ),
         ),
       ),
     );
@@ -503,18 +507,19 @@ class TimelineViewState extends State<TimelineView> {
               return Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _mini(Icons.remove, 'Zoom out', all ? null : () => zoom(1.6)),
+                  // Two fingers do this on a phone.
+                  if (!onPhone) _mini(Icons.remove, 'Zoom out', all ? null : () => zoom(1.6)),
                   _mini(Icons.fit_screen_outlined, 'Show all', all ? null : _fit),
-                  _mini(Icons.add, 'Zoom in', span <= math.min(closest, _count.toDouble()) + 0.01 ? null : () => zoom(0.6)),
+                  if (!onPhone) _mini(Icons.add, 'Zoom in', span <= math.min(closest, _count.toDouble()) + 0.01 ? null : () => zoom(0.6)),
                 ],
               );
             },
           ),
         ),
-        name('Photos', _photos, Tone.fog, 'photos'),
-        if (widget.camera) name('Framing', _camera, Tone.twilight, 'move'),
-        if (widget.speed) name('Timing', _speed, Tone.lamp, 'speed'),
-        if (widget.light) name('Light', _light, Tone.aurora, 'light'),
+        name(PanelKind.photos, _photos, Tone.fog),
+        if (widget.camera) name(PanelKind.move, _camera, Tone.twilight),
+        if (widget.speed) name(PanelKind.speed, _speed, Tone.lamp),
+        if (widget.light) name(PanelKind.light, _light, Tone.aurora),
       ],
     );
   }
@@ -818,11 +823,18 @@ class _Lanes extends CustomPainter {
     );
     if (!on) return;
     final all = m.speed['points'] as List;
+    Offset place(dynamic p) => Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, num_(p['speed'], 1)));
+    // Where many points are close together, only the speeds that can be read are written.
+    final taken = [for (final p in all) Rect.fromCenter(center: place(p), width: 20, height: 17)];
     for (final (i, p) in all.indexed) {
       final sp = num_(p['speed'], 1);
-      final o = Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, sp));
+      final o = place(p);
       paintMark(canvas, o, (p['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1);
-      _write(canvas, times(sp), o + Offset(11, o.dy > 16 ? -15 : 4), color: Tone.snow);
+      final at = o + Offset(11, o.dy > 16 ? -15 : 4);
+      final room = at & Size(times(sp).length * 6.5, 13);
+      if (taken.indexed.any((r) => r.$1 != i && r.$2.overlaps(room))) continue;
+      taken.add(room);
+      _write(canvas, times(sp), at, color: Tone.snow);
     }
   }
 

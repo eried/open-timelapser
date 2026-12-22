@@ -286,9 +286,11 @@ fn stitch_all(src: &mut dyn Source, every: u64, size: (u32, u32), dir: &Path, st
         let at = (k as f64 * clip.interval_s * 1000.0).round() as i64;
         let s = crate::jpeg::Stamp { local_ms: local_ms + at, model: "Osmo 360 II".into(), w: p.w as u32, h: p.h as u32 };
         let path = dir.join(format!("IMG_{stamp}_00_{:05}.jpg", k / every + 1));
-        std::fs::write(&path, crate::jpeg::encode_stamped(&p.px, p.w, p.h, 92, &s)?).with_context(|| format!("{} could not be written.", path.display()))?;
-        std::fs::File::options().write(true).open(&path)?.set_modified(utc + std::time::Duration::from_millis(at.max(0) as u64))?;
-        Ok(())
+        let px = crate::jpeg::encode_stamped(&p.px, p.w, p.h, 92, &s)?;
+        let taken = utc + std::time::Duration::from_millis(at.max(0) as u64);
+        std::fs::write(&path, px)
+            .and_then(|_| std::fs::File::options().write(true).open(&path)?.set_modified(taken))
+            .with_context(|| format!("{} could not be written.", path.display()))
     };
     std::thread::scope(|scope| -> Result<()> {
         for _ in 0..3 {

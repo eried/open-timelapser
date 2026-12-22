@@ -503,6 +503,9 @@ class SteadyTrail extends CustomPainter {
   final double photo, fov;
   static const zoom = 10.0, length = 40;
 
+  /// Never "-0.00".
+  static String deg(double v) => '${((v * 100).round() / 100 + 0.0).toStringAsFixed(2)}°';
+
   @override
   void paint(Canvas canvas, Size size) {
     final n = f.fixYaw.length;
@@ -531,12 +534,14 @@ class SteadyTrail extends CustomPainter {
     canvas.drawLine(c + Offset(math.sin(r), -math.cos(r)) * 9, c + Offset(math.sin(r), -math.cos(r)) * 18, ring);
     final text = TextPainter(
       text: TextSpan(
-        text: 'Sideways ${f.fixYaw[now].toStringAsFixed(2)}°  Up ${f.fixPitch[now].toStringAsFixed(2)}°  Roll ${f.fixRoll[now].toStringAsFixed(2)}°',
-        style: TextStyle(fontSize: 11, color: Tone.snow, shadows: const [Shadow(blurRadius: 3)]),
+        text: 'Sideways ${deg(f.fixYaw[now])}\nUp ${deg(f.fixPitch[now])}\nRoll ${deg(f.fixRoll[now])}',
+        style: digits.copyWith(fontSize: 11, height: 1.3, color: Tone.snow, shadows: const [Shadow(blurRadius: 3), Shadow(blurRadius: 3)]),
       ),
+      textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
-    )..layout(maxWidth: size.width - 16);
-    text.paint(canvas, Offset((size.width - text.width) / 2, size.height - text.height - 10));
+    )..layout();
+    // Under the ring, one line each, so nothing moves when a number grows.
+    text.paint(canvas, Offset(c.dx - text.width / 2, math.min(c.dy + 22, size.height - text.height - 4)));
   }
 
   @override

@@ -192,7 +192,7 @@ class _EditorState extends State<Editor> {
   Widget _phone(Model m, Size size, Widget? panel) {
     final open = s.managerOpen ? PhotoManager(s) : panel;
     final top = [
-      _TopBar(s, _export, narrow: true),
+      _TopBar(s, _export, narrow: true, shape: size.width > size.height),
       if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
       const Divider(height: 1),
     ];
@@ -247,7 +247,7 @@ class _EditorState extends State<Editor> {
           // manager needs the most.
           SizedBox(height: math.min(size.width / aspect, size.height * (s.managerOpen ? 0.24 : (size.height < 720 ? 0.32 : 0.42))), width: double.infinity, child: _picture(m)),
         const SizedBox(height: 8),
-        Transport(s, narrow: true),
+        Transport(s, narrow: true, shape: true),
         _strip(),
         if (open != null)
           Expanded(
@@ -331,11 +331,51 @@ String shapeOf(Model m) {
   return shapes.entries.where((e) => e.value.$1 == 'flat').reduce((x, y) => (x.value.$2 - a).abs() <= (y.value.$2 - a).abs() ? x : y).key;
 }
 
+/// Chooses the shape of the video.
+class ShapeMenu extends StatelessWidget {
+  const ShapeMenu(this.s, {super.key});
+  final Session s;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = s.model!;
+    final shape = shapeOf(m);
+    return PopupMenuButton<String>(
+      tooltip: 'Shape of the video',
+      initialValue: shape,
+      onSelected: (k) {
+        final (p, a) = shapesFor(m)[k]!;
+        s.edit({
+          'view': {'projection': p, if (p == 'flat') 'aspect': a},
+        });
+      },
+      itemBuilder: (_) => [for (final k in shapesFor(m).keys) PopupMenuItem(value: k, height: 38, child: Text(k))],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.crop, size: 16, color: Tone.fog),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(shape, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+            ),
+            Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TopBar extends StatelessWidget {
-  const _TopBar(this.s, this.onExport, {required this.narrow});
+  const _TopBar(this.s, this.onExport, {required this.narrow, this.shape = true});
   final Session s;
   final VoidCallback onExport;
   final bool narrow;
+
+  /// Whether the video's shape is chosen up here. On an upright phone it is beside Play.
+  final bool shape;
 
   Future<void> _rename(BuildContext context) async {
     final c = TextEditingController(text: s.model!.name);
@@ -356,7 +396,6 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = s.model!;
-    final shape = shapeOf(m);
     return SizedBox(
       height: 48,
       child: Row(
@@ -428,30 +467,17 @@ class _TopBar extends StatelessWidget {
                     icon: Icon(Icons.phone_android, size: 19, color: Tone.lamp),
                   ),
           ),
-          PopupMenuButton<String>(
-            tooltip: 'Shape of the video',
-            initialValue: shape,
-            onSelected: (k) {
-              final (p, a) = shapesFor(m)[k]!;
-              s.edit({
-                'view': {'projection': p, if (p == 'flat') 'aspect': a},
-              });
-            },
-            itemBuilder: (_) => [for (final k in shapesFor(m).keys) PopupMenuItem(value: k, height: 38, child: Text(k))],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              child: Row(
-                children: [
-                  // The project's name needs the room more.
-                  if (!onPhone) ...[Icon(Icons.crop, size: 16, color: Tone.fog), const SizedBox(width: 6)],
-                  Text(shape, style: const TextStyle(fontSize: 13)),
-                  Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
-                ],
-              ),
-            ),
-          ),
+          if (shape) ShapeMenu(s),
           const SizedBox(width: 6),
-          FilledButton(onPressed: m.busy ? null : onExport, child: const Text('Export')),
+          if (onPhone)
+            IconButton.filled(
+              tooltip: 'Export',
+              style: IconButton.styleFrom(backgroundColor: Tone.lamp, foregroundColor: Tone.dusk),
+              onPressed: m.busy ? null : onExport,
+              icon: const Icon(Icons.file_upload_outlined, size: 20),
+            )
+          else
+            FilledButton(onPressed: m.busy ? null : onExport, child: const Text('Export')),
           const SizedBox(width: 12),
         ],
       ),
@@ -478,17 +504,29 @@ class _PlayButton extends StatelessWidget {
   );
 }
 
-/// Play, record and the live speed.
-class Transport extends StatelessWidget {
-  const Transport(this.s, {super.key, this.narrow = false});
+/// Play, the time, and the live speed: a button that opens its slider.
+class Transport extends StatefulWidget {
+  const Transport(this.s, {super.key, this.narrow = false, this.shape = false});
   final Session s;
   final bool narrow;
 
+  /// Whether the video's shape is chosen here too.
+  final bool shape;
+  @override
+  State<Transport> createState() => _TransportState();
+}
+
+class _TransportState extends State<Transport> {
+  bool _open = false;
+  Session get s => widget.s;
+
   @override
   Widget build(BuildContext context) {
+    final narrow = widget.narrow;
     return ValueListenableBuilder(
       valueListenable: s.status,
       builder: (context, st, _) {
+        final slider = RateSlider(st.rate, s.setRate);
         return Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
           child: Row(
@@ -500,12 +538,29 @@ class Transport extends StatelessWidget {
                 icon: Icon(st.playing ? Icons.pause : Icons.play_arrow),
               ),
               const SizedBox(width: 10),
-              Text(narrow ? clock(st.t) : '${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
-              if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
-              if (!narrow) const Spacer(),
-              if (!narrow) Text('Speed', style: quiet),
-              if (narrow) Expanded(child: RateSlider(st.rate, s.setRate)) else SizedBox(width: 190, child: RateSlider(st.rate, s.setRate)),
-              SizedBox(width: 44, child: Text(times(st.rate), style: digits.copyWith(fontSize: 13))),
+              // Where there is little room, the open slider takes the place of the rest.
+              if (narrow && _open)
+                Expanded(child: slider)
+              else ...[
+                Text('${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
+                if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
+                const Spacer(),
+                if (_open) SizedBox(width: 190, child: slider),
+              ],
+              Tooltip(
+                message: 'Playback speed',
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: _open || st.rate != 1 ? Tone.lamp : Tone.snow,
+                    backgroundColor: _open ? Tone.ridge : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 40),
+                  ),
+                  onPressed: () => setState(() => _open = !_open),
+                  icon: const Icon(Icons.speed, size: 16),
+                  label: Text(times(st.rate), style: digits.copyWith(fontSize: 13)),
+                ),
+              ),
               // While recording, stopping is always at hand.
               if (st.recording) ...[
                 const SizedBox(width: 8),
@@ -515,7 +570,8 @@ class Transport extends StatelessWidget {
                   icon: const Icon(Icons.stop, size: 18),
                   label: const Text('Stop'),
                 ),
-              ],
+              ] else if (widget.shape && !_open)
+                Flexible(flex: 0, child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 124), child: ShapeMenu(s))),
             ],
           ),
         );

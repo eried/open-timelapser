@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::{well_known::CODEC_ID_OPUS, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{probe::Hint, TrackType};
 use symphonia::core::io::MediaSourceStream;
@@ -28,12 +28,27 @@ pub fn load(path: &Path) -> Result<Sound> {
     }
     let mut format = symphonia::default::get_probe()
         .probe(&hint, MediaSourceStream::new(Box::new(f), Default::default()), Default::default(), Default::default())
-        .map_err(|_| anyhow::anyhow!("This sound file type is not supported. MP3, M4A, FLAC, OGG and WAV work."))?;
+        .map_err(|_| anyhow::anyhow!("This sound file type is not supported. MP3, M4A, FLAC, OGG, Opus and WAV work."))?;
     let track = format.default_track(TrackType::Audio).context("This file has no sound.")?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("This file has no sound.")?;
-    let mut dec = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).context("This sound format is not supported.")?;
     let (mut raw, mut ch, mut rate) = (Vec::<f32>::new(), 0usize, 0u32);
+    if params.codec == CODEC_ID_OPUS {
+        let mut dec = crate::opus::Decoder::new(params.extra_data.as_deref().unwrap_or(&[]))?;
+        while let Ok(Some(p)) = format.next_packet() {
+            if p.track_id == id {
+                dec.feed(&p.data, &mut raw)?;
+            }
+        }
+        dec.finish(&mut raw)?;
+        if raw.is_empty() {
+            bail!("This file has no sound.");
+        }
+        return Ok(Sound { pcm: resample(&raw, dec.channels, RATE) });
+    }
+    let mut dec = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, M4A, FLAC, OGG, Opus and WAV work."))?;
     let mut part = Vec::new();
     loop {
         let p = match format.next_packet() {
@@ -196,6 +211,46 @@ mod tests {
             assert!((b.len() as f32 - 20.0 / gap).abs() < 4.0, "{bpm}: {} beats", b.len());
             let near = b.iter().filter(|t| { let d = (**t - 0.25).rem_euclid(gap); d < 0.04 || gap - d < 0.04 }).count();
             assert!(near * 10 >= b.len() * 9, "{bpm}: {near} of {} on the beat", b.len());
+        }
+    }
+
+    /// The system's own decoder, on a phone too.
+    #[test]
+    fn reads_opus_with_the_system() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("tone.oga");
+        std::fs::write(&p, include_bytes!("../testdata/tone.opus")).unwrap();
+        let s = load(&p).unwrap();
+        assert!((s.seconds() - 2.0).abs() < 0.1, "{} s", s.seconds());
+        let ups = s.pcm[RATE as usize..RATE as usize * 3].as_chunks::<2>().0.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
+        assert!((438..=442).contains(&ups), "{ups}");
+    }
+
+    /// Songs saved as Vorbis or Opus, both with the endings `.ogg` and `.oga`.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn reads_vorbis_and_opus() {
+        let d = tempfile::tempdir().unwrap();
+        for (coder, name, layout) in [("libvorbis", "a.ogg", "stereo"), ("libopus", "b.oga", "stereo"), ("libopus", "c.opus", "mono"), ("libopus", "d.ogg", "5.1")] {
+            let p = d.path().join(name);
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=440:duration=3", "-af", &format!("volume=4,aformat=channel_layouts={layout}"), "-c:a", coder])
+                .arg(&p)
+                .status();
+            if !made.is_ok_and(|s| s.success()) {
+                return eprintln!("no ffmpeg here");
+            }
+            if layout == "5.1" {
+                assert!(load(&p).err().unwrap().to_string().contains("two channels"));
+                continue;
+            }
+            let s = load(&p).unwrap();
+            assert!((s.seconds() - 3.0).abs() < 0.1, "{name}: {} s", s.seconds());
+            // A clean 440 Hz tone goes up through zero 440 times a second.
+            let mid = &s.pcm[RATE as usize * 2..RATE as usize * 4];
+            let ups = mid.chunks_exact(2).map(|c| c[0]).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!((438..=442).contains(&ups), "{name}: {ups}");
+            assert!(mid.iter().fold(0.0f32, |a, v| a.max(v.abs())) > 0.2, "{name} is too quiet");
         }
     }
 

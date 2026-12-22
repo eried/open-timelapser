@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
@@ -39,6 +40,8 @@ void main() {
       testWidgets('${p.name} $label', (t) async {
         palette.value = p;
         addTearDown(() => palette.value = Palette.night);
+        onPhone = label == 'phone';
+        addTearDown(() => onPhone = false);
         t.view.devicePixelRatio = 1;
         t.view.physicalSize = size;
         addTearDown(t.view.reset);
@@ -46,6 +49,15 @@ void main() {
         e.edit['takes'] = <Json>[
           {'id': 1, 'name': 'Take 1', 'enabled': true, 'smoothing': 12.0, 'use_speed': false, 'from': 20.0, 'to': 60.0, 'speed': 0.5},
         ];
+        e.edit['speed'] = {
+          'enabled': true,
+          'steps': false,
+          'points': [
+            for (var i = 0; i < 8; i++) {'f': 4.0 + i * 7, 'speed': i.isEven ? 0.44 : 2.6},
+            {'f': 90.0, 'speed': 1.0},
+          ],
+        };
+        (e.edit['light'] as Map)['preset'] = 'custom';
         (e.edit['fx'] as Map)['clock'] = true;
         (e.edit['fx'] as Map)['moon'] = true;
         await t.pumpWidget(App(e));
@@ -55,7 +67,7 @@ void main() {
         await t.pump();
         await t.pump(const Duration(seconds: 1));
         await shoot(t, '${p.name}-$label-photos');
-        for (final k in [PanelKind.move, PanelKind.speed, PanelKind.effects, PanelKind.overlay, PanelKind.compare]) {
+        for (final k in [PanelKind.steady, PanelKind.light, PanelKind.move, PanelKind.speed, PanelKind.effects, PanelKind.overlay, PanelKind.compare]) {
           final icon = find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon));
           await t.ensureVisible(icon.last);
           await t.tap(icon.last);
@@ -63,6 +75,16 @@ void main() {
           if (k == PanelKind.compare) {
             await t.tap(find.text('Two photos'));
             await t.pump();
+          }
+          if (k == PanelKind.steady) {
+            await t.ensureVisible(find.text('Show the correction on the picture'));
+            await t.tap(find.text('Show the correction on the picture'));
+            await t.pump();
+          }
+          if (k == PanelKind.speed) {
+            await t.tap(find.byTooltip('Playback speed'));
+            await shoot(t, '${p.name}-$label-rate');
+            await t.tap(find.byTooltip('Playback speed'));
           }
           await shoot(t, '${p.name}-$label-${k.name}');
         }

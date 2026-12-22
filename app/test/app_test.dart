@@ -435,20 +435,39 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is SteadyTrail), findsOneWidget);
   });
 
-  testWidgets('light shows how its mode works, and tuning a step makes it custom', (t) async {
+  testWidgets('only Custom shows the steps of the light, right under the choice', (t) async {
     await start(t);
     await panel(t, PanelKind.light);
-    await t.ensureVisible(find.text('How it works'));
-    await t.tap(find.widgetWithText(SmallButton, 'Show'));
+    expect(find.text('One level'), findsNothing);
+    expect(find.text('How it works'), findsNothing);
+    await t.tap(find.text('Custom'));
     await t.pump();
+    expect((e.edit['light'] as Map)['preset'], 'custom');
+    expect(t.getTopLeft(find.textContaining('1. Measure')).dy, lessThan(t.getTopLeft(find.text('Strength')).dy));
     await t.ensureVisible(find.text('One level'));
     await t.pump();
     await t.tap(find.text('One level'));
     await t.pump();
     final l = e.edit['light'] as Map;
-    expect(l['preset'], 'custom');
     expect((l['custom'] as Map)['trend'], 'level');
     expect((l['custom'] as Map)['window'], 4);
+  });
+
+  testWidgets('the playback speed is a button that opens its slider', (t) async {
+    await start(t);
+    expect(find.byType(RateSlider), findsNothing);
+    await t.tap(find.byTooltip('Playback speed'));
+    await t.pump();
+    await t.tapAt(t.getRect(find.byType(RateSlider)).centerRight - const Offset(11, 0));
+    expect(e.made('rate').last.values.whereType<num>().last, greaterThan(3));
+    await t.tap(find.byTooltip('Playback speed'));
+    await t.pump();
+    expect(find.byType(RateSlider), findsNothing);
+  });
+
+  test('the correction never reads minus zero', () {
+    expect(SteadyTrail.deg(-0.001), '0.00°');
+    expect(SteadyTrail.deg(-1.236), '-1.24°');
   });
 
   testWidgets('timing lane name opens exact values; each point has its own curve', (t) async {

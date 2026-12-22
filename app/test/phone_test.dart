@@ -61,6 +61,46 @@ void main() {
     expect((lanes().camera, lanes().speed, lanes().light), (false, true, false));
   });
 
+  testWidgets('lanes have icons, the shape sits beside Play, and Export is an icon', (t) async {
+    for (final size in const [upright, small, sideways]) {
+      await start(t, size: size);
+      Finder inLanes(Finder f) => find.descendant(of: find.byType(TimelineView), matching: f);
+      expect(inLanes(find.byIcon(PanelKind.photos.icon)), findsOneWidget);
+      expect(inLanes(find.text('Photos')), findsNothing);
+      expect(find.text('Export'), findsNothing);
+      expect(find.byTooltip('Export'), findsOneWidget);
+      expect(find.byTooltip('Shape of the video'), findsOneWidget);
+      if (size != sideways) {
+        expect(find.descendant(of: find.byType(Transport), matching: find.byTooltip('Shape of the video')), findsOneWidget);
+        expect(find.textContaining(' / '), findsOneWidget);
+        // The slider takes the row while it is open.
+        await t.tap(find.byTooltip('Playback speed'));
+        await t.pump();
+        expect(t.getSize(find.byType(RateSlider)).width, greaterThan(150));
+        expect(find.byTooltip('Shape of the video'), findsNothing);
+      }
+      expect(t.takeException(), isNull, reason: '$size');
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a length chosen from the menu wins over the one typed', (t) async {
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.enterText(find.byType(EditableText).first, '2');
+    await t.tap(find.byTooltip('Choose a length in seconds'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('7 seconds'));
+    await t.pumpAndSettle();
+    expect((e.made('edit').last['patch'] as Map)['pace'], {'length': 7.0});
+    expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, '7.0');
+    // Leaving the field does not bring the typed one back.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pumpAndSettle();
+    expect((e.made('edit').last['patch'] as Map)['pace'], {'length': 7.0});
+  });
+
   testWidgets('two fingers zoom the night, and holding a speed point offers to remove it', (t) async {
     e.edit['speed'] = {
       'enabled': true,
@@ -75,7 +115,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     final v = t.state<TimelineViewState>(find.byType(TimelineView));
     final lane = t.getRect(find.byType(TimelineView));
-    final left = lane.left + 94;
+    final left = lane.left + 40;
     await t.longPressAt(Offset(left + v.xOf(20), lane.top + 22 + 54 + 25));
     await t.pumpAndSettle();
     await t.tap(find.text('Remove'));

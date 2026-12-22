@@ -32,6 +32,7 @@ mod c {
         pub fn AMediaFormat_delete(f: *mut Format) -> i32;
         pub fn AMediaFormat_setInt32(f: *mut Format, k: *const c_char, v: i32);
         pub fn AMediaFormat_setString(f: *mut Format, k: *const c_char, v: *const c_char);
+        pub fn AMediaFormat_setBuffer(f: *mut Format, k: *const c_char, b: *const c_void, size: usize);
         pub fn AMediaFormat_getInt32(f: *mut Format, k: *const c_char, v: *mut i32) -> bool;
         pub fn AMediaFormat_getInt64(f: *mut Format, k: *const c_char, v: *mut i64) -> bool;
         pub fn AMediaFormat_getFloat(f: *mut Format, k: *const c_char, v: *mut f32) -> bool;
@@ -202,6 +203,83 @@ impl Drop for Coder {
             c::AMediaCodec_stop(self.0);
             c::AMediaCodec_delete(self.0);
         }
+    }
+}
+
+// ---- Opus sound ----
+
+/// The decoder, the time of the next packet, and whether the last sound has come out.
+pub struct Opus(Coder, u64, bool);
+impl Opus {
+    pub fn new(head: &[u8], channels: usize) -> Result<Opus> {
+        answer();
+        let f = Format::new("audio/opus").set("sample-rate", RATE as i32).set("channel-count", channels as i32);
+        // How much to skip at the start, and to listen in before a jump, in billionths of a second.
+        let skip = u16::from_le_bytes([head[10], head[11]]) as i64 * 1_000_000_000 / RATE as i64;
+        for (k, v) in [("csd-0", head.to_vec()), ("csd-1", skip.to_le_bytes().to_vec()), ("csd-2", 80_000_000i64.to_le_bytes().to_vec())] {
+            unsafe { c::AMediaFormat_setBuffer(f.0, cs(k).as_ptr(), v.as_ptr() as *const c_void, v.len()) };
+        }
+        let p = unsafe { c::AMediaCodec_createDecoderByType(cs("audio/opus").as_ptr()) };
+        Ok(Opus(Coder::begin(p, &f, 0).context("This phone has no part for Opus sound. MP3, M4A, FLAC and WAV work.")?, 0, false))
+    }
+
+    /// Takes what is ready.
+    fn empty(&mut self, wait_us: i64, out: &mut Vec<f32>) -> Result<()> {
+        while !self.2 {
+            let mut info = c::Info::default();
+            let i = unsafe { c::AMediaCodec_dequeueOutputBuffer(self.0 .0, &mut info, wait_us) };
+            match i {
+                c::TRY_AGAIN => return Ok(()),
+                c::NEW_FORMAT | c::NEW_BUFFERS => continue,
+                i if i < 0 => bail!("The song could not be read ({i})."),
+                _ => {}
+            }
+            unsafe {
+                let mut n = 0;
+                let p = c::AMediaCodec_getOutputBuffer(self.0 .0, i as usize, &mut n);
+                if !p.is_null() && info.size > 0 {
+                    let b = std::slice::from_raw_parts(p.add(info.offset as usize), info.size as usize);
+                    out.extend(b.as_chunks::<2>().0.iter().map(|v| i16::from_le_bytes(*v) as f32 / 32768.0));
+                }
+                c::AMediaCodec_releaseOutputBuffer(self.0 .0, i as usize, false);
+            }
+            self.2 = info.flags & c::END != 0;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, packet: &[u8], flags: u32, out: &mut Vec<f32>) -> Result<()> {
+        let since = Instant::now();
+        loop {
+            if let Some((i, b)) = self.0.room(2_000)? {
+                let n = packet.len().min(b.len());
+                b[..n].copy_from_slice(&packet[..n]);
+                self.0.send(i, n, self.1 as i64, flags)?;
+                self.1 += 20_000;
+                self.empty(0, out)?;
+                return Ok(());
+            }
+            self.empty(2_000, out)?;
+            if since.elapsed() > HUNG {
+                bail!("The song could not be read.");
+            }
+        }
+    }
+
+    pub fn feed(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<()> {
+        self.send(packet, 0, out)
+    }
+
+    pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        self.send(&[], c::END, out)?;
+        let since = Instant::now();
+        while !self.2 {
+            self.empty(10_000, out)?;
+            if since.elapsed() > HUNG {
+                bail!("The song could not be read.");
+            }
+        }
+        Ok(())
     }
 }
 

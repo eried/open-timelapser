@@ -11,7 +11,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:material_ui/material_ui.dart' show FilledButton, debugPrint;
+import 'package:material_ui/material_ui.dart' show debugPrint;
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
@@ -198,7 +198,7 @@ void main() {
     await export('the whole 360', ['full360']);
 
     // ---- the export sheet, as a person sees it, into the gallery's folder
-    await tapIt(find.widgetWithText(FilledButton, 'Export'));
+    await tapIt(find.byTooltip('Export'));
     await snap('export-sheet');
     await tapIt(find.text('Export video'));
     await wait(1500);

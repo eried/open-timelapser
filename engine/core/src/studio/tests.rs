@@ -348,6 +348,50 @@ fn a_closed_project_leaves_the_picture_it_opens_with() {
 }
 
 #[test]
+fn the_song_is_heard_while_the_preview_plays() {
+    use crate::audio::RATE;
+    use crate::speaker::{tests::speakers, HEARD};
+    use std::sync::atomic::Ordering::Relaxed;
+    if !speakers() {
+        return eprintln!("no speakers here");
+    }
+    let r = Rig::new(20);
+    // Too quiet to notice: 8 of 32768.
+    let song = r.dir.path().join("quiet.wav");
+    let data: Vec<u8> = (0..RATE as usize * 6).flat_map(|i| (if i / 50 % 2 == 0 { 8i16 } else { -8 }).to_le_bytes()).collect();
+    let mut w = b"RIFF".to_vec();
+    w.extend((36 + data.len() as u32).to_le_bytes());
+    w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    w.extend(RATE.to_le_bytes());
+    w.extend((RATE * 2).to_le_bytes());
+    w.extend(b"\x02\0\x10\0data");
+    w.extend((data.len() as u32).to_le_bytes());
+    w.extend(data);
+    std::fs::write(&song, w).unwrap();
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"music": {"path": song}, "pace": {"length": 5.0}}}));
+    r.still();
+    r.run(0.5);
+    assert_eq!(HEARD.load(Relaxed), 0, "quiet while nothing plays");
+    r.go(json!({"op": "play", "on": true}));
+    r.run(1.5);
+    let n = HEARD.load(Relaxed);
+    assert!((90..=180).contains(&n), "{n} pieces of 10 ms in 1.5 s");
+    // Paused, and also when the screen no longer asks for pictures.
+    r.go(json!({"op": "play", "on": false}));
+    r.run(0.3);
+    let n = HEARD.load(Relaxed);
+    r.run(0.3);
+    assert_eq!(HEARD.load(Relaxed), n);
+    r.go(json!({"op": "play", "on": true}));
+    r.run(0.3);
+    std::thread::sleep(Duration::from_millis(900));
+    let n = HEARD.load(Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(HEARD.load(Relaxed), n);
+}
+
+#[test]
 fn nothing_is_lined_up_while_that_is_off() {
     let r = Rig::new(20);
     r.open(false);

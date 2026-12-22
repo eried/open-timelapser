@@ -308,6 +308,7 @@ struct Painter {
     /// The size and number of photos kept, and whether there are fewer now.
     store: ((u32, u32), u32),
     lean: bool,
+    speaker: crate::speaker::Speaker,
 }
 
 /// Photos kept while memory is short.
@@ -361,6 +362,7 @@ impl Painter {
             size: (0, 0),
             store: (size, room),
             lean: false,
+            speaker: Default::default(),
         }
     }
 
@@ -446,6 +448,8 @@ impl Painter {
                     }
                 }
                 if s.scene.is_none() || s.quit {
+                    self.speaker.stop();
+                    self.speaker.song(None);
                     if let Some((c, to)) = s.farewell.take() {
                         drop(s);
                         // Only a convenience, so a failure is not worth a word.
@@ -510,6 +514,14 @@ impl Painter {
                     }
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
+                let music = &sc.project.music;
+                // An export needs the memory, and reads the song itself.
+                self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
+                if s.now.playing {
+                    self.speaker.at(music.offset.max(0.0) as f64 + s.now.t, end - s.now.t, s.now.rate as f64, begun);
+                } else {
+                    self.speaker.stop();
+                }
                 (scene, aim, t, size, compare, playing, rate, lean) = (sc, s.aim, s.now.t, s.size, s.compare, s.now.playing, s.now.rate, s.lean);
             }
 

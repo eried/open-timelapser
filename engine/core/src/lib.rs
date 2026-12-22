@@ -12,6 +12,7 @@ pub mod ingest;
 pub mod jpeg;
 pub mod lut;
 pub mod mp4tags;
+mod opus;
 pub mod osv;
 #[cfg(target_os = "android")]
 pub mod ndk;
@@ -23,6 +24,7 @@ pub mod remote;
 pub mod render;
 pub mod rot;
 pub mod sky;
+mod speaker;
 pub mod studio;
 pub mod stitch;
 pub mod synth;

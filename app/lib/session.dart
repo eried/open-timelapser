@@ -210,8 +210,6 @@ class Session extends ChangeNotifier {
   /// The name of the game controller in use, or null.
   final pad = ValueNotifier<String?>(null);
 
-  /// The Light panel shows how its mode works.
-  final lightInside = ValueNotifier(false);
 
   /// Draws how each photo is turned to steady it, over the picture.
   final showSteady = ValueNotifier(false);

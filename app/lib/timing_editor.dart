@@ -251,6 +251,9 @@ class _NumberFieldState extends State<NumberField> {
   late final _c = TextEditingController(text: widget.value.toStringAsFixed(widget.digits));
   final _focus = FocusNode();
 
+  /// Something was typed and not used yet.
+  bool _typed = false;
+
   @override
   void initState() {
     super.initState();
@@ -263,11 +266,12 @@ class _NumberFieldState extends State<NumberField> {
   void didUpdateWidget(NumberField old) {
     super.didUpdateWidget(old);
     // Changed from elsewhere, such as a preset: show it, unless it is being typed.
-    if (old.value != widget.value && !_focus.hasFocus) _c.text = widget.value.toStringAsFixed(widget.digits);
+    if (old.value != widget.value && !_typed) _c.text = widget.value.toStringAsFixed(widget.digits);
   }
 
   void _apply() {
-    final v = double.tryParse(_c.text.replaceAll(',', '.'));
+    final v = _typed ? double.tryParse(_c.text.replaceAll(',', '.')) : null;
+    _typed = false;
     if (v != null && v.isFinite && (v - widget.value).abs() > 1e-6) {
       widget.onDone(v);
     } else {
@@ -299,10 +303,17 @@ class _NumberFieldState extends State<NumberField> {
           : PopupMenuButton<double>(
               tooltip: 'Choose a ${widget.label.toLowerCase()}',
               icon: const Icon(Icons.arrow_drop_down),
-              onSelected: widget.onDone,
+              // What is chosen wins over what was typed before.
+              onSelected: (v) {
+                _typed = false;
+                _c.text = v.toStringAsFixed(widget.digits);
+                _focus.unfocus();
+                widget.onDone(v);
+              },
               itemBuilder: (_) => [for (final e in widget.presets.entries) PopupMenuItem(value: e.key, child: Text(e.value))],
             ),
     ),
+    onChanged: (_) => _typed = true,
     onSubmitted: (_) => _apply(),
   );
 }

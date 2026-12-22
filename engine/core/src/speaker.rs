@@ -1,0 +1,422 @@
+//! Plays the song along with the preview.
+//!
+//! The picture leads: it says where it is, and the sound follows, catching up a little at a
+//! time, or at once when the user jumps.
+
+use crate::audio::RATE;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Sound pairs written at a time: 10 ms.
+const PIECE: usize = RATE as usize / 100;
+/// A picture that says nothing for this long has stopped, such as when a phone shows another app.
+const SILENT: Duration = Duration::from_millis(500);
+/// Off by more than this, the sound jumps.
+const FAR: f64 = 0.08;
+
+/// Where the picture was at a moment.
+#[derive(Clone, Copy)]
+struct Now {
+    /// Seconds into the song.
+    song: f64,
+    /// Seconds of video left.
+    left: f64,
+    rate: f64,
+    when: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    path: Option<String>,
+    song: Option<Arc<Vec<i16>>>,
+    now: Option<Now>,
+    quit: bool,
+}
+
+/// Sound sent to the speakers, in pieces that were not silent.
+#[cfg(test)]
+pub static HEARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+type Link = Arc<(Mutex<State>, Condvar)>;
+
+#[derive(Default)]
+pub struct Speaker {
+    link: Link,
+    running: bool,
+}
+
+impl Speaker {
+    /// Which song belongs to the picture. It is read in the background.
+    pub fn song(&mut self, path: Option<&str>) {
+        let mut s = self.link.0.lock().unwrap();
+        if s.path.as_deref() == path {
+            return;
+        }
+        s.path = path.map(Into::into);
+        s.song = None;
+        drop(s);
+        let Some(path) = path.map(String::from) else { return };
+        if !std::mem::replace(&mut self.running, true) {
+            let l = self.link.clone();
+            let _ = std::thread::Builder::new().name("sound".into()).spawn(move || run(&l));
+        }
+        let l = self.link.clone();
+        std::thread::spawn(move || {
+            // A song that is gone is told about on export. The preview is just quiet.
+            let Ok(a) = crate::audio::load(std::path::Path::new(&path)) else { return };
+            let pcm = Arc::new(a.pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect());
+            let mut s = l.0.lock().unwrap();
+            if s.path.as_ref() == Some(&path) {
+                s.song = Some(pcm);
+                l.1.notify_all();
+            }
+        });
+    }
+
+    /// The picture plays, `song` seconds into the song and with `left` seconds of video to go.
+    pub fn at(&self, song: f64, left: f64, rate: f64, when: Instant) {
+        self.link.0.lock().unwrap().now = Some(Now { song, left, rate, when });
+        self.link.1.notify_all();
+    }
+
+    pub fn stop(&self) {
+        self.link.0.lock().unwrap().now = None;
+    }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.link.0.lock().unwrap().quit = true;
+        self.link.1.notify_all();
+    }
+}
+
+/// What is to be heard, or nothing.
+fn wanted(s: &State) -> Option<(Arc<Vec<i16>>, Now)> {
+    let n = s.now.filter(|n| n.when.elapsed() < SILENT)?;
+    Some((s.song.clone()?, n))
+}
+
+fn run(l: &Link) {
+    loop {
+        {
+            let mut s = l.0.lock().unwrap();
+            while !s.quit && wanted(&s).is_none() {
+                s = l.1.wait(s).unwrap();
+            }
+            if s.quit {
+                return;
+            }
+        }
+        // Opened for as long as it plays, so a headset plugged in meanwhile is found.
+        let Ok(mut out) = out::Out::open() else {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        };
+        let mut v = Voice::default();
+        let mut b = [0i16; PIECE * 2];
+        loop {
+            let w = wanted(&l.0.lock().unwrap());
+            let Some((song, n)) = w else {
+                v.fade(&mut b);
+                let _ = out.write(&b);
+                std::thread::sleep(Duration::from_secs_f64(out.ahead().min(0.2)));
+                break;
+            };
+            let on = (n.when.elapsed().as_secs_f64() + out.ahead()) * n.rate;
+            v.fill(&song, n.song + on, n.left - on, n.rate, &mut b);
+            if out.write(&b).is_err() {
+                break;
+            }
+            #[cfg(test)]
+            if b.iter().any(|v| *v != 0) {
+                HEARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// The place in the song, and what was last heard.
+#[derive(Default)]
+struct Voice {
+    /// In sound pairs.
+    pos: Option<f64>,
+    last: [f32; 2],
+}
+
+impl Voice {
+    /// The next piece, for a picture that is `at` seconds into the song.
+    fn fill(&mut self, song: &[i16], at: f64, left: f64, rate: f64, to: &mut [i16]) {
+        let want = at * RATE as f64;
+        let off = self.pos.map_or(f64::MAX, |p| want - p) / RATE as f64;
+        let jump = off.abs() > FAR * rate.max(1.0);
+        let mut p = if jump { want } else { self.pos.unwrap_or(want) };
+        // Catches up by at most a hundredth, which nobody hears.
+        let step = if jump { rate } else { rate * (1.0 + (off * 0.5).clamp(-0.01, 0.01)) };
+        let n = song.len() / 2;
+        let from = self.last;
+        let get = |i: f64, c: usize| if i >= 0.0 && (i as usize) < n { song[i as usize * 2 + c] as f32 } else { 0.0 };
+        let len = to.len() / 2;
+        for (i, o) in to.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            // The same ending as in the finished video.
+            let k = (left - i as f64 / RATE as f64 * rate).clamp(0.0, 1.0) as f32;
+            let (a, t) = (p.floor(), (p - p.floor()) as f32);
+            for c in 0..2 {
+                let mut x = (get(a, c) * (1.0 - t) + get(a + 1.0, c) * t) * k;
+                if jump {
+                    // No click where the sound jumps.
+                    let m = i as f32 / len as f32;
+                    x = x * m + from[c] * (1.0 - m);
+                }
+                self.last[c] = x;
+                o[c] = x as i16;
+            }
+            p += step;
+        }
+        self.pos = Some(p);
+    }
+
+    /// Goes quiet without a click.
+    fn fade(&mut self, to: &mut [i16]) {
+        let len = to.len() / 2;
+        for (i, o) in to.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let m = 1.0 - (i + 1) as f32 / len as f32;
+            *o = self.last.map(|v| (v * m) as i16);
+        }
+        self.last = [0.0; 2];
+    }
+}
+
+#[cfg(windows)]
+mod out {
+    use super::RATE;
+    use anyhow::{bail, Result};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    /// The computer's speakers, whatever format they run at.
+    pub struct Out {
+        client: IAudioClient,
+        to: IAudioRenderClient,
+        room: u32,
+    }
+
+    impl Out {
+        pub fn open() -> Result<Out> {
+            unsafe {
+                // Only ever called on the sound thread, which keeps it.
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let client: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
+                let f = WAVEFORMATEX { wFormatTag: 1, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 600_000, 0, &f, None)?;
+                let me = Out { room: client.GetBufferSize()?, to: client.GetService()?, client };
+                me.client.Start()?;
+                Ok(me)
+            }
+        }
+
+        /// Seconds of sound still to be heard.
+        pub fn ahead(&self) -> f64 {
+            unsafe { self.client.GetCurrentPadding() }.unwrap_or(0) as f64 / RATE as f64
+        }
+
+        /// Waits until there is room.
+        pub fn write(&mut self, b: &[i16]) -> Result<()> {
+            let n = b.len() as u32 / 2;
+            let since = Instant::now();
+            unsafe {
+                while self.room - self.client.GetCurrentPadding()? < n {
+                    if since.elapsed() > Duration::from_secs(2) {
+                        bail!("the speakers stopped");
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                let p = self.to.GetBuffer(n)?;
+                std::ptr::copy_nonoverlapping(b.as_ptr() as *const u8, p, b.len() * 2);
+                self.to.ReleaseBuffer(n, 0)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Out {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.client.Stop();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod out {
+    use super::RATE;
+    use anyhow::{bail, Result};
+
+    enum Builder {}
+    enum Stream {}
+    #[link(name = "aaudio")]
+    extern "C" {
+        fn AAudio_createStreamBuilder(b: *mut *mut Builder) -> i32;
+        fn AAudioStreamBuilder_setFormat(b: *mut Builder, f: i32);
+        fn AAudioStreamBuilder_setChannelCount(b: *mut Builder, n: i32);
+        fn AAudioStreamBuilder_setSampleRate(b: *mut Builder, r: i32);
+        fn AAudioStreamBuilder_setUsage(b: *mut Builder, u: i32);
+        fn AAudioStreamBuilder_setContentType(b: *mut Builder, t: i32);
+        fn AAudioStreamBuilder_openStream(b: *mut Builder, s: *mut *mut Stream) -> i32;
+        fn AAudioStreamBuilder_delete(b: *mut Builder) -> i32;
+        fn AAudioStream_requestStart(s: *mut Stream) -> i32;
+        fn AAudioStream_requestStop(s: *mut Stream) -> i32;
+        fn AAudioStream_close(s: *mut Stream) -> i32;
+        fn AAudioStream_setBufferSizeInFrames(s: *mut Stream, n: i32) -> i32;
+        fn AAudioStream_write(s: *mut Stream, b: *const i16, frames: i32, wait_ns: i64) -> i32;
+        fn AAudioStream_getFramesWritten(s: *mut Stream) -> i64;
+        fn AAudioStream_getFramesRead(s: *mut Stream) -> i64;
+    }
+
+    pub struct Out(*mut Stream);
+
+    impl Out {
+        pub fn open() -> Result<Out> {
+            unsafe {
+                let mut b = std::ptr::null_mut();
+                if AAudio_createStreamBuilder(&mut b) != 0 {
+                    bail!("the phone gave no sound");
+                }
+                // Whole numbers of 16 bits, played as music.
+                AAudioStreamBuilder_setFormat(b, 1);
+                AAudioStreamBuilder_setChannelCount(b, 2);
+                AAudioStreamBuilder_setSampleRate(b, RATE as i32);
+                AAudioStreamBuilder_setUsage(b, 1);
+                AAudioStreamBuilder_setContentType(b, 2);
+                let mut s = std::ptr::null_mut();
+                let r = AAudioStreamBuilder_openStream(b, &mut s);
+                AAudioStreamBuilder_delete(b);
+                if r != 0 || s.is_null() {
+                    bail!("the phone gave no sound ({r})");
+                }
+                let me = Out(s);
+                AAudioStream_setBufferSizeInFrames(s, RATE as i32 * 6 / 100);
+                let r = AAudioStream_requestStart(s);
+                if r != 0 {
+                    bail!("the phone's sound did not start ({r})");
+                }
+                Ok(me)
+            }
+        }
+
+        /// Seconds of sound still to be heard.
+        pub fn ahead(&self) -> f64 {
+            unsafe { AAudioStream_getFramesWritten(self.0) - AAudioStream_getFramesRead(self.0) }.max(0) as f64 / RATE as f64
+        }
+
+        /// Waits until there is room.
+        pub fn write(&mut self, mut b: &[i16]) -> Result<()> {
+            while !b.is_empty() {
+                let n = unsafe { AAudioStream_write(self.0, b.as_ptr(), b.len() as i32 / 2, 1_000_000_000) };
+                // Such as when a headset is pulled out.
+                if n <= 0 {
+                    bail!("the phone's sound stopped ({n})");
+                }
+                b = &b[n as usize * 2..];
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Out {
+        fn drop(&mut self) {
+            unsafe {
+                AAudioStream_requestStop(self.0);
+                AAudioStream_close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
+mod out {
+    pub struct Out;
+    impl Out {
+        pub fn open() -> anyhow::Result<Out> {
+            anyhow::bail!("no sound on this system yet")
+        }
+        pub fn ahead(&self) -> f64 {
+            0.0
+        }
+        pub fn write(&mut self, _: &[i16]) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn speakers() -> bool {
+        out::Out::open().is_ok()
+    }
+
+    /// A song whose loudness tells the place: one step per 10 ms.
+    fn ramp(seconds: usize) -> Vec<i16> {
+        (0..seconds * RATE as usize).flat_map(|i| [(i / PIECE) as i16; 2]).collect()
+    }
+
+    #[test]
+    fn sound_follows_the_picture() {
+        let song = ramp(20);
+        let mut v = Voice::default();
+        let mut b = [0i16; PIECE * 2];
+        for rate in [1.0, 0.25, 2.0] {
+            v.fill(&song, 2.0, 9.0, rate, &mut b);
+            // The picture is a little late or early now and then.
+            for i in 1..300 {
+                let at = 2.0 + i as f64 * 0.01 * rate;
+                v.fill(&song, at + if i % 2 == 0 { 0.012 } else { -0.012 }, 9.0, rate, &mut b);
+                assert!((b[PIECE] as f64 - at * 100.0).abs() < 4.0, "{rate}: {} at {at}", b[PIECE]);
+            }
+        }
+        // A jump is there within one piece.
+        v.fill(&song, 15.0, 9.0, 1.0, &mut b);
+        v.fill(&song, 15.01, 9.0, 1.0, &mut b);
+        assert!((b[0] - 1501).abs() < 2);
+    }
+
+    #[test]
+    fn it_fades_at_the_end_and_is_quiet_outside_the_song() {
+        let song = vec![10_000i16; RATE as usize * 2 * 4];
+        let mut v = Voice::default();
+        let mut b = [0i16; PIECE * 2];
+        v.fill(&song, 1.0, 5.0, 1.0, &mut b);
+        // No click at the start.
+        assert!(b[0] == 0 && b[PIECE * 2 - 1] > 9_000);
+        v.fill(&song, 1.01, 0.5, 1.0, &mut b);
+        assert!((b[0] - 5_000).abs() < 100, "{}", b[0]);
+        for at in [-3.0, 30.0] {
+            v.fill(&song, at, 5.0, 1.0, &mut b);
+            v.fill(&song, at + 0.01, 5.0, 1.0, &mut b);
+            assert!(b.iter().all(|v| *v == 0));
+        }
+        v.fill(&song, 1.0, 5.0, 1.0, &mut b);
+        v.fade(&mut b);
+        assert!(b[0] > 8_000 && b[PIECE * 2 - 1] == 0);
+    }
+
+    /// Silence, through the real speakers, takes as long as it lasts.
+    #[test]
+    fn the_speakers_take_sound_at_their_own_pace() {
+        let Ok(mut o) = out::Out::open() else {
+            return eprintln!("no speakers here");
+        };
+        let t = Instant::now();
+        for _ in 0..60 {
+            o.write(&[0; PIECE * 2]).unwrap();
+        }
+        let took = t.elapsed().as_secs_f64();
+        assert!((0.25..1.2).contains(&took), "0.6 s of sound took {took:.2} s");
+        assert!(o.ahead() < 0.5);
+    }
+}

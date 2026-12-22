@@ -505,7 +505,7 @@ class _Light extends StatelessWidget {
     'afternoon': ('Afternoon', 'Evens out passing clouds, slowly.'),
     'site': ('Building site by day', 'One steady level over days of changing weather.'),
     'road_trip': ('Road trip', 'Measures the car around the camera.'),
-    'custom': ('Custom', 'Your own recipe: open How it works below.'),
+    'custom': ('Custom', 'Your own recipe. It starts from the mode you had.'),
     'off': ('Off', 'Photos stay as they are.'),
   };
 
@@ -520,10 +520,15 @@ class _Light extends StatelessWidget {
             {for (final e in presets.entries) e.key: e.value.$1},
             p,
             (v) => s.edit({
-              'light': {'preset': v},
+              'light': {
+                'preset': v,
+                // A first recipe starts from the mode it replaces. One already made stays.
+                if (v == 'custom' && p != 'off' && !_LightInside.made(m.light['custom'])) 'custom': ?s.frames?.lightRecipe,
+              },
             }),
           ),
           Quiet(presets[p]!.$2),
+          if (s.frames case final f? when p == 'custom') ...[const SizedBox(height: 6), _LightInside(s, f), const SizedBox(height: 10)],
           if (p != 'off')
             Dial(
               label: 'Strength',
@@ -543,7 +548,6 @@ class _Light extends StatelessWidget {
           Part('Correction', [
             Graph([(f.gain, Tone.lamp, 'Factor')], s: s),
           ]),
-          if (p != 'off') ...[const Divider(), _LightInside(s, f)],
         ],
       ],
     );
@@ -1061,7 +1065,7 @@ class _MusicState extends State<_Music> {
   Model get m => widget.m;
 
   Future<void> _pick() async {
-    final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg'], const ['audio/*']);
+    final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
     if (f != null) s.tool('song', 'Listening for the beat', {'path': f});
   }
 
@@ -1071,7 +1075,7 @@ class _MusicState extends State<_Music> {
     final beats = (m.music['beats'] as List).length;
     return Part('Music', [
       if (song == null) ...[
-        const Quiet('Adds a song to the export and can cut the speed to its beat.'),
+        const Quiet('Plays a song with the video, here and in the export, and can cut the speed to its beat.'),
         SmallButton('Choose a song', _pick, icon: Icons.music_note),
       ] else ...[
         Row(
@@ -2355,80 +2359,84 @@ class _LightInside extends StatelessWidget {
 
   static String _deg(double d) => d.round() == 0 ? 'the horizon' : (d < 0 ? '${-d.round()}° down' : '${d.round()}° up');
 
+  /// Whether a recipe differs from the one every project begins with.
+  static bool made(Object? recipe) {
+    if (recipe is! Map) return false;
+    const plain = {'from': -60, 'to': -2, 'window': 4, 'follow': 12, 'limit': 2.5};
+    return plain.entries.any((e) => (num_(recipe[e.key], e.value.toDouble()) - e.value).abs() > 1e-3) || (recipe['trend'] ?? 'none') != 'none' || recipe['colour'] == false;
+  }
+
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: s.lightInside,
-    builder: (context, open, _) {
-      final r = f.lightRecipe;
-      final from = num_(r['from'], -60), to = num_(r['to'], -2);
-      final trend = '${r['trend'] ?? 'none'}';
-      return Part('How it works', trailing: SmallButton(open ? 'Hide' : 'Show', () => s.lightInside.value = !open, icon: open ? Icons.expand_less : Icons.expand_more), [
-        if (!open) const Quiet('See each step this mode takes, and tune them to make your own.'),
-        if (open) ...[
-          const Quiet('1. Measure. Only this band of the picture is measured, so the sky or a car can be left out.'),
-          _Band(from, to),
-          RangeSlider(
-            values: RangeValues(from, to),
-            min: -90,
-            max: 90,
-            divisions: 180,
-            labels: RangeLabels(_deg(from), _deg(to)),
-            onChanged: (v) => s.edit({
-              'light': {
-                'preset': 'custom',
-                'custom': {...r, 'from': v.start, 'to': v.end},
-              },
-            }, label: 'light recipe'),
-            onChangeEnd: (_) => s.settle(),
-          ),
-          Quiet('From ${_deg(from)} to ${_deg(to)}.'),
-          const SizedBox(height: 8),
-          const Quiet('2. Flicker. Each photo is compared with its neighbours, area by area, and the middle opinion wins, so a passing headlight is outvoted.'),
+  Widget build(BuildContext context) {
+    final r = f.lightRecipe;
+    final from = num_(r['from'], -60), to = num_(r['to'], -2);
+    final trend = '${r['trend'] ?? 'none'}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Quiet('1. Measure. Only this band of the picture is measured, so the sky or a car can be left out.'),
+        _Band(from, to),
+        RangeSlider(
+          values: RangeValues(from, to),
+          min: -90,
+          max: 90,
+          divisions: 180,
+          labels: RangeLabels(_deg(from), _deg(to)),
+          onChanged: (v) => s.edit({
+            'light': {
+              'preset': 'custom',
+              'custom': {...r, 'from': v.start, 'to': v.end},
+            },
+          }, label: 'light recipe'),
+          onChangeEnd: (_) => s.settle(),
+        ),
+        Quiet('From ${_deg(from)} to ${_deg(to)}.'),
+        const SizedBox(height: 8),
+        const Quiet('2. Flicker. Each photo is compared with its neighbours, area by area, and the middle opinion wins, so a passing headlight is outvoted.'),
+        Dial(
+          label: 'Neighbours on each side',
+          value: num_(r['window'], 4),
+          min: 1,
+          max: 30,
+          divisions: 29,
+          reset: 4,
+          show: (v) => '${v.round()} photos',
+          onChanged: (v) => _set('window', v.round()),
+          onEnd: s.settle,
+        ),
+        Graph([(f.lightFlicker, Tone.aurora, 'Flicker factor')], s: s),
+        const SizedBox(height: 8),
+        const Quiet('3. Trend. The slow change of light: keep it, follow it smoothly, or hold one level.'),
+        Choice<String>(const {'none': 'Keep it', 'follow': 'Follow smoothly', 'level': 'One level'}, trend, (v) => _set('trend', v, end: true)),
+        if (trend == 'follow')
           Dial(
-            label: 'Neighbours on each side',
-            value: num_(r['window'], 4),
-            min: 1,
-            max: 30,
-            divisions: 29,
-            reset: 4,
+            label: 'Follows about',
+            value: num_(r['follow'], 12),
+            min: 2,
+            max: 200,
+            reset: 12,
             show: (v) => '${v.round()} photos',
-            onChanged: (v) => _set('window', v.round()),
+            onChanged: (v) => _set('follow', v),
             onEnd: s.settle,
           ),
-          Graph([(f.lightFlicker, Tone.aurora, 'Flicker factor')], s: s),
-          const SizedBox(height: 8),
-          const Quiet('3. Trend. The slow change of light: keep it, follow it smoothly, or hold one level.'),
-          Choice<String>(const {'none': 'Keep it', 'follow': 'Follow smoothly', 'level': 'One level'}, trend, (v) => _set('trend', v, end: true)),
-          if (trend == 'follow')
-            Dial(
-              label: 'Follows about',
-              value: num_(r['follow'], 12),
-              min: 2,
-              max: 200,
-              reset: 12,
-              show: (v) => '${v.round()} photos',
-              onChanged: (v) => _set('follow', v),
-              onEnd: s.settle,
-            ),
-          if (trend != 'none') Graph([(f.lightTrend, Tone.lamp, 'Trend factor')], s: s),
-          const SizedBox(height: 8),
-          const Quiet('4. Limit and colour.'),
-          Dial(
-            label: 'Largest change',
-            value: num_(r['limit'], 2.5),
-            min: 1.05,
-            max: 8,
-            reset: 2.5,
-            show: (v) => '${v.toStringAsFixed(2)}x',
-            onChanged: (v) => _set('limit', v),
-            onEnd: s.settle,
-          ),
-          Toggle('Each colour on its own', r['colour'] != false, (v) => _set('colour', v, end: true)),
-          const Quiet('On, it also evens out colour shifts. Off, only brightness changes.'),
-        ],
-      ]);
-    },
-  );
+        if (trend != 'none') Graph([(f.lightTrend, Tone.lamp, 'Trend factor')], s: s),
+        const SizedBox(height: 8),
+        const Quiet('4. Limit and colour.'),
+        Dial(
+          label: 'Largest change',
+          value: num_(r['limit'], 2.5),
+          min: 1.05,
+          max: 8,
+          reset: 2.5,
+          show: (v) => '${v.toStringAsFixed(2)}x',
+          onChanged: (v) => _set('limit', v),
+          onEnd: s.settle,
+        ),
+        Toggle('Each colour on its own', r['colour'] != false, (v) => _set('colour', v, end: true)),
+        const Quiet('On, it also evens out colour shifts. Off, only brightness changes.'),
+      ],
+    );
+  }
 }
 
 /// The measured band, drawn on a side view of the camera's sphere.
