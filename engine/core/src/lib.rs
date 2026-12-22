@@ -12,6 +12,7 @@ pub mod ingest;
 pub mod jpeg;
 pub mod lut;
 pub mod mp4tags;
+pub mod osv;
 pub mod overlay;
 pub mod pad;
 pub mod present;
