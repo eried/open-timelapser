@@ -1,0 +1,72 @@
+# Open Timelapser
+
+[![Latest release](https://img.shields.io/github/v/release/eried/timelapse-maker)](https://github.com/eried/timelapse-maker/releases)
+[![License](https://img.shields.io/github/license/eried/timelapse-maker)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/eried/timelapse-maker/total)](https://github.com/eried/timelapse-maker/releases)
+[![Donate](https://img.shields.io/badge/Donate-PayPal-00457C?logo=paypal&logoColor=white)](https://www.paypal.com/donate/?hosted_button_id=AEB2RPZHNRTKG)
+
+![Open Timelapser on a PC, steered with a phone](docs/main.jpg)
+
+Open-source app that turns a card full of photos, 360 or flat, into a steady timelapse, ready to post.
+
+The camera is *almost* still, the wind disagrees, and somebody always walks past with a headlamp (me). This fixes that. No ads, no accounts, no cloud, no subscriptions.
+
+## Features
+
+* **Steady.** Lines up photos that are *almost* aligned. Wind happens
+* **Bad photos out.** Finds the black frames, the headlights, and you walking past with a headlamp
+* **Look around.** Record the camera move with the mouse, a game controller, or by waving your phone like a crazy person
+* **Speed ramps.** Slow for the aurora, fast for the three hours of nothing
+* **Missing photos.** AI makes the ones the camera forgot. It runs on your PC, not in a cloud
+* **Star trails, clock, colours, music.** The fancy stuff
+* **Hide the mount.** What tripod?
+* **Export.** Vertical for the phone people, or the whole 360
+
+## Cameras
+
+| Status | Cameras |
+|---|---|
+| **Works** | DJI Osmo 360 II (`.OSV` clips straight from the card) · Insta360 X5 (stitched 360 JPGs) |
+| **Should work** | Any folder of JPGs, stitched 360 or flat |
+| **Not yet** | Insta360 `.insv` files |
+
+I only have these two. Yours does something weird? 👉 [open an issue](../../issues)
+
+## Download
+
+### Windows
+
+From [releases](../../releases):
+
+* `*-setup.exe`: the normal one
+* `*.zip`: unzip and run, no installing
+
+Windows may say it doesn't know me. We never met, it's fine: **More info → Run anyway**
+
+*Needs 64-bit Windows 10 (2004) or newer and a graphics card with DirectX 12*
+
+### Build it
+
+Needs [Rust](https://rustup.rs), [Flutter](https://flutter.dev) and Visual Studio with C++:
+
+```powershell
+tool\get_rife.ps1        # the AI part, optional
+tool\build_windows.ps1
+```
+
+## Roadmap
+
+- [x] Windows
+- [x] Phone as remote control (Android)
+- [x] Osmo 360 clips without DJI Studio
+- [ ] Microsoft Store
+- [ ] The whole app on Android
+- [ ] Mac
+- [ ] iPhone
+
+## Thanks
+
+* [RIFE](https://github.com/hzwer/ECCV2022-RIFE) and [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan), for the photos that never existed
+* The aurora, for showing up. Sometimes
+
+[Apache 2.0](LICENSE). Not affiliated with DJI or Insta360, I just own too many of their cameras.
