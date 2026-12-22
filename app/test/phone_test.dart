@@ -123,16 +123,23 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('home has one way in and the remote', (t) async {
+  testWidgets('home shows every way in, the timelapses below, and the remote', (t) async {
+    e.projects = [
+      {...FakeEngine.set(), 'name': 'First night', 'strip': <String>[], 'thumb': 'none.jpg'},
+    ];
+    for (final size in const [upright, small, sideways]) {
+      await start(t, size: size, open: false);
+      expect(find.text('Open folder'), findsOneWidget);
+      expect(find.text('Video or Osmo clip'), findsOneWidget);
+      // Either the cameras that are there, or how to connect one.
+      expect(find.byIcon(Icons.usb), findsWidgets);
+      expect(find.text('New'), findsNothing);
+      await t.scrollUntilVisible(find.text('First night'), 100, scrollable: find.byType(Scrollable).first);
+      expect(t.getTopLeft(find.text('Recent')).dy, lessThan(t.getTopLeft(find.text('First night')).dy));
+      expect(t.takeException(), isNull, reason: '$size');
+      await t.pumpWidget(const SizedBox());
+    }
     await start(t, open: false);
-    await t.tap(find.text('New'));
-    await t.pumpAndSettle();
-    expect(find.text('Folder of photos'), findsOneWidget);
-    expect(find.text('Video or Osmo clip'), findsOneWidget);
-    // Either the cameras that are there, or how to connect one.
-    expect(find.byIcon(Icons.usb), findsWidgets);
-    await t.binding.handlePopRoute();
-    await t.pumpAndSettle();
     await t.tap(find.byTooltip('Steer a computer'));
     await t.pumpAndSettle();
     expect(find.byType(ControllerHome), findsOneWidget);

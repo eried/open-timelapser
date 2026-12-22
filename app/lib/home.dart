@@ -110,37 +110,6 @@ class _HomeState extends State<Home> {
     if (await _allowed()) s.scan([d.path]);
   }
 
-  /// Everything a new timelapse can come from.
-  Future<void> _new() async {
-    final go = await showModalBottomSheet<VoidCallback>(
-      context: context,
-      backgroundColor: Tone.slate,
-      builder: (c) {
-        Widget row(IconData i, String name, String note, VoidCallback? f) => ListTile(
-          leading: Icon(i, color: f == null ? Tone.fog : Tone.lamp),
-          title: Text(name),
-          subtitle: Text(note, style: quiet),
-          enabled: f != null,
-          onTap: () => Navigator.pop(c, f),
-        );
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              row(Icons.folder_open, 'Folder of photos', 'On this phone', _pick),
-              row(Icons.movie_outlined, 'Video or Osmo clip', 'Turned into photos', _video),
-              for (final d in _cards) row(Icons.usb, d.name, 'Connected', () => _card(d)),
-              if (_cards.isEmpty) row(Icons.usb, 'Camera or card reader', 'Plug it into the USB-C port. If a camera asks, choose file transfer.', null),
-              const SizedBox(height: 10),
-            ],
-          ),
-        );
-      },
-    );
-    go?.call();
-  }
-
   /// The sets not opened before, and how many were.
   (List<Json>, int) _split(List<Json> all) {
     final ids = {for (final p in s.projects) p['id']};
@@ -229,34 +198,36 @@ class _HomeState extends State<Home> {
     ],
   ];
 
-  Widget _phone(BuildContext context) => Stack(
+  /// The same as on a computer: every way in at the top, the timelapses below.
+  Widget _phone(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
     children: [
-      ListView(
-        // The last project can be scrolled clear of the button.
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 96),
+      _header(context),
+      const SizedBox(height: 14),
+      Wrap(
+        spacing: 10,
+        runSpacing: 4,
         children: [
-          _header(context),
-          const SizedBox(height: 12),
-          for (final d in _cards) _phoneCard(d),
-          if (s.projects.isEmpty && s.sets == null && s.clips.isEmpty && !s.scanning)
-            Padding(
-              padding: const EdgeInsets.only(top: 40),
-              child: Text('Press New and pick a folder of timelapse photos, 360 or flat.', style: TextStyle(color: Tone.fog, fontSize: 15)),
-            ),
-          ..._lists(),
+          FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
+          OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Video or Osmo clip')),
         ],
       ),
-      Positioned(
-        right: 18,
-        bottom: 18,
-        child: FloatingActionButton.extended(
-          backgroundColor: Tone.lamp,
-          foregroundColor: onLamp,
-          onPressed: s.scanning ? null : _new,
-          icon: const Icon(Icons.add),
-          label: const Text('New'),
+      const SizedBox(height: 10),
+      for (final d in _cards) _phoneCard(d),
+      if (_cards.isEmpty)
+        Row(
+          children: [
+            Icon(Icons.usb, size: 18, color: Tone.fog),
+            const SizedBox(width: 10),
+            const Expanded(child: Quiet('Plug a camera or a card reader into the phone, and it shows up here. If the camera asks, choose file transfer.')),
+          ],
         ),
-      ),
+      if (s.projects.isEmpty && s.sets == null && s.clips.isEmpty && !s.scanning)
+        Padding(
+          padding: const EdgeInsets.only(top: 24),
+          child: Text('Open a folder of timelapse photos to begin, 360 or flat.', style: TextStyle(color: Tone.fog, fontSize: 15)),
+        ),
+      ..._lists(),
     ],
   );
 
