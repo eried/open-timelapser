@@ -58,7 +58,7 @@ void main() {
     await t.scrollUntilVisible(find.textContaining(name), 300, scrollable: find.byType(Scrollable).first);
     await wait(800);
     final row = find.ancestor(of: find.textContaining(name), matching: find.byType(Row)).first;
-    final make = find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Make photos'));
+    final make = find.descendant(of: row, matching: find.widgetWithText(OutlinedButton, 'Import and convert'));
     await t.ensureVisible(make);
     await wait(1000);
     await t.tap(make, warnIfMissed: false);
@@ -66,7 +66,7 @@ void main() {
     await snap('b-dialog');
 
     final started = DateTime.now();
-    await t.tap(find.widgetWithText(FilledButton, 'Make photos'));
+    await t.tap(find.widgetWithText(FilledButton, 'Import and convert'));
     await wait(15000);
     await snap('c-joining');
     final done = await until(() => find.byType(VideoImport).evaluate().isEmpty, 1800);

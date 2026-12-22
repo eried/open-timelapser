@@ -75,7 +75,7 @@ void main() {
     await t.tap(find.text('1 in 10'));
     await t.pump();
     expect(find.text('Makes 30 photos.'), findsOneWidget);
-    await t.tap(find.text('Make photos'));
+    await t.tap(find.text('Import and convert'));
     await t.pump();
     expect(e.made('import_video').single, {'op': 'import_video', 'path': r'C:\v\clip.mp4', 'every': 10});
     e.emit({'event': 'import_video', 'state': 'running', 'done': 30, 'total': 300});
@@ -86,8 +86,8 @@ void main() {
     expect(e.made('import_video_stop'), isNotEmpty);
     e.emit({'event': 'import_video', 'state': 'cancelled'});
     await t.pump();
-    expect(find.text('Make photos'), findsOneWidget);
-    await t.tap(find.text('Make photos'));
+    expect(find.text('Import and convert'), findsOneWidget);
+    await t.tap(find.text('Import and convert'));
     await t.pump();
     e.emit({'event': 'import_video', 'state': 'done', 'folder': r'C:\lib\clip'});
     await t.pumpAndSettle();
@@ -106,13 +106,13 @@ void main() {
     await t.pump();
     expect(find.text('Camera clips'), findsOneWidget);
     expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
-    await t.tap(find.widgetWithText(OutlinedButton, 'Make photos'));
+    await t.tap(find.widgetWithText(OutlinedButton, 'Import and convert'));
     await t.pumpAndSettle();
     expect(find.text('Osmo clip to 360 photos'), findsOneWidget);
     expect(find.textContaining('1,674 photos, one every 5 s, from 2026-09-24 22:06'), findsOneWidget);
     // Every photo of a camera clip is a timelapse photo, so all are kept unless asked.
     expect(find.text('Makes 1,674 photos.'), findsOneWidget);
-    await t.tap(find.widgetWithText(FilledButton, 'Make photos'));
+    await t.tap(find.widgetWithText(FilledButton, 'Import and convert'));
     await t.pump();
     expect(e.made('import_video').single, {'op': 'import_video', 'path': r'E:\DCIM\CAM_001\CAM_20260924220639_0012_D.OSV', 'every': 1});
     e.emit({'event': 'import_video', 'state': 'running', 'done': 30, 'total': 1674});
@@ -143,7 +143,7 @@ void main() {
     await t.tap(find.text('1 in 10'));
     await t.pump();
     expect(find.text('Needs about 1.8 GB, 5.0 GB free.'), findsOneWidget);
-    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Make photos')).onPressed, isNotNull);
+    expect(t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Import and convert')).onPressed, isNotNull);
     Navigator.of(t.element(find.byType(VideoImport))).pop();
     await t.pumpAndSettle();
     // An ordinary video: 3840 x 1920 photos at about 0.35 bytes a pixel.

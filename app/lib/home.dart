@@ -267,7 +267,7 @@ class _Clip extends StatelessWidget {
                 ],
               ),
             ),
-            OutlinedButton(onPressed: () => VideoImport.show(context, s, clip['path'] as String), child: const Text('Make photos')),
+            OutlinedButton(onPressed: () => VideoImport.show(context, s, clip['path'] as String), child: const Text('Import and convert')),
             const SizedBox(width: 14),
           ],
         ),
@@ -614,7 +614,7 @@ class _VideoImportState extends State<VideoImport> {
           TextButton(onPressed: () => widget.s.run('import_video_stop'), child: const Text('Stop'))
         else ...[
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-          if (_problem == null) FilledButton(onPressed: _start, child: const Text('Make photos')),
+          if (_problem == null) FilledButton(onPressed: _start, child: const Text('Import and convert')),
         ],
       ],
     );
