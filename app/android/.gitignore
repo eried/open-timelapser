@@ -8,6 +8,7 @@ GeneratedPluginRegistrant.java
 .cxx/
 # Built from engine/ by tool/build_android.sh
 /app/src/main/jniLibs/
+/app/src/main/assets/rife-v4.6/
 
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore

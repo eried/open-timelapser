@@ -32,6 +32,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // The AI in-betweener is started as a program, so it must lie on the phone as a file.
+    packaging { jniLibs { useLegacyPackaging = true } }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

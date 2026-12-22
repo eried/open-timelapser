@@ -46,6 +46,16 @@ pub fn ready_in(cache: &Path) -> impl Fn(usize) -> bool + '_ {
 /// The in-betweener, when it is installed.
 pub fn tool() -> Option<PathBuf> {
     static T: OnceLock<Option<PathBuf>> = OnceLock::new();
+    // On a phone it lies beside the engine, under a library's name.
+    #[cfg(target_os = "android")]
+    return T
+        .get_or_init(|| {
+            let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+            let own = maps.lines().filter_map(|l| l.split_whitespace().last()).find(|p| p.ends_with("/libotl.so"))?;
+            Some(Path::new(own).with_file_name("librife.so")).filter(|p| p.is_file())
+        })
+        .clone();
+    #[cfg(not(target_os = "android"))]
     T.get_or_init(|| {
         let exe = "rife-ncnn-vulkan.exe";
         let mut places = vec![];
@@ -100,11 +110,16 @@ pub fn run(mut c: std::process::Command, stop: &AtomicBool, limit: Duration) -> 
     }
 }
 
-pub fn rife(tool: PathBuf) -> Maker {
+/// `home` is the app's own folder, where a phone keeps the model.
+pub fn rife(tool: PathBuf, home: &Path) -> Maker {
+    let beside = tool.parent().unwrap_or(Path::new(".")).join("rife-v4.6");
+    let model = if beside.is_dir() { beside } else { home.join("rife-v4.6") };
     Arc::new(move |a: &Path, b: &Path, t: f32, out: &Path, stop: &AtomicBool| {
-        let model = tool.parent().unwrap_or(Path::new(".")).join("rife-v4.6");
         let mut c = std::process::Command::new(&tool);
         c.arg("-0").arg(a).arg("-1").arg(b).arg("-o").arg(out).arg("-m").arg(&model).arg("-s").arg(format!("{t}"));
+        // Phones' graphics chips refuse it, so there the processor does it.
+        #[cfg(target_os = "android")]
+        c.arg("-g").arg("-1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -140,7 +155,12 @@ pub fn plain(e: &anyhow::Error) -> String {
 /// Makes made picture `i` at full size from its two photos, then its preview.
 pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicBool) -> Result<()> {
     let (a, b, t) = made_of(i).context("not a made picture")?;
-    let (fa, fb) = (&set.files.get(a).context("no such photo")?.path, &set.files.get(b).context("no such photo")?.path);
+    let photo = |i: usize| -> Result<PathBuf> {
+        let f = set.files.get(i).context("no such photo")?;
+        // Whole photos are too much for a phone; the previews take it seconds.
+        Ok(if cfg!(target_os = "android") { crate::ingest::preview_path(cache, i) } else { f.path.clone() })
+    };
+    let (fa, fb) = (&photo(a)?, &photo(b)?);
     let full = file(cache, i, true);
     std::fs::create_dir_all(full.parent().unwrap())?;
     // Written under another name first, so a stopped run never leaves half a picture.
@@ -249,7 +269,7 @@ pub(crate) mod tests {
         };
         let s = set(vec![mk("a.jpg", 40), mk("b.jpg", 200)]);
         let i = made_id(0, 1, 0.5);
-        make(&rife(t), &d.path().join("cache"), &s, i, &AtomicBool::new(false)).unwrap();
+        make(&rife(t, Path::new(".")), &d.path().join("cache"), &s, i, &AtomicBool::new(false)).unwrap();
         let p = jpeg::decode(&std::fs::read(file(&d.path().join("cache"), i, false)).unwrap()).unwrap();
         assert_eq!((p.w, p.h), (256, 128));
     }

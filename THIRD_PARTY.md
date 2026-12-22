@@ -1,6 +1,6 @@
 # Third-party software shipped with Open Timelapser
 
-## rife-ncnn-vulkan and the RIFE v4.6 model (Windows app)
+## rife-ncnn-vulkan and the RIFE v4.6 model (Windows and Android apps)
 
 Makes the AI in-between pictures. Copied into `rife/` next to the app by
 `tool/get_rife.ps1` from the official release
@@ -10,3 +10,7 @@ Makes the AI in-between pictures. Copied into `rife/` next to the app by
 - RIFE (Real-Time Intermediate Flow Estimation) model: MIT License, Copyright (c) 2021 hzwer
   (<https://github.com/hzwer/ECCV2022-RIFE>).
 - `vcomp140.dll`: the Microsoft Visual C++ OpenMP runtime, as shipped in that release.
+- Android: `librife.so` is the same program, built from the official source of that release by
+  `tool/get_rife_android.sh`. It contains ncnn (BSD 3-Clause, Copyright (c) 2017 THL A29 Limited,
+  a Tencent company), libwebp (BSD 3-Clause, Copyright (c) 2010 Google Inc.) and glslang (BSD
+  3-Clause and others, Copyright (c) The Khronos Group Inc. and others).

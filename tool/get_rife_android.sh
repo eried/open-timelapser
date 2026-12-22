@@ -1,0 +1,19 @@
+#!/bin/sh
+# Builds the AI in-betweener (rife-ncnn-vulkan, MIT) for phones from its official source into
+# third_party/rife/android. Needs git and the Android SDK's CMake. tool/build_android.sh takes
+# it from there; without it the app has no AI pictures. The model comes from tool/get_rife.ps1.
+set -e
+cd "$(dirname "$0")/.."
+. tool/android_env.sh
+[ -f third_party/rife/rife-v4.6/flownet.bin ] || { echo "Run tool/get_rife.ps1 first, for the model."; exit 1; }
+work="$(mktemp -d)"
+git clone --quiet --depth 1 -b 20221029 https://github.com/nihui/rife-ncnn-vulkan "$work/src"
+git -C "$work/src" submodule --quiet update --init --recursive --depth 1
+cmake="$(ls -d "$sdk"/cmake/*/bin | sort -V | tail -1)"
+"$cmake/cmake$exe" -S "$work/src/src" -B "$work/b" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja$exe" \
+  -DCMAKE_TOOLCHAIN_FILE="${ndk}build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+"$cmake/cmake$exe" --build "$work/b"
+mkdir -p third_party/rife/android
+"$strip" -o third_party/rife/android/librife.so "$work/b/rife-ncnn-vulkan"
+rm -rf "$work"

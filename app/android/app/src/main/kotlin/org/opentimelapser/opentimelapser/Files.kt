@@ -51,6 +51,7 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
             "root" -> {
                 // Makes the app's folder on the shared storage, where a cable can bring files.
                 window.getExternalFilesDir(null)
+                model()
                 result.success(window.filesDir.path)
             }
             "movies" -> result.success(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Open Timelapser").path)
@@ -90,6 +91,20 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
                 result.success(null)
             }
             else -> result.notImplemented()
+        }
+    }
+
+    /** The AI model, put where the in-betweener can read it. */
+    private fun model() {
+        val dir = File(window.filesDir, "rife-v4.6")
+        for (name in window.assets.list("rife-v4.6").orEmpty()) {
+            val to = File(dir, name)
+            if (to.exists()) continue
+            dir.mkdirs()
+            // Under another name first, so a cut-off copy is never taken for the model.
+            val part = File(dir, "$name.part")
+            window.assets.open("rife-v4.6/$name").use { i -> part.outputStream().use { i.copyTo(it) } }
+            part.renameTo(to)
         }
     }
 

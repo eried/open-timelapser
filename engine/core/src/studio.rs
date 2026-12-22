@@ -135,6 +135,7 @@ impl Studio {
                 });
             }
         });
+        let maker = crate::ai::tool().map(|t| crate::ai::rife(t, &root));
         let i = Arc::new(Inner {
             root,
             gpu,
@@ -148,7 +149,7 @@ impl Studio {
             dome: Default::default(),
             export: Default::default(),
             importing: Default::default(),
-            maker: Mutex::new(crate::ai::tool().map(crate::ai::rife)),
+            maker: Mutex::new(maker),
             ai: Default::default(),
             making: Default::default(),
             me: OnceLock::new(),

@@ -570,9 +570,9 @@ fn pairs(_: &Path, _: u64, _: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Resu
 pub fn check(c: &Clip) -> Result<()> {
     #[cfg(target_os = "android")]
     {
-        let s = crate::ndk::streams(&c.path, "video/hevc")?;
-        let Some(&s) = s.first() else { bail!("This clip's lens videos could not be found.") };
-        if crate::ndk::Reader::open(&c.path, Some(s)).is_err() {
+        // One without videos is told about when it is read.
+        let s = crate::ndk::streams(&c.path, "video/hevc").unwrap_or_default();
+        if s.first().is_some_and(|s| crate::ndk::Reader::open(&c.path, Some(*s)).is_err()) {
             bail!("This phone's video chip can't read clips this large. Convert it with Open Timelapser on a computer, then bring the photos here.");
         }
     }
@@ -1159,14 +1159,6 @@ mod tests {
             fn cover(&mut self) -> Result<Rgb> {
                 self.0.cover()
             }
-        }
-        // An app has threads that answer the video service; a program from the command line has
-        // to ask for them, or two decoders at once wait for each other.
-        unsafe {
-            let lib = libc::dlopen(c"libbinder_ndk.so".as_ptr(), libc::RTLD_NOW);
-            let begin = libc::dlsym(lib, c"ABinderProcess_startThreadPool".as_ptr());
-            assert!(!begin.is_null());
-            std::mem::transmute::<*mut libc::c_void, extern "C" fn()>(begin)();
         }
         let (clip, small) = (std::env::var("OTL_OSV").unwrap(), PathBuf::from(std::env::var("OTL_SMALL").unwrap()));
         for every in [1, 5] {

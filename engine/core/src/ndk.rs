@@ -86,6 +86,21 @@ const FLEXIBLE: i32 = 0x7F42_0888;
 /// A coder that says nothing for this long has hung.
 const HUNG: Duration = Duration::from_secs(20);
 
+/// An app has threads that answer the video service. A program from the command line has to ask
+/// for them, or it waits forever; asking twice does nothing.
+fn answer() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let lib = libc::dlopen(c"libbinder_ndk.so".as_ptr(), libc::RTLD_NOW);
+        if !lib.is_null() {
+            let begin = libc::dlsym(lib, c"ABinderProcess_startThreadPool".as_ptr());
+            if !begin.is_null() {
+                std::mem::transmute::<*mut c_void, extern "C" fn()>(begin)();
+            }
+        }
+    });
+}
+
 fn cs(s: &str) -> CString {
     CString::new(s).unwrap()
 }
@@ -239,6 +254,7 @@ fn encoder(f: &Format) -> Result<Coder> {
 }
 
 fn video_encoder(s: &Spec) -> Result<Coder> {
+    answer();
     encoder(&video_format(s, NV12)).or_else(|_| encoder(&video_format(s, FLEXIBLE)))
 }
 
@@ -470,6 +486,7 @@ impl Drop for Writer {
 struct Extractor(*mut c::Extractor, File);
 impl Extractor {
     fn open(path: &Path) -> Result<Extractor> {
+        answer();
         let f = File::open(path).with_context(|| format!("{} could not be opened as a video.", path.display()))?;
         let len = f.metadata()?.len() as i64;
         let e = Extractor(unsafe { c::AMediaExtractor_new() }, f);

@@ -565,9 +565,11 @@ impl Painter {
             let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
             // The first picture is shown finished. Later ones don't wait for extras just switched on.
             r.eager = !first;
-            if ready && first {
-                r.prepare(&s, self.out.bgra());
-                // Another project may have been opened meanwhile; its first picture is not this one.
+            if ready {
+                if first {
+                    r.prepare(&s, self.out.bgra());
+                }
+                // Another project may have been opened meanwhile, and this is not a picture of it.
                 let st = self.link.0.lock().unwrap();
                 if st.fresh || st.scene.is_none() {
                     continue;
