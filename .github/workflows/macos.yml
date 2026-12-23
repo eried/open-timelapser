@@ -43,7 +43,8 @@ jobs:
       # Those that draw a lot need a real graphics card, so they run at home.
       - name: Engine tests
         working-directory: engine
-        run: cargo test --release --locked -p otl-core -- mac:: video_in opus
+        run: |
+          cargo test --release --locked -p otl-core -- mac:: video_in opus
 
       - name: App tests
         working-directory: app
