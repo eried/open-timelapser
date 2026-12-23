@@ -231,7 +231,8 @@ impl Out {
 
     /// Seconds of sound still to be heard.
     pub fn ahead(&self) -> f64 {
-        unsafe { c::otl_mac_ahead(self.0) } / RATE as f64
+        let pairs = unsafe { c::otl_mac_ahead(self.0) };
+        pairs / RATE as f64
     }
 
     /// Waits until there is room.
