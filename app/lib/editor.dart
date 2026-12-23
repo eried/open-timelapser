@@ -529,30 +529,43 @@ class _TransportState extends State<Transport> {
       builder: (context, st, _) {
         final slider = RateSlider(st.rate, s.setRate);
         return Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          padding: EdgeInsets.fromLTRB(onPhone ? 4 : 12, 0, onPhone ? 6 : 12, 8),
           child: Row(
             children: [
+              if (!narrow || onPhone) ...[
+                IconButton(
+                  tooltip: 'Back to the beginning (Home)',
+                  constraints: const BoxConstraints.tightFor(width: 34, height: 40),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => s.seekPhoto(s.model!.from.toDouble()),
+                  icon: Icon(Icons.skip_previous, color: Tone.fog, size: 19),
+                ),
+                const SizedBox(width: 4),
+              ],
               IconButton.filledTonal(
                 tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
                 style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
                 onPressed: s.togglePlay,
                 icon: Icon(st.playing ? Icons.pause : Icons.play_arrow),
               ),
-              if (!narrow || onPhone)
-                IconButton(
-                  tooltip: 'Back to the beginning (Home)',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => s.seekPhoto(s.model!.from.toDouble()),
-                  icon: Icon(Icons.skip_previous, color: Tone.snow, size: 24),
-                ),
-              SizedBox(width: onPhone ? 2 : 10),
+              const SizedBox(width: 10),
               // Where there is little room, the open slider takes the place of the rest.
               if (narrow && _open)
                 Expanded(child: slider)
               else ...[
-                Text('${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
-                if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
-                const Spacer(),
+                // Long times get smaller rather than push the rest out.
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      children: [
+                        Text('${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
+                        if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
+                      ],
+                    ),
+                  ),
+                ),
                 if (_open) SizedBox(width: 190, child: slider),
               ],
               Tooltip(

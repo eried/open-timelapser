@@ -1123,7 +1123,7 @@ class _MusicState extends State<_Music> {
 
   Future<void> _pick() async {
     final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
-    if (f != null) s.tool('song', 'Listening for the beat', {'path': f});
+    if (f != null) s.tool('song', 'Preparing', {'path': f});
   }
 
   void _set(Json v, {bool end = false}) {

@@ -195,11 +195,25 @@ void main() {
       expect(find.descendant(of: find.byType(Preview), matching: find.text('Aligning, 3 of 60')), findsOneWidget);
       expect(find.text('Aligning, 3 of 60'), findsOneWidget);
       if (size != sideways) {
+        expect(t.getCenter(find.byTooltip('Back to the beginning (Home)')).dx, lessThan(t.getCenter(find.byTooltip('Play (Space)')).dx));
         await t.tap(find.byTooltip('Back to the beginning (Home)'));
         expect(e.made('seek_photo').last['f'], 0.0);
       }
       expect(t.takeException(), isNull, reason: '$size');
       await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('the playback row fits with a long video, also while recording', (t) async {
+    for (final size in const [upright, small]) {
+      for (final flags in [0, 3]) {
+        e.now = Status(t: 700, duration: 1200, photo: 10, fov: 80, drawn: 1, rate: 0.25, flags: flags);
+        await start(t, size: size);
+        await t.pump(const Duration(milliseconds: 100));
+        expect(find.text('11:40.0 / 20:00.0'), findsOneWidget);
+        expect(t.takeException(), isNull, reason: '$size $flags');
+        await t.pumpWidget(const SizedBox());
+      }
     }
   });
 

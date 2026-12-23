@@ -260,7 +260,7 @@ class _PreviewState extends State<Preview> {
                   : null,
             ),
           ),
-        if (st.waiting ? 'Getting the song ready' : (onPhone ? s.working : null) case final doing?)
+        if (st.waiting ? 'Preparing' : (onPhone ? s.working : null) case final doing?)
           Positioned(
             top: 10,
             left: 8,
