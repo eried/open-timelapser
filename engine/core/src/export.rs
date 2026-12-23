@@ -437,8 +437,8 @@ pub(crate) mod tests {
             let out = self.dir.path().join("out/video.mp4");
             run(&self.gpu, &Job { project: &self.project, analysis: &self.analysis, cache: &cache, preset, size: None, out: &out, ai: false }, cancel, f)
         }
-        fn files(&self) -> usize {
-            std::fs::read_dir(self.dir.path().join("out")).map_or(0, |d| d.count())
+        fn files(&self) -> Vec<std::ffi::OsString> {
+            std::fs::read_dir(self.dir.path().join("out")).map_or(vec![], |d| d.map(|f| f.unwrap().file_name()).collect())
         }
     }
     #[cfg(target_os = "android")]
@@ -562,7 +562,7 @@ pub(crate) mod tests {
         for k in ["codec_name=h264", "width=1080", "height=1920", "avg_frame_rate=30/1", "nb_read_frames=60", "color_space=bt709"] {
             assert!(s.contains(k), "{k} missing in\n{s}");
         }
-        assert_eq!((r.frames, f.files()), (60, 1));
+        assert_eq!((r.frames, f.files().len()), (60, 1));
     }
 
     #[test]
@@ -622,7 +622,7 @@ pub(crate) mod tests {
         let stop = AtomicBool::new(false);
         let e = f.go(Preset::Vertical, &stop, &mut |n, _| stop.store(n > 3, Ordering::Relaxed)).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
-        assert_eq!(f.files(), 0);
+        assert!(f.files().is_empty(), "{:?}", f.files());
     }
 
     #[test]
@@ -632,7 +632,7 @@ pub(crate) mod tests {
         std::fs::remove_file(&gone).unwrap();
         let e = f.go(Preset::Vertical, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err();
         assert!(e.to_string().contains("is gone"), "{e:#}");
-        assert_eq!(f.files(), 0);
+        assert!(f.files().is_empty(), "{:?}", f.files());
         (0..12).for_each(|i| { f.project.decisions.insert(i, false); });
         assert!(f.go(Preset::Vertical, &AtomicBool::new(false), &mut |_, _| {}).unwrap_err().to_string().contains("No photos left"));
         // A path that cannot be written.

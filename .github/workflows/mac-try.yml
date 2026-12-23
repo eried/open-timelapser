@@ -22,5 +22,17 @@ jobs:
           rustup default 1.93.0
           # Homebrew has no ready-made FFmpeg for Intel Macs, so tests that need it fail there.
           command -v ffmpeg || [ "$(uname -m)" = x86_64 ] || brew install --quiet ffmpeg
-      - working-directory: engine
+      # Black pictures and coarse seams were seen on GitHub's Intel Mac: the same each time, or by chance?
+      - name: The same tests again and again
+        if: matrix.on == 'macos-15-intel'
+        working-directory: engine
+        run: |
+          cargo test --release --locked -p otl-core --no-run
+          for checks in 0 0 0 1 1; do
+            echo "##### Metal's checks: $checks"
+            MTL_DEBUG_LAYER=$checks cargo test --release --locked -p otl-core --lib -- --test-threads=1 leave_no_file stuck_in_betweener gap_look preview_plays_records gpu_matches_cpu 2>&1 | grep -vE "Compiling|Finished|Running" | cut -c1-400 | head -80
+          done
+      - name: All
+        if: matrix.on == 'macos-latest'
+        working-directory: engine
         run: cargo test --release --locked -p otl-core --no-fail-fast -- --test-threads=1

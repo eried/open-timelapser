@@ -20,6 +20,7 @@ static void say(char *why, NSError *e, NSString *otherwise) {
   AVAssetWriterInput *video, *audio;
   AVAssetWriterInputPixelBufferAdaptor *frames;
   CMAudioFormatDescriptionRef heard;
+  NSURL *path, *notes;
   int width, height, fps;
   int64_t sent, last;
 }
@@ -27,6 +28,7 @@ static void say(char *why, NSError *e, NSString *otherwise) {
 @implementation OtlWriter
 - (void)dealloc {
   if (heard) CFRelease(heard);
+  if (notes) [NSFileManager.defaultManager removeItemAtURL:notes error:nil];
 }
 @end
 
@@ -52,6 +54,10 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
     me->w = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:&e];
     if (!me->w) return say(why, e, @"no writer"), NULL;
     me->w.shouldOptimizeForNetworkUse = YES;
+    // Its temporary files would otherwise lie beside the video, and stay there after a failure.
+    me->path = url;
+    me->notes = [NSFileManager.defaultManager URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:url create:YES error:nil];
+    if (me->notes) me->w.directoryForTemporaryFiles = me->notes;
     NSMutableDictionary *coding = [@{AVVideoAverageBitRateKey : @(bitrate), AVVideoExpectedSourceFrameRateKey : @(fps)} mutableCopy];
     if (!hevc) coding[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;
     NSDictionary *set = @{
@@ -165,6 +171,7 @@ void otl_mac_writer_free(void *p) {
   @autoreleasepool {
     OtlWriter *me = CFBridgingRelease(p);
     if (me->w.status == AVAssetWriterStatusWriting) [me->w cancelWriting];
+    if (me->w.status != AVAssetWriterStatusCompleted) [NSFileManager.defaultManager removeItemAtURL:me->path error:nil];
   }
 }
 

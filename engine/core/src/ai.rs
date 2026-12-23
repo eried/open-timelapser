@@ -278,8 +278,10 @@ pub(crate) mod tests {
     }
 
     fn sleeper() -> std::process::Command {
-        let mut c = std::process::Command::new("ping");
-        c.args(["-n", "30", "127.0.0.1"]);
+        // Windows has no program that only waits.
+        let (name, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("sleep", &["30"]) };
+        let mut c = std::process::Command::new(name);
+        c.args(args);
         c
     }
 
