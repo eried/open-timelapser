@@ -1060,7 +1060,7 @@ class _Speed extends StatelessWidget {
               },
             });
           }),
-          if (on) Quiet(onPhone ? 'The playhead picks the point: move it, or tap a point in the lane.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more.'),
+          if (on) Quiet(onPhone ? 'Tap a point in the lane, or move the playhead. The first point also counts before it, the last one to the end.' : 'Drag points in the Timing lane. Double-click adds one, right-click shows more. The first point also counts before it, the last one to the end.'),
           const SizedBox(height: 6),
           if (!onPhone)
             SmallButton('Edit the points', () => showDialog<void>(context: context, builder: (_) => TimingEditor(s)), icon: Icons.edit_outlined)

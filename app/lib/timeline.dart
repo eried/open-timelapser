@@ -890,8 +890,10 @@ class _Lanes extends CustomPainter {
       final sp = num_(p['speed'], 1);
       final o = place(p);
       crowded ? paintDot(canvas, o) : paintMark(canvas, o, (p['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1);
-      final at = o + Offset(11, o.dy > 16 ? -15 : 4);
-      final room = at & Size(times(sp).length * 6.5, 13);
+      final wide = times(sp).length * 6.5;
+      // On the left of the mark where the right edge would cut it off.
+      final at = o + Offset(o.dx + 11 + wide > w ? -11 - wide : 11, o.dy > 16 ? -15 : 4);
+      final room = at & Size(wide, 13);
       if (taken.indexed.any((r) => r.$1 != i && r.$2.overlaps(room))) continue;
       taken.add(room);
       _write(canvas, times(sp), at, color: Tone.snow);

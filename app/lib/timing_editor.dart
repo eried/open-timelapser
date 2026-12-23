@@ -243,6 +243,9 @@ class NumberField extends StatefulWidget {
   final bool signed;
   final ValueChanged<double> onDone;
 
+  /// What can be typed where nothing is below zero.
+  static final only = [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))];
+
   @override
   State<NumberField> createState() => _NumberFieldState();
 }
