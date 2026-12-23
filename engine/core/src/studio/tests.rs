@@ -77,7 +77,12 @@ impl Rig {
     fn run(&self, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             self.studio.viewer().tick();
-            std::thread::sleep(Duration::from_micros(16_600));
+            let next = Instant::now() + Duration::from_micros(16_600);
+            // Short sleeps take four times as long on GitHub's Macs.
+            while cfg!(target_os = "macos") && Instant::now() < next {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     }
     /// Waits until pictures have come and stopped changing.

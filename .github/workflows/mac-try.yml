@@ -22,7 +22,7 @@ jobs:
           rustup default 1.93.0
           # Homebrew has no ready-made FFmpeg for Intel Macs, so tests that need it fail there.
           command -v ffmpeg || [ "$(uname -m)" = x86_64 ] || brew install --quiet ffmpeg
-      # Black pictures and coarse seams were seen on GitHub's Intel Mac: the same each time, or by chance?
+      # What failed on GitHub's Macs before. Without FFmpeg, song_is_added ends at "ffprobe is needed".
       - name: The same tests again and again
         if: matrix.on == 'macos-15-intel'
         working-directory: engine
@@ -30,7 +30,7 @@ jobs:
           cargo test --release --locked -p otl-core --no-run
           for checks in 0 0 1; do
             echo "##### Metal's checks: $checks"
-            MTL_DEBUG_LAYER=$checks cargo test --release --locked -p otl-core --lib -- --test-threads=1 leave_no_file stuck_in_betweener gap_look preview_plays_records gpu_matches_cpu every_edit the_song_is_heard 2>&1 | grep -vE "Compiling|Finished|Running" | cut -c1-400 | head -80
+            MTL_DEBUG_LAYER=$checks cargo test --release --locked -p otl-core --lib -- --test-threads=1 song_is preview_plays_records a_phone_records the_song_is_heard 2>&1 | grep -vE "Compiling|Finished|Running" | cut -c1-400 | head -80
           done
       - name: All
         if: matrix.on == 'macos-latest'

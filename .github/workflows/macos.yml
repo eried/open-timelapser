@@ -98,6 +98,9 @@ jobs:
           "$otl" scan photos
           "$otl" export photos 20260101 cache flat made/flat.mp4
           "$otl" export photos 20260101 cache vertical made/vertical.mp4
+          echo "{\"pace\": {\"length\": 8.0}, \"music\": {\"path\": \"$PWD/engine/core/testdata/tone.opus\"}}" > edit.json
+          "$otl" export photos 20260101 cache flat made/song.mp4 edit.json
+          afinfo made/song.mp4 || true
           ls -l made
           avmediainfo made/flat.mp4 | head -40 || true
 

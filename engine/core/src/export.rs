@@ -279,7 +279,9 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             Ok(v)
         })?;
         free.push((y, uv));
-        let s = sound_for(song.as_ref(), p.music.offset, n, total);
+        // The first picture brings the sound of the lead too.
+        let from = if n == 0 { 0 } else { n + LEAD };
+        let s = (from..=n + LEAD).filter(|k| *k < total).flat_map(|k| sound_for(song.as_ref(), p.music.offset, k, total)).collect();
         Ok(timed(&mut w.encoder, || tx.send((v, s))).is_ok())
     };
 
@@ -370,6 +372,10 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     }
     Ok((total, total as f64 / FPS as f64, begun.elapsed().as_secs_f64(), waits))
 }
+
+/// How many pictures the sound is ahead. A Mac takes no more pictures until it has the sound
+/// that goes beside them, and some more.
+const LEAD: u64 = if cfg!(target_os = "macos") { 2 * FPS as u64 } else { 0 };
 
 /// The piece of the song that belongs to picture `n`, fading out over the last second.
 fn sound_for(s: Option<&audio::Sound>, offset: f32, n: u64, total: u64) -> Vec<i16> {
@@ -607,13 +613,15 @@ pub(crate) mod tests {
     #[test]
     fn song_is_added() {
         let mut f = fixture(12);
-        f.project.pace = Pace::Length(1.5);
+        // Longer than the sound's lead on a Mac.
+        f.project.pace = Pace::Length(5.0);
         let wav = f.dir.path().join("s.wav");
         tone(&wav);
         f.project.music.path = Some(wav.to_string_lossy().into());
         let r = f.go(Preset::Planet, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         let s = probe(&r.path, "stream=codec_name,duration");
         assert!(s.contains("codec_name=aac") && s.contains("codec_name=h264"), "{s}");
+        assert!(s.lines().filter_map(|l| l.strip_prefix("duration=")?.parse::<f64>().ok()).all(|d| (d - 5.0).abs() < 0.1), "{s}");
     }
 
     #[test]

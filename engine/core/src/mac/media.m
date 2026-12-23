@@ -21,6 +21,8 @@ static void say(char *why, NSError *e, NSString *otherwise) {
   AVAssetWriterInputPixelBufferAdaptor *frames;
   CMAudioFormatDescriptionRef heard;
   NSURL *path, *notes;
+  // Sound that waits until the writer wants it.
+  NSMutableArray *sounds;
   int width, height, fps;
   int64_t sent, last;
 }
@@ -84,6 +86,7 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
                                    }];
     [me->w addInput:me->video];
     if (rate) {
+      me->sounds = [NSMutableArray new];
       AudioStreamBasicDescription d = pcm16(rate);
       CMAudioFormatDescriptionCreate(NULL, &d, 0, NULL, 0, NULL, NULL, &me->heard);
       me->audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
@@ -97,11 +100,20 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
   }
 }
 
+// Hands over as much of the waiting sound as the writer wants now.
+static bool hand_over(OtlWriter *me) {
+  while (me->sounds.count && me->audio.readyForMoreMediaData) {
+    if (![me->audio appendSampleBuffer:(__bridge CMSampleBufferRef)me->sounds[0]]) return false;
+    [me->sounds removeObjectAtIndex:0];
+  }
+  return true;
+}
+
+// The writer takes pictures and sound in turns, so sound goes in while a picture waits.
 static bool ready(OtlWriter *me, AVAssetWriterInput *to, char *why) {
-  for (int i = 0; i < 60000; i++) {
-    if (me->w.status != AVAssetWriterStatusWriting) break;
+  for (CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 60; CFAbsoluteTimeGetCurrent() < until; usleep(1000)) {
+    if (me->w.status != AVAssetWriterStatusWriting || !hand_over(me)) break;
     if (to.readyForMoreMediaData) return true;
-    usleep(1000);
   }
   say(why, me->w.error, @"the encoder stopped");
   return false;
@@ -132,14 +144,14 @@ bool otl_mac_picture(void *p, const uint8_t *nv12, int64_t n, char *why) {
 bool otl_mac_sound(void *p, const int16_t *pcm, int64_t count, int rate, char *why) {
   @autoreleasepool {
     OtlWriter *me = (__bridge OtlWriter *)p;
-    if (!ready(me, me->audio, why)) return false;
     CMBlockBufferRef b = NULL;
     size_t bytes = count * 4;
     CMSampleBufferRef s = NULL;
     OSStatus r = CMBlockBufferCreateWithMemoryBlock(NULL, NULL, bytes, NULL, NULL, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &b);
     if (!r) r = CMBlockBufferReplaceDataBytes(pcm, b, 0, bytes);
     if (!r) r = CMAudioSampleBufferCreateReadyWithPacketDescriptions(NULL, b, me->heard, count, CMTimeMake(me->sent, rate), NULL, &s);
-    bool ok = !r && [me->audio appendSampleBuffer:s];
+    if (!r) [me->sounds addObject:(__bridge id)s];
+    bool ok = !r && hand_over(me);
     if (s) CFRelease(s);
     if (b) CFRelease(b);
     if (!ok) say(why, me->w.error, @"some sound was refused");
@@ -152,6 +164,8 @@ bool otl_mac_finish(void *p, char *why) {
   @autoreleasepool {
     OtlWriter *me = (__bridge OtlWriter *)p;
     [me->video markAsFinished];
+    while (me->sounds.count)
+      if (!ready(me, me->audio, why)) return false;
     [me->audio markAsFinished];
     if (me->w.status == AVAssetWriterStatusWriting) {
       [me->w endSessionAtSourceTime:CMTimeMake(me->last + 1, me->fps)];
