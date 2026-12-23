@@ -91,6 +91,7 @@ class FakeEngine extends Engine {
         'sense': 0.5,
         'apart': 0.25,
         'tempo': [60.0, 180.0],
+        'own': 0.0,
       },
       'beat': <String, dynamic>{'mode': 'rush', 'every': 1, 'first': 0, 'slow': 0.44, 'fast': 2.6, 'burst': 0.7, 'early': 0.0},
     },

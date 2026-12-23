@@ -477,31 +477,59 @@ void main() {
     expect(find.text('song.oga'), findsOneWidget);
     // Only those under the video, which is 3.3 seconds long.
     expect(find.text('7 hits in this part of the song'), findsOneWidget);
-    expect(find.text('Rush on the beat'), findsNothing);
+    expect(find.byTooltip('What happens on the beat'), findsNothing);
     await press(find.text('Cut the speed to the song'));
     expect(music()['follow'], true);
-    await press(find.text('Every 4th'));
-    expect((music()['beat'] as Json)['every'], 4);
-    expect(find.text('Begin on beat'), findsOneWidget);
-    for (final (mode, shown) in const [('Pulse', 'Speed of the kick'), ('Switch on the beat', 'Slowest and fastest'), ('Rush on the beat', 'Length of a burst')]) {
-      await press(find.text(mode));
-      expect(find.text(shown), findsOneWidget, reason: mode);
-      expect(find.text('Early or late'), findsOneWidget);
+    Future<void> pick(String combo, String item) async {
+      await press(find.byTooltip(combo));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text(item).last);
+      await t.pumpAndSettle();
+      await t.tap(find.text(item).last);
+      await t.pumpAndSettle();
     }
-    await press(find.text('Tune'));
-    await press(find.text('Drums and bass'));
-    expect(find.text('30 Hz to 150 Hz'), findsOneWidget);
-    expect(find.text('At least this far apart'), findsOneWidget);
-    await press(find.text('Even beat'));
-    expect(find.text('Tempo between'), findsOneWidget);
+
+    Json beat() => music()['beat'] as Json;
+    expect(find.byTooltip('The beat it begins on'), findsNothing);
+    await pick('Which beats count', 'Every 4th');
+    await pick('The beat it begins on', 'From beat 3');
+    expect((beat()['every'], beat()['first']), (4, 2));
+    for (final name in const ['Rush by strength', 'Pulse', 'Switch', 'Stairs', 'Build up', 'Wave', 'Stop', 'Loudness', 'Rush']) {
+      await pick('What happens on the beat', name);
+      expect(find.byTooltip('The fastest speed'), findsOneWidget, reason: name);
+      expect(t.takeException(), isNull, reason: name);
+    }
+    expect(beat()['mode'], 'rush');
+    await pick('The slowest speed', 'Another speed');
+    await t.enterText(find.byType(EditableText).last, '3');
+    await t.tap(find.text('Set'));
+    await t.pumpAndSettle();
+    expect((beat()['slow'], beat()['fast']), (3.0, 3.0), reason: 'the fastest is never slower');
+    await pick('How long it lasts, of the way to the next beat', 'Lasts 30%');
+    await pick('Early or late', '0.10 s early');
+    expect((beat()['burst'], beat()['early']), (0.3, 0.1));
+
+    Json find_() => music()['find'] as Json;
+    await pick('Which sounds are listened to', 'Kick drum, 30 Hz to 100 Hz');
+    expect(find_()['range'], [30.0, 100.0]);
+    // One's own frequencies, typed.
+    await pick('Which sounds are listened to', 'My own frequencies');
+    await pick('The highest frequency', 'Another frequency');
+    await t.enterText(find.byType(EditableText).last, '950');
+    await t.tap(find.text('Set'));
+    await t.pumpAndSettle();
+    expect(find_()['range'], [30.0, 950.0]);
+    expect(find.text('To 950 Hz'), findsOneWidget);
+    await pick('How beats are found', 'Even beat');
     expect(find.text('7 beats in this part of the song, 120 a minute'), findsOneWidget);
-    expect(music()['find'], {
-      'hits': false,
-      'range': [30.0, 150.0],
-      'sense': 0.5,
-      'apart': 0.25,
-      'tempo': [60.0, 180.0],
-    });
+    // One's own tempo, in beats a minute or in hertz.
+    await pick('How beats are found', 'My own tempo');
+    await pick('Beats a second, in hertz', '1.5 Hz');
+    expect((find_()['hits'], find_()['own']), (false, 90.0));
+    expect(find.text('90 a minute'), findsOneWidget);
+    await pick('How beats are found', 'Every hit');
+    await pick('Seconds between two hits at least', '0.50 s apart');
+    expect((find_()['hits'], find_()['own'], find_()['apart']), (true, 0, 0.5));
     // Dragging the song to the left starts it later.
     await Scrollable.ensureVisible(t.element(find.byType(SongStrip)), alignment: 0.4);
     await t.pump();

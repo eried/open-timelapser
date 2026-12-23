@@ -124,8 +124,16 @@ void main() {
             }
           }
           if (k == PanelKind.speed) {
-            await t.scrollUntilVisible(find.text('Tune'), 80, scrollable: find.descendant(of: find.byType(SidePanel), matching: find.byType(Scrollable)).first);
-            await t.tap(find.text('Tune'));
+            await Scrollable.ensureVisible(t.element(find.byTooltip('How beats are found')), alignment: 0.1);
+            await Scrollable.ensureVisible(t.element(find.byTooltip('What happens on the beat')), alignment: 0.4);
+            await shoot(t, '${p.name}-$label-rhythm');
+            await t.tap(find.byTooltip('What happens on the beat'));
+            await t.pump();
+            await t.pump(const Duration(milliseconds: 200));
+            await shoot(t, '${p.name}-$label-patterns');
+            await t.tapAt(const Offset(4, 300));
+            await t.pump(const Duration(milliseconds: 300));
+            await Scrollable.ensureVisible(t.element(find.byTooltip('How beats are found')), alignment: 0.1);
             await shoot(t, '${p.name}-$label-music');
             await Scrollable.ensureVisible(t.element(find.byType(SongStrip)));
             await shoot(t, '${p.name}-$label-song');

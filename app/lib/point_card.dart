@@ -63,7 +63,7 @@ class PointCard extends StatelessWidget {
         void set(double v) => save([...list]..[i] = {...list[i], 'speed': v});
         return Combo<double>(
           tip: 'The speed from this point on',
-          label: Text(times(now), style: _chip),
+          label: Text(times(now), style: digitsAt13),
           lines: [
             for (final v in _speeds) (value: v, child: Text(times(v)), on: (v - now).abs() < 0.005),
             (value: -1, child: const Text('Another speed'), on: false),
@@ -168,8 +168,6 @@ Future<double?> askNumber(BuildContext context, String title, double now, {int d
   );
 }
 
-final _chip = digits.copyWith(fontSize: 13);
-
 class _Card extends StatefulWidget {
   const _Card(this.s, this.list, {required this.name, required this.eases, required this.save, required this.says, required this.add, this.value, this.below, this.here});
   final Session s;
@@ -270,7 +268,7 @@ class _CardState extends State<_Card> {
 
   Widget _which(int i, bool here) => Combo<int>(
     tip: 'Go to another ${widget.name}',
-    label: Text('${i + 1}/${list.length}', style: _chip.copyWith(color: here ? Tone.lamp : null)),
+    label: Text('${i + 1}/${list.length}', style: digitsAt13.copyWith(color: here ? Tone.lamp : null)),
     lines: [
       for (final (k, p) in list.indexed) (value: k, child: Text('${k + 1}.  photo ${num_(p['f']).round() + 1},  ${widget.says(p)}'), on: k == i),
     ],
@@ -296,7 +294,7 @@ class _CardState extends State<_Card> {
     final near = [for (var k = now - 3; k <= now + 3; k++) if (k == now || k >= lo && k <= hi) k];
     return Combo<int>(
       tip: 'The photo it is on',
-      label: Text('Photo ${now + 1}', style: _chip),
+      label: Text('Photo ${now + 1}', style: digitsAt13),
       lines: [
         if (!near.contains(head) && head >= lo && head <= hi) (value: head, child: Text('${head + 1}, at the playhead'), on: false),
         for (final k in near) (value: k, child: Text('${k + 1}'), on: k == now),

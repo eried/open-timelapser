@@ -560,10 +560,12 @@ pub struct Find {
     pub apart: f32,
     /// Between how many beats a minute an even beat is looked for.
     pub tempo: [f32; 2],
+    /// A tempo of one's own in beats a minute, whatever the song does. 0 is none.
+    pub own: f32,
 }
 impl Default for Find {
     fn default() -> Self {
-        Find { hits: true, range: [30.0, 16_000.0], sense: 0.5, apart: 0.25, tempo: [60.0, 180.0] }
+        Find { hits: true, range: [30.0, 16_000.0], sense: 0.5, apart: 0.25, tempo: [60.0, 180.0], own: 0.0 }
     }
 }
 
@@ -579,6 +581,16 @@ pub enum BeatMode {
     Loud,
     /// Steady, with a kick on the beat.
     Pulse,
+    /// Like `Rush`, as fast as the hit is strong.
+    Strong,
+    /// Nearly stands still on the beat, and rushes on.
+    Stop,
+    /// Faster and faster up to the beat, then back.
+    Build,
+    /// Glides up to each beat and down between them.
+    Wave,
+    /// A step faster on each of four beats, then from the start.
+    Stairs,
 }
 
 impl Music {
@@ -740,6 +752,7 @@ impl Project {
         u.find.tempo[0] = fix(u.find.tempo[0], 40.0, 235.0, 60.0);
         u.find.tempo[1] = fix(u.find.tempo[1], u.find.tempo[0] + 5.0, 240.0, 180.0);
         u.find.sense = fix(u.find.sense, 0.0, 1.0, 0.5);
+        u.find.own = if u.find.own > 0.0 { fix(u.find.own, 6.0, 600.0, 120.0) } else { 0.0 };
         u.find.apart = fix(u.find.apart, 0.05, 10.0, 0.25);
         u.find.range[0] = fix(u.find.range[0], 30.0, 12_000.0, 30.0);
         u.find.range[1] = fix(u.find.range[1], u.find.range[0] * 1.2, 16_000.0, 16_000.0);

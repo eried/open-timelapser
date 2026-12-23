@@ -1110,14 +1110,18 @@ class _Music extends StatefulWidget {
 
 /// How the song drives the speed.
 const musicModes = {
-  'rush': ('Rush on the beat', 'Short bursts on the beat, calm in between.'),
-  'steps': ('Switch on the beat', 'Fast for some beats, then slow, in blocks.'),
-  'loud': ('Follow how loud it is', 'Faster where the song is loud.'),
+  'rush': ('Rush', 'A short burst on each beat, calm in between.'),
+  'strong': ('Rush by strength', 'A burst on each beat, as fast as the hit is strong.'),
   'pulse': ('Pulse', 'Steady, with a small kick on each beat.'),
+  'steps': ('Switch', 'Fast and slow taking turns, in blocks.'),
+  'stairs': ('Stairs', 'A step faster on each of four beats, then from the start.'),
+  'build': ('Build up', 'Faster and faster up to the beat, then it lets go.'),
+  'wave': ('Wave', 'Glides up to each beat and down between them.'),
+  'stop': ('Stop', 'Nearly stands still on the beat, and rushes on.'),
+  'loud': ('Loudness', 'Faster where the song is loud.'),
 };
 
 class _MusicState extends State<_Music> {
-  bool _finding = false;
   Session get s => widget.s;
   Model get m => widget.m;
 
@@ -1134,7 +1138,32 @@ class _MusicState extends State<_Music> {
   void _beat(Json v, {bool end = false}) => _set({'beat': v}, end: end);
   void _find(Json v, {bool end = false}) => _set({'find': v}, end: end);
 
-  static String _early(double v) => v.abs() < 0.005 ? 'on the beat' : '${v.abs().toStringAsFixed(2)} s ${v > 0 ? 'early' : 'late'}';
+  static String _early(double v) => v.abs() < 0.005 ? 'On the beat' : '${v.abs().toStringAsFixed(2)} s ${v > 0 ? 'early' : 'late'}';
+
+  /// A number out of a few, or typed.
+  Widget _number(String tip, double now, List<double> some, String Function(double) show, ValueChanged<double> set, {String? ask, int digits = 0, String? suffix, double times = 1}) => Combo<double>(
+    tip: tip,
+    label: Text(show(now), style: digitsAt13),
+    lines: [
+      for (final v in some) (value: v, child: Text(show(v)), on: (v - now).abs() < 0.004 * math.max(1, now.abs())),
+      if (ask != null) (value: double.nan, child: Text(ask), on: false),
+    ],
+    onPicked: (v) async {
+      if (!v.isNaN) return set(v);
+      final typed = await askNumber(context, tip, now * times, digits: digits, suffix: suffix);
+      if (typed != null && typed > 0) set(typed / times);
+    },
+  );
+  Widget _one(String tip, String now, Map<String, String> all, ValueChanged<String> set, {String? says}) => Combo<String>(
+    tip: tip,
+    label: Text(says ?? all[now] ?? now, style: digitsAt13),
+    lines: [for (final e in all.entries) (value: e.key, child: Text(e.value), on: e.key == now)],
+    onPicked: set,
+  );
+  static Widget _line(List<Widget> all) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Wrap(spacing: 6, runSpacing: 6, children: all),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -1190,74 +1219,70 @@ class _MusicState extends State<_Music> {
     final on = m.music['follow'] == true;
     final b = m.music['beat'] as Json;
     final mode = b['mode'] as String;
-    final every = (b['every'] as num).toInt();
-    final slow = log2(num_(b['slow'], 0.44)), fast = log2(num_(b['fast'], 2.6));
+    final every = (b['every'] as num).toInt(), first = (b['first'] as num).toInt();
+    final slow = num_(b['slow'], 0.44), fast = num_(b['fast'], 2.6);
     return [
       Toggle('Cut the speed to the song', on, (v) => _set({'follow': v}, end: true)),
-      Quiet(on ? 'The Timing lane follows by itself. Change it by hand, and it is yours again.' : 'Makes the Timing lane from the song, and keeps it up to date.'),
-      if (on) ...[
-        Choice<String>({for (final e in musicModes.entries) e.key: e.value.$1}, mode, (v) => _beat({'mode': v}, end: true)),
-        Quiet(musicModes[mode]!.$2),
-        if (mode != 'loud') ...[
-          Choice<int>(const {1: 'Every beat', 2: 'Every 2nd', 4: 'Every 4th', 8: 'Every 8th'}, every, (v) => _beat({'every': v, 'first': 0}, end: true)),
-          if (every > 1)
-            Dial(
-              label: 'Begin on beat',
-              value: num_(b['first']) + 1,
-              min: 1,
-              max: every.toDouble(),
-              divisions: every - 1,
-              reset: 1,
-              show: (v) => '${v.round()}',
-              onChanged: (v) => _beat({'first': v.round() - 1}),
-              onEnd: s.settle,
+      if (!on)
+        const Quiet('Makes the Timing lane from the song, and keeps it up to date.')
+      else ...[
+        _line([
+          _one('What happens on the beat', mode, {for (final e in musicModes.entries) e.key: e.value.$1}, (v) => _beat({'mode': v}, end: true)),
+          if (mode != 'loud') ...[
+            Combo<int>(
+              tip: 'Which beats count',
+              label: Text(_nth(every), style: digitsAt13),
+              lines: [for (final v in const [1, 2, 3, 4, 6, 8, 16]) (value: v, child: Text(_nth(v)), on: v == every)],
+              onPicked: (v) => _beat({'every': v, 'first': 0}, end: true),
             ),
-        ],
-        if (mode == 'pulse')
-          Dial(
-            label: 'Speed of the kick',
-            value: fast.clamp(0, 3),
-            max: 3,
-            reset: log2(2.6),
-            show: (v) => times(exp2(v)),
-            onChanged: (v) => _beat({'fast': exp2(v), if (slow > v) 'slow': exp2(v)}),
-            onEnd: s.settle,
-          )
-        else ...[
-          const SizedBox(height: 6),
-          _row('Slowest and fastest', '${times(exp2(slow))} to ${times(exp2(fast))}'),
-          RangeSlider(
-            values: RangeValues(slow.clamp(-3, 3), fast.clamp(-3, 3)),
-            min: -3,
-            max: 3,
-            semanticFormatterCallback: (v) => times(exp2(v)),
-            onChanged: (v) => _beat({'slow': exp2(v.start), 'fast': exp2(v.end)}),
-            onChangeEnd: (_) => s.settle(),
-          ),
-        ],
-        if (mode == 'rush') Dial(label: 'Length of a burst', value: num_(b['burst'], 0.7), min: 0.1, max: 0.95, reset: 0.7, onChanged: (v) => _beat({'burst': v}), onEnd: s.settle),
-        Dial(
-          label: 'Early or late',
-          value: num_(b['early']).clamp(-0.5, 0.5),
-          min: -0.5,
-          max: 0.5,
-          reset: 0,
-          show: _early,
-          onChanged: (v) => _beat({'early': v.abs() < 0.015 ? 0.0 : v}),
-          onEnd: s.settle,
-        ),
+            if (every > 1)
+              Combo<int>(
+                tip: 'The beat it begins on',
+                label: Text('From beat ${first + 1}', style: digitsAt13),
+                lines: [for (var v = 0; v < every; v++) (value: v, child: Text('From beat ${v + 1}'), on: v == first)],
+                onPicked: (v) => _beat({'first': v}, end: true),
+              ),
+          ],
+          if (mode != 'pulse')
+            _number('The slowest speed', slow, const [0.13, 0.25, 0.33, 0.44, 0.5, 0.75, 1], (v) => 'Slow ${times(v)}', (v) => _beat({'slow': v, if (v > fast) 'fast': v}, end: true), ask: 'Another speed', digits: 2, suffix: 'x'),
+          _number('The fastest speed', fast, const [1, 1.5, 2, 2.6, 3, 4, 6, 8], (v) => 'Fast ${times(v)}', (v) => _beat({'fast': v, if (v < slow) 'slow': v}, end: true), ask: 'Another speed', digits: 2, suffix: 'x'),
+          if (const ['rush', 'strong', 'stop'].contains(mode))
+            _number('How long it lasts, of the way to the next beat', num_(b['burst'], 0.7), const [0.2, 0.3, 0.5, 0.7, 0.9], (v) => 'Lasts ${(v * 100).round()}%', (v) => _beat({'burst': v}, end: true), ask: 'Another length', suffix: '%', times: 100),
+          _number('Early or late', num_(b['early']), const [0.5, 0.3, 0.2, 0.1, 0.05, 0, -0.05, -0.1, -0.2, -0.3, -0.5], _early, (v) => _beat({'early': v}, end: true)),
+        ]),
+        Quiet('${musicModes[mode]!.$2} The Timing lane follows by itself. Change it by hand, and it is yours again.'),
       ],
     ];
   }
 
+  static String _nth(int n) => switch (n) {
+    1 => 'Every beat',
+    2 => 'Every 2nd',
+    3 => 'Every 3rd',
+    _ => 'Every ${n}th',
+  };
+
   /// Which frequencies are listened to, by what lives there.
-  static const _ranges = <String, (double, double)>{'Everything': (30, 16000), 'Drums and bass': (30, 150), 'Voices and melody': (200, 4000), 'Claps and hi-hats': (5000, 16000)};
+  static const _ranges = <String, (double, double)>{
+    'Everything': (30, 16000),
+    'Kick drum': (30, 100),
+    'Drums and bass': (30, 150),
+    'Guitar and piano': (150, 1200),
+    'Voices and melody': (200, 4000),
+    'Snare and claps': (1500, 7000),
+    'Hi-hats': (6000, 16000),
+  };
   static String _hz(double v) => v < 1000 ? '${v.round()} Hz' : '${(v / 1000).toStringAsFixed(v < 10000 ? 1 : 0)} kHz';
+
+  /// The user's own frequencies are being set.
+  bool _ownRange = false;
 
   /// How the beats are found.
   List<Widget> _beats() {
     final f = m.music['find'] as Json;
     final hits = f['hits'] == true;
+    final own = num_(f['own']);
+    final way = own > 0 ? 'own' : (hits ? 'hits' : 'even');
     final tempo = f['tempo'] as List, range = f['range'] as List;
     final (low, high) = (num_(range[0], 30), num_(range[1], 16000));
     final from = num_(m.music['offset']);
@@ -1266,86 +1291,58 @@ class _MusicState extends State<_Music> {
       for (final b in m.music['beats'] as List)
         if (num_(b) >= from && num_(b) <= from + m.duration) num_(b),
     ];
+    final what = way == 'hits' ? 'hit' : 'beat';
     var found = switch (at.length) {
-      0 => hits ? 'No hits in this part of the song' : 'No even beat in this part of the song',
-      1 => '1 ${hits ? 'hit' : 'beat'} in this part of the song',
-      final n => '$n ${hits ? 'hits' : 'beats'} in this part of the song',
+      0 => 'No ${way == 'even' ? 'even beat' : '${what}s'} in this part of the song',
+      1 => '1 $what in this part of the song',
+      final n => '$n ${what}s in this part of the song',
     };
-    if ((m.music['wave'] as List? ?? const []).isEmpty) found = 'Finding the beats';
-    if (at.length > 4 && !hits) {
+    if (at.length > 4 && way == 'even') {
       final gaps = [for (var i = 1; i < at.length; i++) at[i] - at[i - 1]]..sort();
       found += ', ${(60 / gaps[gaps.length ~/ 2]).round()} a minute';
     }
-    final name = _ranges.entries.where((e) => (e.value.$1 - low).abs() < 1 && (e.value.$2 - high).abs() < 1).firstOrNull?.key ?? '';
+    if ((m.music['wave'] as List? ?? const []).isEmpty) found = 'Finding the beats';
+    final named = _ranges.entries.where((e) => (e.value.$1 - low).abs() < 1 && (e.value.$2 - high).abs() < 1).firstOrNull?.key;
+    final name = _ownRange ? null : named;
+    void set(double a, double b) => _find({
+      'range': [a, math.max(a * 1.2, b)],
+    }, end: true);
     return [
-      Row(
-        children: [
-          Expanded(child: Text(found, style: quiet)),
-          const SizedBox(width: 8),
-          SmallButton('Tune', () => setState(() => _finding = !_finding), icon: _finding ? Icons.expand_less : Icons.expand_more),
-        ],
-      ),
-      if (_finding) ...[
-        const SizedBox(height: 6),
-        Choice<bool>(const {true: 'Every hit', false: 'Even beat'}, hits, (v) => _find({'hits': v}, end: true)),
-        Quiet(hits ? 'Marks each moment something is really hit, and nothing where it is quiet.' : 'Finds the tempo and marks it evenly, but only where it is heard.'),
-        Dial(label: 'How soft a hit may be', value: num_(f['sense'], 0.5), reset: 0.5, onChanged: (v) => _find({'sense': v}), onEnd: s.settle),
-        const Quiet('The green bars in the song are the hits. Those over the line count.'),
-        if (hits)
-          Dial(
-            label: 'At least this far apart',
-            value: num_(f['apart'], 0.25).clamp(0.05, 3),
-            min: 0.05,
-            max: 3,
-            reset: 0.25,
-            show: (v) => '${v.toStringAsFixed(2)} s',
-            onChanged: (v) => _find({'apart': v}),
-            onEnd: s.settle,
-          )
-        else ...[
-          const SizedBox(height: 6),
-          _row('Tempo between', '${num_(tempo[0]).round()} and ${num_(tempo[1]).round()} a minute'),
-          RangeSlider(
-            values: RangeValues(num_(tempo[0]).clamp(40, 240), num_(tempo[1]).clamp(40, 240)),
-            min: 40,
-            max: 240,
-            onChanged: (v) => _find({
-              'tempo': [v.start, math.max(v.start + 5, v.end)],
-            }),
-            onChangeEnd: (_) => s.settle(),
+      Quiet(found),
+      _line([
+        _one('How beats are found', way, const {'hits': 'Every hit', 'even': 'Even beat', 'own': 'My own tempo'}, (v) => _find({'hits': v == 'hits', 'own': v == 'own' ? 120 : 0}, end: true)),
+        if (way == 'hits') _number('Seconds between two hits at least', num_(f['apart'], 0.25), const [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 4], (v) => '${v.toStringAsFixed(2)} s apart', (v) => _find({'apart': v}, end: true), ask: 'Another time', digits: 2, suffix: 's'),
+        if (way == 'even')
+          Combo<(double, double)>(
+            tip: 'Between how many beats a minute',
+            label: Text('${num_(tempo[0]).round()} to ${num_(tempo[1]).round()} a minute', style: digitsAt13),
+            lines: [
+              for (final (a, b, t) in const [(60.0, 180.0, 'Any'), (40.0, 80.0, 'Slow'), (70.0, 130.0, 'Middle'), (110.0, 200.0, 'Fast'), (160.0, 240.0, 'Very fast')])
+                (value: (a, b), child: Text('$t, ${a.round()} to ${b.round()}'), on: a == num_(tempo[0]) && b == num_(tempo[1])),
+            ],
+            onPicked: (v) => _find({
+              'tempo': [v.$1, v.$2],
+            }, end: true),
           ),
-          const Quiet('Twice too fast or too slow? Move the range to where the tempo should be.'),
+        if (way == 'own') ...[
+          _number('Beats a minute', own, const [30, 60, 80, 90, 100, 110, 120, 128, 140, 160], (v) => '${_plain(v)} a minute', (v) => _find({'own': v}, end: true), ask: 'Another tempo', digits: 1),
+          _number('Beats a second, in hertz', own / 60, const [0.25, 0.5, 1, 1.5, 2, 3, 4], (v) => '${_plain(v)} Hz', (v) => _find({'own': v * 60}, end: true), ask: 'Another number', digits: 2, suffix: 'Hz'),
         ],
-        const SizedBox(height: 8),
-        _row('Listen to', '${_hz(low)} to ${_hz(high)}'),
-        const SizedBox(height: 4),
-        Choice<String>(
-          {for (final k in _ranges.keys) k: k},
-          name,
-          (k) => _find({
-            'range': [_ranges[k]!.$1, _ranges[k]!.$2],
-          }, end: true),
-        ),
-        RangeSlider(
-          values: RangeValues(log2(low).clamp(log2(30), log2(16000)), log2(high).clamp(log2(30), log2(16000))),
-          min: log2(30),
-          max: log2(16000),
-          semanticFormatterCallback: (v) => _hz(exp2(v)),
-          onChanged: (v) => _find({
-            'range': [exp2(v.start), math.max(exp2(v.start) * 1.2, exp2(v.end))],
-          }),
-          onChangeEnd: (_) => s.settle(),
-        ),
-      ],
+        _one('Which sounds are listened to', name ?? 'own', {for (final e in _ranges.entries) e.key: '${e.key}, ${_hz(e.value.$1)} to ${_hz(e.value.$2)}', 'own': 'My own frequencies'}, (k) {
+          setState(() => _ownRange = k == 'own');
+          if (k != 'own') set(_ranges[k]!.$1, _ranges[k]!.$2);
+        }, says: name ?? 'My own'),
+        if (name == null) ...[
+          _number('The lowest frequency', low, const [30, 60, 100, 200, 500, 1000, 2000, 5000], (v) => 'From ${_hz(v)}', (v) => set(v, high), ask: 'Another frequency', suffix: 'Hz'),
+          _number('The highest frequency', high, const [100, 200, 500, 1000, 2000, 4000, 8000, 16000], (v) => 'To ${_hz(v)}', (v) => set(math.min(low, v / 1.2), v), ask: 'Another frequency', suffix: 'Hz'),
+        ],
+      ]),
+      if (way != 'own') Dial(label: 'How soft a hit may be', value: num_(f['sense'], 0.5), reset: 0.5, onChanged: (v) => _find({'sense': v}), onEnd: s.settle),
+      Quiet(way == 'own' ? 'Your tempo runs through the whole song, placed where it meets most hits.' : 'The green bars in the song are the hits. Those over the line count.'),
     ];
   }
 
-  static Widget _row(String label, String value) => Row(
-    children: [
-      Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
-      Text(value, style: quiet.merge(digits)),
-    ],
-  );
+  static String _plain(double v) => v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
 }
 
 /// The part of the song under the video: its sound, what is hit, the beats, and the playhead.

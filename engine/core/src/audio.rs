@@ -389,7 +389,9 @@ pub fn beats(s: &Rises, how: &Find) -> (Vec<f32>, Vec<f32>) {
             short(x[at(i)..at(i + 1).min(x.len()).max(at(i) + 1)].iter().fold(0.0f32, |a, v| a.max(*v)))
         })
         .collect();
-    let found = if how.hits { hits(&x, floor(how.sense), how.apart) } else { steady(&x, floor(how.sense), how.tempo) };
+    let found = if how.own > 0.0 {
+        even(&x, how.own)
+    } else if how.hits { hits(&x, floor(how.sense), how.apart) } else { steady(&x, floor(how.sense), how.tempo) };
     (found.into_iter().map(|i| i as f32 / PER).collect(), drawn)
 }
 
@@ -408,6 +410,16 @@ fn hits(x: &[f32], floor: f32, apart: f32) -> Vec<usize> {
         }
     }
     kept.into_iter().collect()
+}
+
+/// A given tempo through the whole song, placed so that it meets as much as it can.
+fn even(x: &[f32], tempo: f32) -> Vec<usize> {
+    let step = 60.0 * PER / tempo;
+    let at = |from: usize| (0..).map(move |k| (from as f32 + k as f32 * step).round() as usize).take_while(|i| *i < x.len());
+    // A hit a moment beside it counts too.
+    let near = |i: usize| x[i.saturating_sub(1)..(i + 2).min(x.len())].iter().fold(0.0f32, |a, v| a.max(*v));
+    let from = (0..(step as usize).max(1)).map(|f| (at(f).map(near).sum::<f32>(), f)).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1))).map_or(0, |m| m.1);
+    at(from).collect()
 }
 
 /// An even beat. The tempo that fits the hits best is followed through the song, and left out
@@ -599,6 +611,10 @@ pub(crate) mod tests {
         let r = Rises::of(&Heard::of(&clicks(120.0, 20.0)));
         let count = |tempo| beats(&r, &Find { hits: false, tempo, sense: 0.9, ..Default::default() }).0.len() as i32;
         assert!((count([50.0, 70.0]) - 20).abs() <= 2, "{}", count([50.0, 70.0]));
+        // A tempo of one's own runs through everything, on the hits where it can.
+        let (b, _) = beats(&r, &Find { own: 60.0, ..Default::default() });
+        assert!((b.len() as i32 - 20).abs() <= 1 && b.windows(2).all(|w| (w[1] - w[0] - 1.0).abs() < 0.02), "{b:?}");
+        assert!(b.iter().all(|t| { let d = (t - 0.25).rem_euclid(0.5); d < 0.03 || d > 0.47 }), "{b:?}");
         // A beat that pauses, pauses.
         let r = Rises::of(&Heard::of(&sound(30.0, |t| if (10.0..20.0).contains(&t) { 0.0 } else { (-(t % 0.5) * 30.0).exp() * (t * 90.0 * 6.2832).sin() * 0.8 })));
         let (b, _) = beats(&r, &Find { hits: false, ..Default::default() });

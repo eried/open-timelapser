@@ -576,6 +576,9 @@ class _AtButton extends SingleChildLayoutDelegate {
   bool shouldRelayout(_AtButton o) => o.at != at || o.down != down || o.tall != tall;
 }
 
+/// The text of a combo.
+final digitsAt13 = digits.copyWith(fontSize: 13);
+
 /// A value, or an icon, that opens a list of others.
 class Combo<T> extends StatelessWidget {
   const Combo({super.key, required this.tip, required this.label, required this.lines, required this.onPicked, this.arrow = true, this.plain = false});
