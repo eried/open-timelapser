@@ -256,21 +256,13 @@ impl Drop for Out {
 mod tests {
     use super::*;
 
-    /// Needs FFmpeg to make the clip.
+    /// The clip is made up: one video gets brighter, the other darker.
     #[test]
     fn both_lens_videos_are_read_in_step() {
         let d = tempfile::tempdir().unwrap();
         // macOS does not know this ending by itself.
         let p = d.path().join("two.OSV");
-        let made = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=10:d=1.2,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128"])
-            .args(["-f", "lavfi", "-i", "color=black:s=256x256:r=10:d=1.2,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
-            .args(["-map", "0:v", "-map", "1:v", "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error", "-f", "mp4"])
-            .arg(&p)
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            return eprintln!("no ffmpeg here");
-        }
+        std::fs::write(&p, include_bytes!("../testdata/two_lenses.mp4")).unwrap();
         let mut seen = vec![];
         pairs(&p, 3, &mut |n, size, [a, b]| {
             assert_eq!((size, a.len(), b.len()), ((256, 256), 256 * 256 * 4, 256 * 256 * 4));

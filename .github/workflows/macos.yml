@@ -27,7 +27,7 @@ jobs:
       matrix:
         on: ${{ fromJSON(github.ref_type == 'tag' && '["macos-latest"]' || '["macos-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.on }}
-    timeout-minutes: 75
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:
@@ -41,7 +41,6 @@ jobs:
           rustup default 1.93.0
           git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-          command -v ffmpeg || brew install --quiet ffmpeg
 
       - name: AI in-betweens
         run: sh tool/get_rife.sh macos
