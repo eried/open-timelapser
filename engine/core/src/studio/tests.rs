@@ -374,15 +374,29 @@ fn the_song_is_heard_while_the_preview_plays() {
     assert!(n < 12 && t < 0.15, "{n} pieces heard, the picture at {t}");
     r.run(1.5);
     let (n, t) = (HEARD.load(Relaxed) as f64 / 100.0, r.studio.viewer().status().t);
-    assert!(t > 0.5 && n > t - 0.12 && n < t + 0.3, "{n} s heard, the picture at {t} s");
+    assert!(t > 0.1 && n > t - 0.12 && n < t + 0.3, "{n} s heard, the picture at {t} s");
     r.go(json!({"op": "play", "on": false}));
     r.still();
     let n = HEARD.load(Relaxed);
     r.run(0.5);
     assert_eq!(HEARD.load(Relaxed), n, "quiet while nothing plays");
-    r.go(json!({"op": "play", "on": true}));
-    r.run(1.0);
-    assert!(HEARD.load(Relaxed) > n + 50);
+    // Paused and started again at once, also together.
+    for pause in [0.0, 0.06] {
+        r.go(json!({"op": "play", "on": true}));
+        r.run(0.3);
+        r.go(json!({"op": "play", "on": false}));
+        r.run(pause);
+        r.go(json!({"op": "seek", "t": 0.0}));
+        r.go(json!({"op": "play", "on": true}));
+        while r.studio.viewer().status().waiting || r.studio.viewer().status().t == 0.0 {
+            assert!(Instant::now() < until + Duration::from_secs(20));
+            r.run(0.02);
+        }
+        let (n, t) = (HEARD.load(Relaxed) as f64 / 100.0, r.studio.viewer().status().t);
+        r.run(1.0);
+        let (heard, went) = (HEARD.load(Relaxed) as f64 / 100.0 - n, r.studio.viewer().status().t - t);
+        assert!(heard > went - 0.15, "{heard:.2} s heard while the picture went {went:.2} s");
+    }
     // Paused, and also when the screen no longer asks for pictures.
     r.go(json!({"op": "play", "on": false}));
     r.run(0.3);

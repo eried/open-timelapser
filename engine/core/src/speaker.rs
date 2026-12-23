@@ -152,7 +152,13 @@ fn run(l: &Link) {
         let mut v = Voice::default();
         let mut b = [0i16; PIECE * 2];
         loop {
-            let w = wanted(&l.0.lock().unwrap());
+            let w = {
+                let mut s = l.0.lock().unwrap();
+                let w = wanted(&s);
+                // Told at once, so a picture that starts again right now waits for the next opening.
+                s.open = w.is_some();
+                w
+            };
             let Some((song, n)) = w else {
                 v.fade(&mut b);
                 let _ = out.write(&b);
