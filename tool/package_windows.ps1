@@ -18,6 +18,8 @@ New-Item -ItemType Directory -Force $files, "$store\Assets" | Out-Null
 
 Copy-Item "$release\*" $files -Recurse -Exclude '*.exp', '*.lib', '*.pdb'
 Copy-Item "$root\LICENSE", "$root\THIRD_PARTY.md" $files
+# The phone's copy of the in-betweener lies next to the PC's.
+if (Test-Path "$files\rife\android") { Remove-Item "$files\rife\android" -Recurse }
 if (-not (Test-Path "$files\rife\rife-ncnn-vulkan.exe")) { throw 'The AI in-betweener is missing: run tool\get_rife.ps1 and build again.' }
 # The Visual C++ runtime goes along, so nothing else has to be installed.
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
