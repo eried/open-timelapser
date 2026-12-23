@@ -38,8 +38,8 @@ pub struct Rig {
 /// Where `dir` lands on the lens picture, and its angle from the axis in degrees.
 pub fn to_lens(l: &Lens, dir: V3) -> Option<([f32; 2], f32)> {
     let v = apply(&transpose(&turn(l)), dir);
-    let a = v[2].clamp(-1.0, 1.0).acos();
     let s = v[0].hypot(v[1]);
+    let a = s.atan2(v[2]);
     let r = l.f * a * (1.0 + l.k * a * a);
     let p = if s < 1e-9 { [l.cx, l.cy] } else { [l.cx + r * v[0] / s, l.cy - r * v[1] / s] };
     (p[0].is_finite() && p[1].is_finite()).then_some((p, a.to_degrees()))

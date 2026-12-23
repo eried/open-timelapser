@@ -24,8 +24,9 @@ const PI = 3.14159265358979;
 // Point on the lens picture, and the angle from its axis in degrees.
 fn to_lens(l: Lens, d: vec3f) -> vec3f {
   let v = vec3f(dot(l.m0.xyz, d), dot(l.m1.xyz, d), dot(l.m2.xyz, d));
-  let a = acos(clamp(v.z, -1.0, 1.0));
   let s = length(v.xy);
+  // acos would be coarse near the middle of the lens, more so on some graphics cards.
+  let a = atan2(s, v.z);
   let r = l.a.z * a * (1.0 + l.a.w * a * a);
   var p = l.a.xy;
   if (s >= 1e-9) { p = l.a.xy + r * vec2f(v.x, -v.y) / s; }

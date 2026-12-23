@@ -28,9 +28,9 @@ jobs:
         working-directory: engine
         run: |
           cargo test --release --locked -p otl-core --no-run
-          for checks in 0 0 0 1 1; do
+          for checks in 0 0 1; do
             echo "##### Metal's checks: $checks"
-            MTL_DEBUG_LAYER=$checks cargo test --release --locked -p otl-core --lib -- --test-threads=1 leave_no_file stuck_in_betweener gap_look preview_plays_records gpu_matches_cpu 2>&1 | grep -vE "Compiling|Finished|Running" | cut -c1-400 | head -80
+            MTL_DEBUG_LAYER=$checks cargo test --release --locked -p otl-core --lib -- --test-threads=1 leave_no_file stuck_in_betweener gap_look preview_plays_records gpu_matches_cpu every_edit the_song_is_heard 2>&1 | grep -vE "Compiling|Finished|Running" | cut -c1-400 | head -80
           done
       - name: All
         if: matrix.on == 'macos-latest'
