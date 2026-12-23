@@ -822,8 +822,9 @@ mod tests {
             for k in (0..self.clip.frames).step_by(every as usize) {
                 if let Some((at, out)) = &self.yank {
                     if k >= *at {
-                        for d in std::fs::read_dir(out)? {
-                            std::fs::remove_dir_all(d?.path())?;
+                        // The writers may put another photo in meanwhile.
+                        while let Some(d) = std::fs::read_dir(out)?.next() {
+                            let _ = std::fs::remove_dir_all(d?.path());
                         }
                     }
                 }

@@ -71,7 +71,7 @@ struct State {
     /// A project being left, and where its opening picture goes.
     farewell: Option<(Scene, PathBuf)>,
     /// A song read a moment ago, kept until its project comes to use it.
-    song: Option<(String, Arc<Vec<i16>>)>,
+    song: Option<(String, Arc<crate::audio::Song>)>,
     quit: bool,
     bench: Option<Vec<[f32; 2]>>,
     /// The last picture's shot, with its first layer only, and its width over height.
@@ -185,7 +185,7 @@ impl Viewer {
         })
     }
     /// Hands over a song that is about to be used, so it plays at once.
-    pub fn song(&self, path: String, song: Arc<Vec<i16>>) {
+    pub fn song(&self, path: String, song: Arc<crate::audio::Song>) {
         self.with(|s| s.song = Some((path, song)));
     }
     pub fn seek(&self, t: f64) {
@@ -502,7 +502,7 @@ impl Painter {
                 // An export needs the memory, and reads the song itself.
                 self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
                 // Picture and sound start together. Once running, nothing holds the picture up.
-                s.now.waiting = s.now.playing && !moving && !self.speaker.ready();
+                s.now.waiting = s.now.playing && !moving && !self.speaker.ready(music.offset.max(0.0) as f64 + s.now.t);
                 // The first picture after pressing play belongs to the old position.
                 if s.now.playing && !s.now.waiting && std::mem::replace(&mut moving, true) {
                     s.now.t += begun.duration_since(last).as_secs_f64().min(0.1) * s.now.rate as f64;

@@ -3,7 +3,7 @@
 //! The picture leads: it says where it is, and the sound follows, catching up a little at a
 //! time, or at once when the user jumps.
 
-use crate::audio::RATE;
+use crate::audio::{Heard, Song, RATE};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,8 @@ struct Now {
 #[derive(Default)]
 struct State {
     path: Option<String>,
-    song: Option<Arc<Vec<i16>>>,
+    /// Perhaps still being read.
+    song: Option<Arc<Song>>,
     /// The song can't be read, or nothing here plays sound. The picture goes on without.
     mute: bool,
     /// The speakers are running.
@@ -63,21 +64,22 @@ impl Speaker {
         drop(s);
         let Some(path) = path.map(String::from) else { return };
         self.begin();
+        let song = Arc::new(Song::default());
+        self.link.0.lock().unwrap().song = Some(song.clone());
         let l = self.link.clone();
         std::thread::spawn(move || {
             // A song that is gone is told about on export. The preview is just quiet.
-            let pcm = crate::audio::load(std::path::Path::new(&path)).map(|a| short(&a));
-            let mut s = l.0.lock().unwrap();
-            if s.path.as_ref() == Some(&path) && s.song.is_none() {
-                s.mute = pcm.is_err();
-                s.song = pcm.ok();
-                l.1.notify_all();
+            if song.read(std::path::Path::new(&path), &mut || l.1.notify_all()).is_err() {
+                let mut s = l.0.lock().unwrap();
+                if s.path.as_ref() == Some(&path) {
+                    s.mute = true;
+                }
             }
         });
     }
 
-    /// A song that was just read for its beats need not be read again.
-    pub fn give(&mut self, path: &str, song: Arc<Vec<i16>>) {
+    /// A song that is being read for its beats need not be read twice.
+    pub fn give(&mut self, path: &str, song: Arc<Song>) {
         let mut s = self.link.0.lock().unwrap();
         (s.path, s.song, s.mute) = (Some(path.into()), Some(song), false);
         drop(s);
@@ -91,11 +93,11 @@ impl Speaker {
         }
     }
 
-    /// Whether the picture may go on: the song is read and the speakers run, or there is
-    /// nothing to wait for.
-    pub fn ready(&self) -> bool {
+    /// Whether the picture may go on, `at` seconds into the song: enough of it is read and the
+    /// speakers run, or there is nothing to wait for.
+    pub fn ready(&self, at: f64) -> bool {
         let s = self.link.0.lock().unwrap();
-        s.path.is_none() || s.mute || s.song.is_some() && s.open
+        s.path.is_none() || s.mute || s.open && s.song.as_ref().is_some_and(|g| g.reaches(at))
     }
 
     /// The picture is at `song` seconds into the song, with `left` seconds of video to go.
@@ -117,13 +119,8 @@ impl Drop for Speaker {
     }
 }
 
-/// Half the memory, and all that speakers need.
-pub fn short(s: &crate::audio::Sound) -> Arc<Vec<i16>> {
-    Arc::new(s.pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect())
-}
-
 /// What is to be heard, or nothing.
-fn wanted(s: &State) -> Option<(Arc<Vec<i16>>, Now)> {
+fn wanted(s: &State) -> Option<(Arc<Song>, Now)> {
     let n = s.now.filter(|n| n.when.elapsed() < SILENT)?;
     Some((s.song.clone()?, n))
 }
@@ -173,7 +170,7 @@ fn run(l: &Link) {
                 continue;
             }
             let on = (n.when.elapsed().as_secs_f64() + out.ahead()) * n.rate;
-            v.fill(&song, n.song + on, n.left - on, n.rate, &mut b);
+            v.fill(&song.heard(), n.song + on, n.left - on, n.rate, &mut b);
             if out.write(&b).is_err() {
                 break;
             }
@@ -196,23 +193,23 @@ struct Voice {
 
 impl Voice {
     /// The next piece, for a picture that is `at` seconds into the song.
-    fn fill(&mut self, song: &[i16], at: f64, left: f64, rate: f64, to: &mut [i16]) {
+    fn fill(&mut self, song: &Heard, at: f64, left: f64, rate: f64, to: &mut [i16]) {
         let want = at * RATE as f64;
         let off = self.pos.map_or(f64::MAX, |p| want - p) / RATE as f64;
         let jump = off.abs() > FAR * rate.max(1.0);
         let mut p = if jump { want } else { self.pos.unwrap_or(want) };
         // Catches up by at most a hundredth, which nobody hears.
         let step = if jump { rate } else { rate * (1.0 + (off * 0.5).clamp(-0.01, 0.01)) };
-        let n = song.len() / 2;
         let from = self.last;
-        let get = |i: f64, c: usize| if i >= 0.0 && (i as usize) < n { song[i as usize * 2 + c] as f32 } else { 0.0 };
+        let get = |i: f64| if i >= 0.0 { song.pair(i as usize) } else { [0.0; 2] };
         let len = to.len() / 2;
         for (i, o) in to.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             // The same ending as in the finished video.
             let k = (left - i as f64 / RATE as f64 * rate).clamp(0.0, 1.0) as f32;
             let (a, t) = (p.floor(), (p - p.floor()) as f32);
+            let (one, two) = (get(a), get(a + 1.0));
             for c in 0..2 {
-                let mut x = (get(a, c) * (1.0 - t) + get(a + 1.0, c) * t) * k;
+                let mut x = (one[c] * (1.0 - t) + two[c] * t) * k;
                 if jump {
                     // No click where the sound jumps.
                     let m = i as f32 / len as f32;
@@ -411,8 +408,8 @@ pub mod tests {
     }
 
     /// A song whose loudness tells the place: one step per 10 ms.
-    fn ramp(seconds: usize) -> Vec<i16> {
-        (0..seconds * RATE as usize).flat_map(|i| [(i / PIECE) as i16; 2]).collect()
+    fn ramp(seconds: usize) -> Heard {
+        Heard::from((0..seconds * RATE as usize).flat_map(|i| [(i / PIECE) as i16; 2]).collect())
     }
 
     #[test]
@@ -437,7 +434,7 @@ pub mod tests {
 
     #[test]
     fn it_fades_at_the_end_and_is_quiet_outside_the_song() {
-        let song = vec![10_000i16; RATE as usize * 2 * 4];
+        let song = Heard::from(vec![10_000i16; RATE as usize * 2 * 4]);
         let mut v = Voice::default();
         let mut b = [0i16; PIECE * 2];
         v.fill(&song, 1.0, 5.0, 1.0, &mut b);

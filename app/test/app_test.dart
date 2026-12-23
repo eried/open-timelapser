@@ -462,6 +462,7 @@ void main() {
       'path': '/music/song.oga',
       'beats': [for (var i = 0; i < 40; i++) i * 0.5],
       'loud': [for (var i = 0; i < 200; i++) (i % 10) / 10],
+      'wave': [for (var i = 0; i < 400; i++) (i % 10) / 10],
     };
     await start(t);
     await panel(t, PanelKind.speed);

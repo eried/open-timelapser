@@ -1123,7 +1123,7 @@ class _MusicState extends State<_Music> {
 
   Future<void> _pick() async {
     final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
-    if (f != null) s.tool('song', 'Preparing', {'path': f});
+    if (f != null) s.tool('song', 'Finding the beats', {'path': f});
   }
 
   void _set(Json v, {bool end = false}) {
@@ -1271,6 +1271,7 @@ class _MusicState extends State<_Music> {
       1 => '1 ${hits ? 'hit' : 'beat'} in this part of the song',
       final n => '$n ${hits ? 'hits' : 'beats'} in this part of the song',
     };
+    if ((m.music['wave'] as List? ?? const []).isEmpty) found = 'Finding the beats';
     if (at.length > 4 && !hits) {
       final gaps = [for (var i = 1; i < at.length; i++) at[i] - at[i - 1]]..sort();
       found += ', ${(60 / gaps[gaps.length ~/ 2]).round()} a minute';

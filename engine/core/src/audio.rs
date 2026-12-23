@@ -3,6 +3,8 @@
 use crate::project::Find;
 use anyhow::{bail, Context, Result};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use symphonia::core::codecs::audio::{well_known::CODEC_ID_OPUS, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{probe::Hint, TrackType};
@@ -21,7 +23,101 @@ impl Sound {
     }
 }
 
+/// The whole song at once, for the sound track.
 pub fn load(path: &Path) -> Result<Sound> {
+    let mut pcm = vec![];
+    stream(path, &mut |b| pcm.extend_from_slice(b))?;
+    Ok(Sound { pcm })
+}
+
+/// A song as it is being read: whoever plays it can begin long before the end is there.
+#[derive(Default)]
+pub struct Song {
+    /// A second each.
+    blocks: RwLock<Vec<Arc<Vec<i16>>>>,
+    done: AtomicBool,
+}
+
+const BLOCK: usize = RATE as usize * 2;
+
+impl Song {
+    /// Reads the file. `begun` is called once, when the first second is there.
+    pub fn read(&self, path: &Path, begun: &mut dyn FnMut()) -> Result<()> {
+        let mut part: Vec<i16> = Vec::with_capacity(BLOCK);
+        let mut first = true;
+        let r = stream(path, &mut |b| {
+            for v in b {
+                part.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
+                if part.len() == BLOCK {
+                    self.blocks.write().unwrap().push(Arc::new(std::mem::replace(&mut part, Vec::with_capacity(BLOCK))));
+                    if std::mem::take(&mut first) {
+                        begun();
+                    }
+                }
+            }
+        });
+        if !part.is_empty() {
+            self.blocks.write().unwrap().push(Arc::new(part));
+        }
+        self.done.store(true, Ordering::Release);
+        if first && r.is_ok() {
+            begun();
+        }
+        r
+    }
+
+    /// Whether it can be played from here for a while.
+    pub fn reaches(&self, seconds: f64) -> bool {
+        self.done.load(Ordering::Acquire) || self.blocks.read().unwrap().len() as f64 > seconds + 2.0
+    }
+
+    /// What is there now.
+    pub fn heard(&self) -> Heard {
+        Heard { blocks: self.blocks.read().unwrap().clone() }
+    }
+}
+
+/// The part of a song that was read: stereo at 48 kHz, in whole numbers.
+#[derive(Clone, Default)]
+pub struct Heard {
+    blocks: Vec<Arc<Vec<i16>>>,
+}
+
+impl Heard {
+    #[cfg(test)]
+    pub fn of(s: &Sound) -> Heard {
+        Heard::from(s.pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect::<Vec<_>>())
+    }
+    #[cfg(test)]
+    pub fn from(v: Vec<i16>) -> Heard {
+        Heard { blocks: v.chunks(BLOCK).map(|c| Arc::new(c.to_vec())).collect() }
+    }
+
+    /// How many pairs there are.
+    pub fn len(&self) -> usize {
+        self.blocks.last().map_or(0, |l| ((self.blocks.len() - 1) * BLOCK + l.len()) / 2)
+    }
+
+    /// Left and right at a moment, silence outside the song.
+    #[inline]
+    pub fn pair(&self, i: usize) -> [f32; 2] {
+        let k = i * 2;
+        match self.blocks.get(k / BLOCK) {
+            Some(b) if k % BLOCK + 1 < b.len() => [b[k % BLOCK] as f32, b[k % BLOCK + 1] as f32],
+            _ => [0.0; 2],
+        }
+    }
+
+    /// Both together, from -1 to 1.
+    #[inline]
+    fn mono(&self, i: usize) -> f32 {
+        let [a, b] = self.pair(i);
+        (a + b) / 65536.0
+    }
+}
+
+/// Hands on the song piece by piece, as stereo at 48 kHz.
+fn stream(path: &Path, out: &mut dyn FnMut(&[f32])) -> Result<()> {
     let f = std::fs::File::open(path).with_context(|| format!("The song {} could not be opened.", path.display()))?;
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
@@ -33,24 +129,24 @@ pub fn load(path: &Path) -> Result<Sound> {
     let track = format.default_track(TrackType::Audio).context("This file has no sound.")?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("This file has no sound.")?;
-    let (mut raw, mut ch, mut rate) = (Vec::<f32>::new(), 0usize, 0u32);
+    let mut even = Even::default();
+    let mut raw = vec![];
     if params.codec == CODEC_ID_OPUS {
         let mut dec = crate::opus::Decoder::new(params.extra_data.as_deref().unwrap_or(&[]))?;
         while let Ok(Some(p)) = format.next_packet() {
             if p.track_id == id {
                 dec.feed(&p.data, &mut raw)?;
+                even.push(&raw, dec.channels, RATE, out);
+                raw.clear();
             }
         }
         dec.finish(&mut raw)?;
-        if raw.is_empty() {
-            bail!("This file has no sound.");
-        }
-        return Ok(Sound { pcm: resample(&raw, dec.channels, RATE) });
+        even.push(&raw, dec.channels, RATE, out);
+        return even.finish(out);
     }
     let mut dec = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, M4A, FLAC, OGG, Opus and WAV work."))?;
-    let mut part = Vec::new();
     loop {
         let p = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -63,39 +159,66 @@ pub fn load(path: &Path) -> Result<Sound> {
         }
         match dec.decode(&p) {
             Ok(b) => {
-                ch = b.spec().channels().count();
-                rate = b.spec().rate();
-                b.copy_to_vec_interleaved(&mut part);
-                raw.extend_from_slice(&part);
+                b.copy_to_vec_interleaved(&mut raw);
+                even.push(&raw, b.spec().channels().count(), b.spec().rate(), out);
             }
             Err(Error::IoError(_) | Error::DecodeError(_)) => {}
             Err(e) => bail!("The song could not be read: {e}"),
         }
     }
-    if ch == 0 || rate == 0 || raw.len() < ch {
-        bail!("This file has no sound.");
-    }
-    Ok(Sound { pcm: resample(&raw, ch, rate) })
+    even.finish(out)
 }
 
-fn resample(raw: &[f32], ch: usize, rate: u32) -> Vec<f32> {
-    let n = raw.len() / ch;
-    let out = (n as u64 * RATE as u64 / rate as u64) as usize;
-    let step = rate as f64 / RATE as f64;
-    let at = |i: usize, c: usize| raw[i.min(n - 1) * ch + c.min(ch - 1)];
-    (0..out)
-        .flat_map(|i| {
-            let p = i as f64 * step;
-            let (k, t) = (p as usize, p.fract() as f32);
-            [0, 1].map(|c| at(k, c) * (1.0 - t) + at(k + 1, c) * t)
-        })
-        .collect()
+/// Brings any sound to stereo at 48 kHz, piece by piece.
+#[derive(Default)]
+struct Even {
+    /// Pairs not used up yet.
+    held: Vec<[f32; 2]>,
+    /// Where between them the next one is taken.
+    at: f64,
+    any: bool,
+    made: Vec<f32>,
+}
+
+impl Even {
+    fn push(&mut self, raw: &[f32], ch: usize, rate: u32, out: &mut dyn FnMut(&[f32])) {
+        if ch == 0 || rate == 0 || raw.len() < ch {
+            return;
+        }
+        self.any = true;
+        self.held.extend(raw.chunks_exact(ch).map(|c| [c[0], c[1.min(ch - 1)]]));
+        self.made.clear();
+        while self.at + 1.0 < self.held.len() as f64 {
+            let (k, t) = (self.at as usize, self.at.fract() as f32);
+            let (a, b) = (self.held[k], self.held[k + 1]);
+            self.made.extend([a[0] * (1.0 - t) + b[0] * t, a[1] * (1.0 - t) + b[1] * t]);
+            self.at += rate as f64 / RATE as f64;
+        }
+        let used = (self.at as usize).min(self.held.len() - 1);
+        self.held.drain(..used);
+        self.at -= used as f64;
+        out(&self.made);
+    }
+
+    fn finish(self, out: &mut dyn FnMut(&[f32])) -> Result<()> {
+        if !self.any {
+            bail!("This file has no sound.");
+        }
+        out(self.held.last().unwrap());
+        Ok(())
+    }
 }
 
 /// How loud the song is 10 times a second, from 0 for its quiet parts to 1 for its loud ones.
-pub fn loudness(s: &Sound) -> Vec<f32> {
-    let step = (RATE / 10) as usize * 2;
-    let db: Vec<f32> = s.pcm.chunks(step).map(|c| 10.0 * (1e-9 + c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).log10()).collect();
+fn loudness(s: &Heard) -> Vec<f32> {
+    let (step, n) = ((RATE / 10) as usize, s.len());
+    let db: Vec<f32> = (0..n.div_ceil(step))
+        .map(|k| {
+            let c = k * step..((k + 1) * step).min(n);
+            let len = c.len() as f32;
+            10.0 * (1e-9 + c.map(|i| s.pair(i).iter().map(|v| (v / 32768.0).powi(2)).sum::<f32>() / 2.0).sum::<f32>() / len).log10()
+        })
+        .collect();
     if db.is_empty() {
         return vec![];
     }
@@ -179,9 +302,9 @@ impl Spectrum {
 }
 
 impl Rises {
-    pub fn of(s: &Sound) -> Rises {
+    pub fn of(s: &Heard) -> Rises {
         use rayon::prelude::*;
-        let n = s.pcm.len() / 2;
+        let n = s.len();
         let look = Spectrum::new();
         let mut heard: Vec<[f32; BANDS]> = (0..n / HOP + 1)
             .into_par_iter()
@@ -189,7 +312,7 @@ impl Rises {
                 let from = (f * HOP) as isize - WINDOW as isize / 2;
                 look.of(|i| {
                     let k = from + i as isize;
-                    if k < 0 || k as usize >= n { 0.0 } else { (s.pcm[k as usize * 2] + s.pcm[k as usize * 2 + 1]) * 0.5 }
+                    if k < 0 { 0.0 } else { s.mono(k as usize) }
                 })
             })
             .collect();
@@ -211,7 +334,10 @@ impl Rises {
                 })
             })
             .collect();
-        let mut wave: Vec<f32> = s.pcm.par_chunks(RATE as usize / DRAWN * 2).map(|c| c.iter().fold(0.0f32, |a, v| a.max(v.abs()))).collect();
+        let mut wave: Vec<f32> = {
+            let step = RATE as usize / DRAWN;
+            (0..n.div_ceil(step)).into_par_iter().map(|k| (k * step..(k + 1) * step).fold(0.0f32, |a, i| a.max(s.mono(i).abs()))).collect()
+        };
         let high = wave.iter().fold(1e-4f32, |a, v| a.max(*v));
         wave.iter_mut().for_each(|v| *v = short(*v / high));
         Rises { rise, loud: loudness(s), wave }
@@ -349,7 +475,7 @@ pub(crate) mod tests {
             let v = a * (i as f32 * 0.05).sin();
             [v, v]
         }).collect();
-        let l = loudness(&Sound { pcm });
+        let l = loudness(&Heard::of(&Sound { pcm }));
         assert_eq!(l.len(), 80);
         assert!(l[..30].iter().all(|v| *v < 0.1) && l[50..].iter().all(|v| *v > 0.9), "{l:?}");
     }
@@ -434,7 +560,7 @@ pub(crate) mod tests {
     #[test]
     fn hits_are_heard_and_silence_is_not() {
         let (plucks, drums) = ([13.1, 14.45, 17.9, 21.3, 26.05, 27.2], [16.2, 19.0, 23.7, 24.6, 30.3, 34.9]);
-        let r = Rises::of(&dream(&plucks, &drums));
+        let r = Rises::of(&Heard::of(&dream(&plucks, &drums)));
         let all = [&plucks[..], &drums[..]].concat();
         let (b, drawn) = beats(&r, &Find::default());
         let (found, wrong) = near(&b, &all);
@@ -460,7 +586,7 @@ pub(crate) mod tests {
     #[test]
     fn finds_the_beat() {
         for bpm in [84.0, 120.0, 140.0] {
-            let r = Rises::of(&clicks(bpm, 20.0));
+            let r = Rises::of(&Heard::of(&clicks(bpm, 20.0)));
             let gap = 60.0 / bpm;
             let real: Vec<f32> = (0..(19.75 / gap) as usize + 1).map(|i| 0.25 + i as f32 * gap).collect();
             for hits in [true, false] {
@@ -470,11 +596,11 @@ pub(crate) mod tests {
             }
         }
         // Half and double the tempo.
-        let r = Rises::of(&clicks(120.0, 20.0));
+        let r = Rises::of(&Heard::of(&clicks(120.0, 20.0)));
         let count = |tempo| beats(&r, &Find { hits: false, tempo, sense: 0.9, ..Default::default() }).0.len() as i32;
         assert!((count([50.0, 70.0]) - 20).abs() <= 2, "{}", count([50.0, 70.0]));
         // A beat that pauses, pauses.
-        let r = Rises::of(&sound(30.0, |t| if (10.0..20.0).contains(&t) { 0.0 } else { (-(t % 0.5) * 30.0).exp() * (t * 90.0 * 6.2832).sin() * 0.8 }));
+        let r = Rises::of(&Heard::of(&sound(30.0, |t| if (10.0..20.0).contains(&t) { 0.0 } else { (-(t % 0.5) * 30.0).exp() * (t * 90.0 * 6.2832).sin() * 0.8 })));
         let (b, _) = beats(&r, &Find { hits: false, ..Default::default() });
         assert!(b.iter().filter(|t| (11.5..18.5).contains(*t)).count() == 0 && b.len() > 30, "{b:?}");
     }
@@ -483,7 +609,7 @@ pub(crate) mod tests {
     fn a_long_song_is_heard_quickly() {
         let s = clicks(100.0, 240.0);
         let t = std::time::Instant::now();
-        let r = Rises::of(&s);
+        let r = Rises::of(&Heard::of(&s));
         let listened = t.elapsed();
         let t = std::time::Instant::now();
         for hits in [true, false] {
@@ -494,8 +620,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_song_can_be_played_while_it_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("tone.oga");
+        std::fs::write(&p, include_bytes!("../testdata/tone.opus")).unwrap();
+        let s = Song::default();
+        assert!(!s.reaches(0.0) && s.heard().len() == 0);
+        let mut begun = 0;
+        s.read(&p, &mut || {
+            begun += 1;
+            assert!((RATE as usize..RATE as usize + 100).contains(&s.heard().len()), "after a second");
+        })
+        .unwrap();
+        // Piece by piece it is the same song as at once.
+        let all = load(&p).unwrap();
+        assert_eq!((begun, s.reaches(1e6), s.heard().len()), (1, true, all.pcm.len() / 2));
+        assert!(all.pcm.as_chunks::<2>().0.iter().enumerate().all(|(i, c)| (s.heard().pair(i)[1] / 32767.0 - c[1]).abs() < 1e-3));
+        assert_eq!(s.heard().pair(1 << 40), [0.0; 2]);
+    }
+
+    #[test]
+    fn other_rates_come_out_the_same_however_they_are_cut() {
+        let raw: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.05).sin()).collect();
+        let run = |cut: usize| {
+            let (mut e, mut v) = (Even::default(), vec![]);
+            raw.chunks(cut).for_each(|c| e.push(c, 1, 44_100, &mut |b| v.extend_from_slice(b)));
+            e.finish(&mut |b| v.extend_from_slice(b)).unwrap();
+            v
+        };
+        let whole = run(44_100);
+        assert!((whole.len() as i32 / 2 - 48_000).abs() < 3, "{}", whole.len());
+        for cut in [1, 7, 1024] {
+            let v = run(cut);
+            assert!(v.len() == whole.len() && v.iter().zip(&whole).all(|(a, b)| (a - b).abs() < 1e-3), "{cut}");
+        }
+    }
+
+    #[test]
     fn silence_has_no_beat() {
-        assert!([true, false].iter().all(|hits| beats(&Rises::of(&Sound { pcm: vec![0.0; 96000 * 10] }), &Find { hits: *hits, ..Default::default() }).0.is_empty()));
+        assert!([true, false].iter().all(|hits| beats(&Rises::of(&Heard::of(&Sound { pcm: vec![0.0; 96000 * 10] })), &Find { hits: *hits, ..Default::default() }).0.is_empty()));
     }
 
     #[test]
