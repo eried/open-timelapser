@@ -500,9 +500,14 @@ pub(crate) mod tests {
             let k = if i >= 5 { 1.0 } else { 0.0 };
             let pose = Pose::new(3.0 * k, 9.0 * k, 0.2 * i as f32);
             let f = crate::synth::frame_through(&Scene { pose, ..Default::default() }, crate::rot::Span::window(92.0, 1280, 720), 1280, 720);
-            std::fs::write(dir.path().join(format!("a{i:03}.jpg")), jpeg::encode(&f.px, f.w, f.h, 95).unwrap()).unwrap();
+            let p = dir.path().join(format!("a{i:03}.jpg"));
+            std::fs::write(&p, jpeg::encode(&f.px, f.w, f.h, 95).unwrap()).unwrap();
+            // Evenly apart however long this takes, or they would be two series.
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 5);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
         }
         let set = scan(&[dir.path().to_path_buf()]).remove(0);
+        assert_eq!(set.files.len(), 10);
         let a = ingest::run(&set, &dir.path().join("cache"), &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert!((a.fov - 92.0).abs() < 2.5, "{}", a.fov);
         assert!(a.matches.iter().all(|m| m.unwrap().conf > 0.8), "{:?}", a.matches);
