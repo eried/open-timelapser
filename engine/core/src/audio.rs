@@ -1,6 +1,6 @@
 //! Reads songs, for the sound track and for finding beats.
 
-use crate::project::{Find, Hear};
+use crate::project::Find;
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 use symphonia::core::codecs::audio::{well_known::CODEC_ID_OPUS, AudioDecoderOptions};
@@ -109,130 +109,232 @@ pub fn loudness(s: &Sound) -> Vec<f32> {
     soft.iter().map(|v| ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0)).collect()
 }
 
+/// Between two looks at the song: 11 ms.
 const HOP: usize = 512;
+const WINDOW: usize = 2048;
+/// Frequencies are heard in this many steps, evenly spaced to the ear.
+const BANDS: usize = 40;
+pub const LOWEST: f32 = 30.0;
+pub const HIGHEST: f32 = 16_000.0;
+const PER: f32 = RATE as f32 / HOP as f32;
+/// Values a second kept for drawing the song.
+pub const DRAWN: usize = 20;
 
-/// What is needed to find the beats of a song, small enough to keep: how much the sound rises
-/// at each moment, everything and by pitch, and how loud it is.
+/// What was heard in a song, small enough to keep: where sound begins, by frequency.
 pub struct Rises {
-    all: Vec<f32>,
-    low: Vec<f32>,
-    high: Vec<f32>,
+    /// For each moment, how much each band rises above what was there just before.
+    rise: Vec<[f32; BANDS]>,
+    /// How loud it is, 10 times a second.
     pub loud: Vec<f32>,
+    /// The shape of the sound itself, for drawing.
+    pub wave: Vec<f32>,
+}
+
+/// The strength of each frequency of a piece of sound. A plain fast Fourier transform.
+struct Spectrum {
+    turn: Vec<[f32; 2]>,
+    shape: Vec<f32>,
+    /// Which results belong to each band.
+    bands: [(usize, usize); BANDS],
+}
+
+fn band_at(hz: f32) -> f32 {
+    (hz / LOWEST).ln() / (HIGHEST / LOWEST).ln() * BANDS as f32
+}
+
+impl Spectrum {
+    fn new() -> Spectrum {
+        let tau = std::f32::consts::TAU;
+        let edge = |b: usize| LOWEST * (HIGHEST / LOWEST).powf(b as f32 / BANDS as f32) * WINDOW as f32 / RATE as f32;
+        Spectrum {
+            turn: (0..WINDOW / 2).map(|i| { let (s, c) = (-tau * i as f32 / WINDOW as f32).sin_cos(); [c, s] }).collect(),
+            shape: (0..WINDOW).map(|i| 0.5 - 0.5 * (tau * i as f32 / WINDOW as f32).cos()).collect(),
+            // The lowest bands are narrower than what can be told apart, so each has at least one.
+            bands: std::array::from_fn(|b| { let a = edge(b).round() as usize; (a, (edge(b + 1).round() as usize).max(a + 1)) }),
+        }
+    }
+
+    fn of(&self, piece: impl Fn(usize) -> f32) -> [f32; BANDS] {
+        let bits = WINDOW.trailing_zeros();
+        let mut v = [[0.0f32; 2]; WINDOW];
+        for i in 0..WINDOW {
+            v[i.reverse_bits() >> (usize::BITS - bits)][0] = piece(i) * self.shape[i];
+        }
+        let mut half = 1;
+        while half < WINDOW {
+            let step = WINDOW / 2 / half;
+            for block in v.chunks_exact_mut(half * 2) {
+                let (a, b) = block.split_at_mut(half);
+                for k in 0..half {
+                    let [c, s] = self.turn[k * step];
+                    let t = [b[k][0] * c - b[k][1] * s, b[k][0] * s + b[k][1] * c];
+                    b[k] = [a[k][0] - t[0], a[k][1] - t[1]];
+                    a[k] = [a[k][0] + t[0], a[k][1] + t[1]];
+                }
+            }
+            half *= 2;
+        }
+        self.bands.map(|(a, b)| v[a..b].iter().map(|x| x[0] * x[0] + x[1] * x[1]).sum::<f32>().sqrt())
+    }
 }
 
 impl Rises {
     pub fn of(s: &Sound) -> Rises {
-        let (mut lp, mut soft, mut prev) = (0.0f32, 0.0f32, [0.0f32; 3]);
-        let n = s.pcm.len() / 2 / HOP + 1;
-        let mut r = Rises { all: Vec::with_capacity(n), low: Vec::with_capacity(n), high: Vec::with_capacity(n), loud: loudness(s) };
-        for c in s.pcm.chunks(HOP * 2) {
-            let mut sum = [0.0f32; 3];
-            for p in c.as_chunks::<2>().0 {
-                let v = (p[0] + p[1]) * 0.5;
-                // Below about 150 Hz, and above about 3000 Hz.
-                lp += (v - lp) * 0.02;
-                soft += (v - soft) * 0.33;
-                sum[0] += lp * lp;
-                sum[1] += v * v;
-                sum[2] += (v - soft) * (v - soft);
-            }
-            let e = sum.map(|v| (1e-4 + v / HOP as f32).ln());
-            let up = |i: usize| (e[i] - prev[i]).max(0.0);
-            // The bass counts on its own too.
-            r.all.push(up(0) + up(1));
-            r.low.push(up(0));
-            r.high.push(up(2));
-            prev = e;
+        use rayon::prelude::*;
+        let n = s.pcm.len() / 2;
+        let look = Spectrum::new();
+        let mut heard: Vec<[f32; BANDS]> = (0..n / HOP + 1)
+            .into_par_iter()
+            .map(|f| {
+                let from = (f * HOP) as isize - WINDOW as isize / 2;
+                look.of(|i| {
+                    let k = from + i as isize;
+                    if k < 0 || k as usize >= n { 0.0 } else { (s.pcm[k as usize * 2] + s.pcm[k as usize * 2 + 1]) * 0.5 }
+                })
+            })
+            .collect();
+        // Measured against the loudest parts of this song, and on a scale more like the ear's:
+        // what is nearly silent there stays nearly nothing.
+        let mut tops: Vec<f32> = heard.par_iter().map(|b| b.iter().fold(0.0, |a: f32, v| a.max(*v))).collect();
+        tops.sort_by(f32::total_cmp);
+        let top = tops[(tops.len() - 1) * 98 / 100].max(1.0);
+        heard.par_iter_mut().for_each(|b| b.iter_mut().for_each(|v| *v = (1.0 + 100.0 * *v / top).ln()));
+        let rise = (0..heard.len())
+            .into_par_iter()
+            .map(|f| {
+                // The file being cut off at its end is no hit.
+                let Some(old) = f.checked_sub(2).filter(|_| f * HOP + WINDOW / 2 < n) else { return [0.0; BANDS] };
+                // Compared with the bands beside it too, so a voice that wavers is no hit.
+                std::array::from_fn(|b| {
+                    let before = heard[old][b.saturating_sub(1)..(b + 2).min(BANDS)].iter().fold(0.0f32, |a, v| a.max(*v));
+                    (heard[f][b] - before).max(0.0)
+                })
+            })
+            .collect();
+        let mut wave: Vec<f32> = s.pcm.par_chunks(RATE as usize / DRAWN * 2).map(|c| c.iter().fold(0.0f32, |a, v| a.max(v.abs()))).collect();
+        let high = wave.iter().fold(1e-4f32, |a, v| a.max(*v));
+        wave.iter_mut().for_each(|v| *v = short(*v / high));
+        Rises { rise, loud: loudness(s), wave }
+    }
+
+    /// How much begins at each moment within a range of frequencies: 1 for the strongest hits
+    /// of the song.
+    fn curve(&self, hz: [f32; 2]) -> Vec<f32> {
+        let a = (band_at(hz[0]).floor().max(0.0) as usize).min(BANDS - 1);
+        let b = (band_at(hz[1]).ceil() as usize).clamp(a + 1, BANDS);
+        let x: Vec<f32> = self.rise.iter().map(|r| r[a..b].iter().sum::<f32>() / (b - a) as f32).collect();
+        // What stands out from the half second around it. Sound that swells slowly does not.
+        let wide = (PER * 0.4) as usize;
+        let mut sum = vec![0.0f64; x.len() + 1];
+        for (i, v) in x.iter().enumerate() {
+            sum[i + 1] = sum[i] + *v as f64;
         }
-        r
+        let mut out: Vec<f32> = (0..x.len())
+            .map(|i| {
+                let (p, q) = (i.saturating_sub(wide), (i + wide + 1).min(x.len()));
+                (x[i] - ((sum[q] - sum[p]) / (q - p) as f64) as f32).max(0.0)
+            })
+            .collect();
+        let mut sorted = out.clone();
+        sorted.sort_by(f32::total_cmp);
+        // One hit a second or two is strong; less than this is only the hiss of a quiet recording.
+        let high = sorted[(sorted.len() - 1) * 995 / 1000].max(0.12);
+        out.iter_mut().for_each(|v| *v = (*v / high).min(1.0));
+        out
     }
 }
 
-/// Seconds at which the beat falls.
-pub fn beats(s: &Rises, how: &Find) -> Vec<f32> {
-    let rise = match how.hear {
-        Hear::All => &s.all,
-        Hear::Low => &s.low,
-        Hear::High => &s.high,
-    };
-    let per = RATE as f32 / HOP as f32;
-    let n = rise.len();
-    if n < (per * 4.0) as usize {
-        return vec![];
-    }
-    if how.hits {
-        return hits(rise, per, how.sense);
-    }
-    steady(rise, per, how.tempo)
+/// Few enough digits to keep in a project.
+fn short(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
 }
 
-/// Every moment that stands out from the second around it.
-fn hits(x: &[f32], per: f32, sense: f32) -> Vec<f32> {
+/// How strong a hit must be, for a slider that asks how soft it may be.
+fn floor(sense: f32) -> f32 {
+    0.03 + 0.72 * (1.0 - sense).powi(2)
+}
+
+/// Seconds at which something is hit, and how much begins at each moment, for drawing.
+pub fn beats(s: &Rises, how: &Find) -> (Vec<f32>, Vec<f32>) {
+    let x = s.curve(how.range);
+    let drawn = (0..x.len() * HOP * DRAWN / RATE as usize)
+        .map(|i| {
+            let at = |i: usize| (i as f32 * PER / DRAWN as f32) as usize;
+            short(x[at(i)..at(i + 1).min(x.len()).max(at(i) + 1)].iter().fold(0.0f32, |a, v| a.max(*v)))
+        })
+        .collect();
+    let found = if how.hits { hits(&x, floor(how.sense), how.apart) } else { steady(&x, floor(how.sense), how.tempo) };
+    (found.into_iter().map(|i| i as f32 / PER).collect(), drawn)
+}
+
+/// Every moment where something begins. Of several close together, the strongest.
+fn hits(x: &[f32], floor: f32, apart: f32) -> Vec<usize> {
+    let near = (PER * 0.03) as usize;
+    let mut tops: Vec<usize> = (1..x.len().saturating_sub(1))
+        .filter(|&i| x[i] >= floor && x[i.saturating_sub(near)..i].iter().all(|v| *v < x[i]) && x[i + 1..(i + near + 1).min(x.len())].iter().all(|v| *v <= x[i]))
+        .collect();
+    tops.sort_by(|a, b| x[*b].total_cmp(&x[*a]).then(a.cmp(b)));
+    let gap = (apart * PER).max(1.0) as usize;
+    let mut kept = std::collections::BTreeSet::new();
+    for i in tops {
+        if kept.range((i + 1).saturating_sub(gap)..i + gap).next().is_none() {
+            kept.insert(i);
+        }
+    }
+    kept.into_iter().collect()
+}
+
+/// An even beat. The tempo that fits the hits best is followed through the song, and left out
+/// where hardly anything is hit.
+fn steady(x: &[f32], floor: f32, tempo: [f32; 2]) -> Vec<usize> {
     let n = x.len();
-    let mut sum = vec![0.0f64; n + 1];
-    let mut squares = sum.clone();
-    for i in 0..n {
-        sum[i + 1] = sum[i] + x[i] as f64;
-        squares[i + 1] = squares[i] + (x[i] * x[i]) as f64;
-    }
-    let spread = ((squares[n] / n as f64) - (sum[n] / n as f64).powi(2)).max(0.0).sqrt();
-    if spread < 0.03 {
+    if n < (PER * 4.0) as usize {
         return vec![];
     }
-    let (wide, near) = ((per * 0.5) as usize, (per * 0.07).round() as usize);
-    let over = spread * (3.2 - 3.0 * sense as f64);
-    let mut out: Vec<f32> = vec![];
-    // The very first moments are the song starting, not a hit.
-    for i in 1..n {
-        let (a, b) = (i.saturating_sub(wide), (i + wide + 1).min(n));
-        let usual = (sum[b] - sum[a]) / (b - a) as f64;
-        let top = x[i.saturating_sub(near)..i].iter().all(|v| *v < x[i]) && x[i + 1..(i + near + 1).min(n)].iter().all(|v| *v <= x[i]);
-        if top && x[i] as f64 > usual + over {
-            out.push(i as f32 / per);
-        }
-    }
-    out
-}
-
-/// Finds the tempo that fits the louder moments best, then follows it through the song.
-fn steady(rise: &[f32], per: f32, tempo: [f32; 2]) -> Vec<f32> {
-    let n = rise.len();
-    let mean = rise.iter().sum::<f32>() / n as f32;
-    let x: Vec<f32> = rise.iter().map(|v| v - mean).collect();
-    let power: f32 = x.iter().map(|v| v * v).sum();
-    if power < 1e-3 * n as f32 {
+    let mean = x.iter().sum::<f32>() / n as f32;
+    let spread = (x.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n as f32).sqrt();
+    if spread < 1e-3 {
         return vec![];
     }
+    let y: Vec<f32> = x.iter().map(|v| (v - mean) / spread).collect();
     // With a mild preference for the middle of the range.
     let middle = (tempo[0] * tempo[1]).sqrt() * 1.1;
     let score = |lag: f32| {
         let (k, t) = (lag as usize, lag.fract());
-        let c: f32 = (0..n - k - 1).map(|i| x[i] * (x[i + k] * (1.0 - t) + x[i + k + 1] * t)).sum();
-        let bpm = 60.0 * per / lag;
-        c * (-0.5 * ((bpm / middle).log2() / 0.8).powi(2)).exp()
+        let c: f32 = (0..n - k - 1).map(|i| y[i] * (y[i + k] * (1.0 - t) + y[i + k + 1] * t)).sum();
+        c * (-0.5 * ((60.0 * PER / lag / middle).log2() / 0.8).powi(2)).exp()
     };
-    let (lo, hi) = (per * 60.0 / tempo[1], per * 60.0 / tempo[0]);
-    let lag = (0..).map(|i| lo + i as f32 * 0.1).take_while(|l| *l < hi).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap();
+    let (lo, hi) = (PER * 60.0 / tempo[1], PER * 60.0 / tempo[0]);
+    let lag = (0..).map(|i| lo + i as f32 * 0.1).take_while(|l| *l <= hi).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(lo);
     // Best chain of beats about one lag apart.
-    let mut total = x.clone();
+    let mut total = y.clone();
     let mut from = vec![usize::MAX; n];
     for i in 0..n {
         let (a, b) = ((i as f32 - lag * 1.5).max(0.0) as usize, (i as f32 - lag * 0.6).max(0.0) as usize);
-        let best = (a..b).map(|j| (total[j] - 12.0 * (((i - j) as f32 / lag).ln()).powi(2), j)).max_by(|p, q| p.0.total_cmp(&q.0));
-        if let Some((v, j)) = best.filter(|b| b.0 > 0.0) {
+        let best = (a..b).map(|j| (total[j] - 60.0 * (((i - j) as f32 / lag).ln()).powi(2), j)).max_by(|p, q| p.0.total_cmp(&q.0));
+        if let Some((v, j)) = best {
             total[i] += v;
             from[i] = j;
         }
     }
     let tail = n - lag as usize;
-    let mut i = (tail..n).max_by(|a, b| total[*a].total_cmp(&total[*b])).unwrap();
-    let mut out = vec![];
+    let mut i = (tail..n).max_by(|a, b| total[*a].total_cmp(&total[*b])).unwrap_or(n - 1);
+    let mut chain = vec![];
     while i != usize::MAX {
-        out.push(i as f32 * HOP as f32 / RATE as f32);
+        chain.push(i);
         i = from[i];
     }
-    out.reverse();
-    out
+    chain.reverse();
+    // A beat stays where the beats around it are mostly heard, so a missed one is filled in and
+    // a silent stretch is not.
+    let heard: Vec<bool> = chain.iter().map(|&i| x[i.saturating_sub(4)..(i + 5).min(n)].iter().any(|v| *v >= floor)).collect();
+    (0..chain.len())
+        .filter(|&k| {
+            let around = &heard[k.saturating_sub(3)..(k + 4).min(heard.len())];
+            around.iter().filter(|h| **h).count() * 2 > around.len()
+        })
+        .map(|k| chain[k])
+        .collect()
 }
 
 #[cfg(test)]
@@ -264,40 +366,6 @@ pub(crate) mod tests {
             })
             .collect();
         Sound { pcm }
-    }
-
-    #[test]
-    fn beats_can_be_tuned() {
-        let r = Rises::of(&clicks(120.0, 20.0));
-        let count = |f: Find| beats(&r, &f).len() as i32;
-        // Half and double the tempo.
-        assert!((count(Find { tempo: [50.0, 70.0], ..Default::default() }) - 20).abs() <= 2);
-        assert!((count(Find { tempo: [200.0, 240.0], ..Default::default() }) - 80).abs() <= 4);
-        // Hit by hit, the same 40 clicks.
-        let h = beats(&r, &Find { hits: true, hear: Hear::Low, ..Default::default() });
-        assert!((h.len() as i32 - 40).abs() <= 2, "{h:?}");
-        assert!(h.iter().filter(|t| { let d = (**t - 0.25).rem_euclid(0.5); d < 0.04 || d > 0.46 }).count() + 1 >= h.len(), "{h:?}");
-        // Loud and soft hits taking turns: the slider decides whether the soft ones count.
-        let pcm = (0..RATE as usize * 20).flat_map(|i| {
-            let t = i as f32 / RATE as f32;
-            let k = (t / 0.5) as usize;
-            let v = (-(t % 0.5) * 25.0).exp() * (t * 90.0 * 6.283).sin() * if k % 2 == 0 { 0.8 } else { 0.03 };
-            [v, v]
-        });
-        let r = Rises::of(&Sound { pcm: pcm.collect() });
-        let count = |sense: f32| beats(&r, &Find { hits: true, sense, ..Default::default() }).len() as i32;
-        assert!((count(0.0) - 20).abs() <= 2 && (count(1.0) - 40).abs() <= 3, "{} and {}", count(0.0), count(1.0));
-    }
-
-    #[test]
-    fn finds_the_beat() {
-        for bpm in [84.0, 120.0, 140.0] {
-            let b = beats(&Rises::of(&clicks(bpm, 20.0)), &Find::default());
-            let gap = 60.0 / bpm;
-            assert!((b.len() as f32 - 20.0 / gap).abs() < 4.0, "{bpm}: {} beats", b.len());
-            let near = b.iter().filter(|t| { let d = (**t - 0.25).rem_euclid(gap); d < 0.04 || gap - d < 0.04 }).count();
-            assert!(near * 10 >= b.len() * 9, "{bpm}: {near} of {} on the beat", b.len());
-        }
     }
 
     /// The system's own decoder, on a phone too.
@@ -340,9 +408,94 @@ pub(crate) mod tests {
         }
     }
 
+    fn sound(seconds: f32, f: impl Fn(f32) -> f32) -> Sound {
+        Sound { pcm: (0..(seconds * RATE as f32) as usize).flat_map(|i| [f(i as f32 / RATE as f32); 2]).collect() }
+    }
+
+    fn near(found: &[f32], real: &[f32]) -> (usize, usize) {
+        let hit = |a: f32, l: &[f32]| l.iter().any(|b| (a - b).abs() < 0.03);
+        (real.iter().filter(|r| hit(**r, found)).count(), found.iter().filter(|f| !hit(**f, real)).count())
+    }
+
+    /// A slow, soft song: chords that swell, a voice that wavers, a little hiss, a stretch of
+    /// next to nothing, and a few plucks and drums at uneven times.
+    fn dream(plucks: &[f32], drums: &[f32]) -> Sound {
+        let noise = |t: f32| ((t * 12345.678).sin() * 43758.547).fract();
+        sound(40.0, |t| {
+            let swell = (t * 0.35).sin().max(0.0).powi(2) * if t < 10.0 { 0.02 } else { 1.0 };
+            let chord = [110.0, 164.8, 220.0, 329.6].iter().map(|h| (t * h * 6.2832).sin()).sum::<f32>() * 0.07 * swell;
+            let voice = (t * 440.0 * 6.2832 + 3.0 * (t * 5.5 * 6.2832).sin()).sin() * 0.12 * swell;
+            let pluck: f32 = plucks.iter().filter(|p| t >= **p).map(|p| ((t - p) / 0.005).min(1.0) * (-(t - p) * 6.0).exp() * (t * 880.0 * 6.2832).sin() * 0.12).sum();
+            let drum: f32 = drums.iter().filter(|p| t >= **p).map(|p| ((t - p) / 0.005).min(1.0) * (-(t - p) * 18.0).exp() * ((t * 70.0 * 6.2832).sin() * 0.5 + noise(t) * 0.05)).sum();
+            chord + voice + pluck + drum + noise(t) * 0.0006
+        })
+    }
+
+    #[test]
+    fn hits_are_heard_and_silence_is_not() {
+        let (plucks, drums) = ([13.1, 14.45, 17.9, 21.3, 26.05, 27.2], [16.2, 19.0, 23.7, 24.6, 30.3, 34.9]);
+        let r = Rises::of(&dream(&plucks, &drums));
+        let all = [&plucks[..], &drums[..]].concat();
+        let (b, drawn) = beats(&r, &Find::default());
+        let (found, wrong) = near(&b, &all);
+        assert!(found >= 11 && wrong <= 1, "{found} of 12, {wrong} wrong: {b:?}");
+        assert!(b.iter().all(|t| *t > 10.0), "nothing in the quiet beginning: {b:?}");
+        assert!((drawn.len() as i32 - 800).abs() < 3 && drawn[..190].iter().all(|v| *v < 0.2), "{:?}", &drawn[..190]);
+        // By frequency: only the drums below, only the plucks around their note.
+        let (b, _) = beats(&r, &Find { range: [30.0, 100.0], ..Default::default() });
+        assert_eq!(near(&b, &drums), (6, 0), "{b:?}");
+        let (b, _) = beats(&r, &Find { range: [750.0, 1100.0], sense: 0.7, ..Default::default() });
+        assert!(near(&b, &plucks).0 == 6, "{b:?}");
+        // Softer hits, more of them.
+        let count = |sense: f32| beats(&r, &Find { sense, ..Default::default() }).0.len();
+        assert!(count(0.1) <= count(0.5) && count(0.5) <= count(0.9));
+        // Far apart, the strongest stay.
+        let (b, _) = beats(&r, &Find { apart: 2.0, ..Default::default() });
+        assert!(b.len() < 11 && b.windows(2).all(|w| w[1] - w[0] >= 1.97), "{b:?}");
+        // An even beat does not fill what has none.
+        let (b, _) = beats(&r, &Find { hits: false, ..Default::default() });
+        assert!(b.iter().all(|t| *t > 9.0), "{b:?}");
+    }
+
+    #[test]
+    fn finds_the_beat() {
+        for bpm in [84.0, 120.0, 140.0] {
+            let r = Rises::of(&clicks(bpm, 20.0));
+            let gap = 60.0 / bpm;
+            let real: Vec<f32> = (0..(19.75 / gap) as usize + 1).map(|i| 0.25 + i as f32 * gap).collect();
+            for hits in [true, false] {
+                let (b, _) = beats(&r, &Find { hits, ..Default::default() });
+                let (found, wrong) = near(&b, &real);
+                assert!(found + 2 >= real.len() && wrong <= 1, "{bpm} {hits}: {found} of {}, {wrong} wrong", real.len());
+            }
+        }
+        // Half and double the tempo.
+        let r = Rises::of(&clicks(120.0, 20.0));
+        let count = |tempo| beats(&r, &Find { hits: false, tempo, sense: 0.9, ..Default::default() }).0.len() as i32;
+        assert!((count([50.0, 70.0]) - 20).abs() <= 2, "{}", count([50.0, 70.0]));
+        // A beat that pauses, pauses.
+        let r = Rises::of(&sound(30.0, |t| if (10.0..20.0).contains(&t) { 0.0 } else { (-(t % 0.5) * 30.0).exp() * (t * 90.0 * 6.2832).sin() * 0.8 }));
+        let (b, _) = beats(&r, &Find { hits: false, ..Default::default() });
+        assert!(b.iter().filter(|t| (11.5..18.5).contains(*t)).count() == 0 && b.len() > 30, "{b:?}");
+    }
+
+    #[test]
+    fn a_long_song_is_heard_quickly() {
+        let s = clicks(100.0, 240.0);
+        let t = std::time::Instant::now();
+        let r = Rises::of(&s);
+        let listened = t.elapsed();
+        let t = std::time::Instant::now();
+        for hits in [true, false] {
+            beats(&r, &Find { hits, ..Default::default() });
+        }
+        eprintln!("4 minutes: heard in {listened:?}, both ways of finding in {:?}", t.elapsed());
+        assert!(listened.as_secs_f32() < 12.0 && t.elapsed().as_secs_f32() < 2.0);
+    }
+
     #[test]
     fn silence_has_no_beat() {
-        assert!(beats(&Rises::of(&Sound { pcm: vec![0.0; 96000 * 10] }), &Find::default()).is_empty());
+        assert!([true, false].iter().all(|hits| beats(&Rises::of(&Sound { pcm: vec![0.0; 96000 * 10] }), &Find { hits: *hits, ..Default::default() }).0.is_empty()));
     }
 
     #[test]

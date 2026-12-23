@@ -1156,12 +1156,13 @@ class _MusicState extends State<_Music> {
             Icons.close,
             'Remove the song',
             () => s.edit({
-              'music': {'path': null, 'beats': <double>[], 'loud': <double>[], 'offset': 0, 'follow': false},
+              'music': {'path': null, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'offset': 0, 'follow': false},
             }),
           ),
         ],
       ),
       SongStrip(s, m),
+      ..._beats(),
       Dial(
         label: 'Start in the song',
         value: num_(m.music['offset']),
@@ -1181,8 +1182,6 @@ class _MusicState extends State<_Music> {
       ),
       const SizedBox(height: 8),
       ..._speed(),
-      const SizedBox(height: 10),
-      ..._beats(),
     ]);
   }
 
@@ -1251,17 +1250,32 @@ class _MusicState extends State<_Music> {
     ];
   }
 
+  /// Which frequencies are listened to, by what lives there.
+  static const _ranges = <String, (double, double)>{'Everything': (30, 16000), 'Drums and bass': (30, 150), 'Voices and melody': (200, 4000), 'Claps and hi-hats': (5000, 16000)};
+  static String _hz(double v) => v < 1000 ? '${v.round()} Hz' : '${(v / 1000).toStringAsFixed(v < 10000 ? 1 : 0)} kHz';
+
   /// How the beats are found.
   List<Widget> _beats() {
     final f = m.music['find'] as Json;
     final hits = f['hits'] == true;
-    final tempo = f['tempo'] as List;
-    final at = [for (final b in m.music['beats'] as List) num_(b)];
-    var found = at.length < 2 ? 'No clear beat was found' : '${at.length} beats found';
+    final tempo = f['tempo'] as List, range = f['range'] as List;
+    final (low, high) = (num_(range[0], 30), num_(range[1], 16000));
+    final from = num_(m.music['offset']);
+    // What counts is the part of the song under the video.
+    final at = [
+      for (final b in m.music['beats'] as List)
+        if (num_(b) >= from && num_(b) <= from + m.duration) num_(b),
+    ];
+    var found = switch (at.length) {
+      0 => hits ? 'No hits in this part of the song' : 'No even beat in this part of the song',
+      1 => '1 ${hits ? 'hit' : 'beat'} in this part of the song',
+      final n => '$n ${hits ? 'hits' : 'beats'} in this part of the song',
+    };
     if (at.length > 4 && !hits) {
       final gaps = [for (var i = 1; i < at.length; i++) at[i] - at[i - 1]]..sort();
-      found += ', about ${(60 / gaps[gaps.length ~/ 2]).round()} a minute';
+      found += ', ${(60 / gaps[gaps.length ~/ 2]).round()} a minute';
     }
+    final name = _ranges.entries.where((e) => (e.value.$1 - low).abs() < 1 && (e.value.$2 - high).abs() < 1).firstOrNull?.key ?? '';
     return [
       Row(
         children: [
@@ -1272,15 +1286,23 @@ class _MusicState extends State<_Music> {
       ),
       if (_finding) ...[
         const SizedBox(height: 6),
-        const Quiet('Listen to'),
-        Choice<String>(const {'all': 'Everything', 'low': 'Drum and bass', 'high': 'Claps and hi-hats'}, f['hear'] as String, (v) => _find({'hear': v}, end: true)),
-        const SizedBox(height: 8),
-        const Quiet('Look for'),
-        Choice<bool>(const {false: 'An even beat', true: 'Every hit'}, hits, (v) => _find({'hits': v}, end: true)),
+        Choice<bool>(const {true: 'Every hit', false: 'Even beat'}, hits, (v) => _find({'hits': v}, end: true)),
+        Quiet(hits ? 'Marks each moment something is really hit, and nothing where it is quiet.' : 'Finds the tempo and marks it evenly, but only where it is heard.'),
+        Dial(label: 'How soft a hit may be', value: num_(f['sense'], 0.5), reset: 0.5, onChanged: (v) => _find({'sense': v}), onEnd: s.settle),
+        const Quiet('The green bars in the song are the hits. Those over the line count.'),
         if (hits)
-          Dial(label: 'How soft a hit may be', value: num_(f['sense'], 0.5), reset: 0.5, onChanged: (v) => _find({'sense': v}), onEnd: s.settle)
+          Dial(
+            label: 'At least this far apart',
+            value: num_(f['apart'], 0.25).clamp(0.05, 3),
+            min: 0.05,
+            max: 3,
+            reset: 0.25,
+            show: (v) => '${v.toStringAsFixed(2)} s',
+            onChanged: (v) => _find({'apart': v}),
+            onEnd: s.settle,
+          )
         else ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           _row('Tempo between', '${num_(tempo[0]).round()} and ${num_(tempo[1]).round()} a minute'),
           RangeSlider(
             values: RangeValues(num_(tempo[0]).clamp(40, 240), num_(tempo[1]).clamp(40, 240)),
@@ -1293,6 +1315,26 @@ class _MusicState extends State<_Music> {
           ),
           const Quiet('Twice too fast or too slow? Move the range to where the tempo should be.'),
         ],
+        const SizedBox(height: 8),
+        _row('Listen to', '${_hz(low)} to ${_hz(high)}'),
+        const SizedBox(height: 4),
+        Choice<String>(
+          {for (final k in _ranges.keys) k: k},
+          name,
+          (k) => _find({
+            'range': [_ranges[k]!.$1, _ranges[k]!.$2],
+          }, end: true),
+        ),
+        RangeSlider(
+          values: RangeValues(log2(low).clamp(log2(30), log2(16000)), log2(high).clamp(log2(30), log2(16000))),
+          min: log2(30),
+          max: log2(16000),
+          semanticFormatterCallback: (v) => _hz(exp2(v)),
+          onChanged: (v) => _find({
+            'range': [exp2(v.start), math.max(exp2(v.start) * 1.2, exp2(v.end))],
+          }),
+          onChangeEnd: (_) => s.settle(),
+        ),
       ],
     ];
   }
@@ -1305,7 +1347,7 @@ class _MusicState extends State<_Music> {
   );
 }
 
-/// The part of the song under the video: how loud it is, its beats, and the playhead.
+/// The part of the song under the video: its sound, what is hit, the beats, and the playhead.
 /// Dragging it moves the song.
 class SongStrip extends StatelessWidget {
   const SongStrip(this.s, this.m, {super.key});
@@ -1331,7 +1373,7 @@ class SongStrip extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: SizedBox(
-              height: 44,
+              height: 64,
               width: double.infinity,
               child: ValueListenableBuilder(
                 valueListenable: s.status,
@@ -1357,13 +1399,31 @@ class _SongPaint extends CustomPainter {
     canvas.clipRect(Offset.zero & size);
     final from = num_(m.music['offset']), long = math.max(0.1, m.duration);
     double x(double at) => (at - from) / long * w;
-    final loud = m.music['loud'] as List? ?? const [];
-    final wave = Paint()..color = Tone.twilight.withValues(alpha: 0.55);
+    // The sound above, what is hit below. Both 20 times a second.
+    final wave = m.music['wave'] as List? ?? const [], rise = m.music['rise'] as List? ?? const [];
+    final split = h * 0.42;
+    double top(List<dynamic> l, double p) {
+      final a = ((from + p / w * long) * 20).floor(), b = ((from + (p + 3) / w * long) * 20).ceil();
+      var v = 0.0;
+      for (var i = math.max(0, a); i < math.min(l.length, math.max(b, a + 1)); i++) {
+        v = math.max(v, num_(l[i]));
+      }
+      return v;
+    }
+
+    final need = 0.03 + 0.72 * math.pow(1 - num_((m.music['find'] as Json)['sense'], 0.5), 2);
+    final low = h - split - 6;
+    final sound = Paint()..color = Tone.twilight.withValues(alpha: 0.6);
     for (var p = 0.0; p < w; p += 3) {
-      final i = ((from + p / w * long) * 10).round();
-      if (i < 0 || i >= loud.length) continue;
-      final k = 2 + (h - 12) * num_(loud[i]);
-      canvas.drawRect(Rect.fromLTWH(p, (h - k) / 2, 2, k), wave);
+      // Soft parts are drawn larger than they are, or they could not be seen.
+      final k = 1 + (split - 4) * math.sqrt(top(wave, p));
+      canvas.drawRect(Rect.fromLTWH(p, 2 + (split - k) / 2, 2, k), sound);
+      final v = top(rise, p);
+      if (v > 0.01) canvas.drawRect(Rect.fromLTWH(p, h - low * v, 2, low * v), Paint()..color = Tone.aurora.withValues(alpha: v >= need ? 0.9 : 0.35));
+    }
+    final line = Paint()..color = Tone.fog.withValues(alpha: 0.7);
+    for (var p = 0.0; p < w; p += 7) {
+      canvas.drawLine(Offset(p, h - low * need), Offset(p + 3, h - low * need), line);
     }
     final b = m.music['beat'] as Json;
     final every = (b['every'] as num).toInt(), first = (b['first'] as num).toInt();
@@ -1373,9 +1433,9 @@ class _SongPaint extends CustomPainter {
       final o = x(num_(at));
       if (o < 0 || o > w) continue;
       final used = follow && i >= first && (i - first) % every == 0;
-      canvas.drawLine(Offset(o, used ? 0 : h - 8), Offset(o, h), Paint()
-        ..color = used ? Tone.lamp : Tone.fog
-        ..strokeWidth = used ? 1.6 : 1);
+      canvas.drawLine(Offset(o, 0), Offset(o, used ? h : 7), Paint()
+        ..color = used ? Tone.lamp : Tone.snow
+        ..strokeWidth = used ? 1.4 : 1.4);
     }
     final now = t / long * w;
     canvas.drawLine(Offset(now, 0), Offset(now, h), Paint()

@@ -536,6 +536,9 @@ pub struct Music {
     pub beats: Vec<f32>,
     /// How loud the song is, 10 times a second, from 0 for its quiet parts to 1.
     pub loud: Vec<f32>,
+    /// For drawing, 20 times a second: the shape of the sound, and how much is hit at each moment.
+    pub wave: Vec<f32>,
+    pub rise: Vec<f32>,
     pub mute: bool,
     /// How the beats are found.
     pub find: Find,
@@ -544,31 +547,23 @@ pub struct Music {
     pub beat: Beat,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Hear {
-    #[default]
-    All,
-    /// The kick drum and the bass.
-    Low,
-    /// Hi-hats, claps and voices.
-    High,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Find {
-    pub hear: Hear,
-    /// Every clear hit counts, instead of an even beat through the whole song.
+    /// Every real hit counts. Otherwise an even beat is laid through them.
     pub hits: bool,
-    /// Between how many beats a minute the tempo is looked for.
-    pub tempo: [f32; 2],
+    /// Only what begins between these frequencies, in hertz.
+    pub range: [f32; 2],
     /// How soft a hit may be, from 0 to 1.
     pub sense: f32,
+    /// Seconds between two hits at least. Of those closer together the strongest stays.
+    pub apart: f32,
+    /// Between how many beats a minute an even beat is looked for.
+    pub tempo: [f32; 2],
 }
 impl Default for Find {
     fn default() -> Self {
-        Find { hear: Hear::All, hits: false, tempo: [60.0, 180.0], sense: 0.5 }
+        Find { hits: true, range: [30.0, 16_000.0], sense: 0.5, apart: 0.25, tempo: [60.0, 180.0] }
     }
 }
 
@@ -584,6 +579,16 @@ pub enum BeatMode {
     Loud,
     /// Steady, with a kick on the beat.
     Pulse,
+}
+
+impl Music {
+    /// Finds the beats again, the way it is set now.
+    pub fn hear(&mut self, r: &crate::audio::Rises) {
+        (self.beats, self.rise) = crate::audio::beats(r, &self.find);
+        if self.wave != r.wave {
+            (self.loud, self.wave) = (r.loud.clone(), r.wave.clone());
+        }
+    }
 }
 
 /// How the song becomes speed.
@@ -735,6 +740,9 @@ impl Project {
         u.find.tempo[0] = fix(u.find.tempo[0], 40.0, 235.0, 60.0);
         u.find.tempo[1] = fix(u.find.tempo[1], u.find.tempo[0] + 5.0, 240.0, 180.0);
         u.find.sense = fix(u.find.sense, 0.0, 1.0, 0.5);
+        u.find.apart = fix(u.find.apart, 0.05, 10.0, 0.25);
+        u.find.range[0] = fix(u.find.range[0], 30.0, 12_000.0, 30.0);
+        u.find.range[1] = fix(u.find.range[1], u.find.range[0] * 1.2, 16_000.0, 16_000.0);
         u.beat.every = u.beat.every.clamp(1, 16);
         u.beat.first = u.beat.first.min(u.beat.every - 1);
         u.beat.slow = fix(u.beat.slow, 0.125, 8.0, 0.44);

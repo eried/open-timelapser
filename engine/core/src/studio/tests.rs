@@ -433,7 +433,7 @@ fn the_speed_follows_the_song_until_it_is_changed_by_hand() {
     assert!(points() < each / 2);
     // Another way to find beats, another curve; also after the project was opened again.
     let n = beats();
-    set(json!({"find": {"tempo": [50.0, 70.0]}}));
+    set(json!({"find": {"hits": false, "tempo": [50.0, 70.0]}}));
     assert!(beats() < n * 2 / 3, "{} of {n}", beats());
     let id = r.go(json!({"op": "projects"}))[0]["id"].clone();
     r.go(json!({"op": "close"}));
@@ -441,7 +441,7 @@ fn the_speed_follows_the_song_until_it_is_changed_by_hand() {
     r.forget();
     r.go(json!({"op": "open", "project": id}));
     r.event("ready");
-    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"every": 1}, "find": {"tempo": [60.0, 180.0]}}}}));
+    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"every": 1}, "find": {"hits": true}}}}));
     let until = Instant::now() + Duration::from_secs(20);
     while beats() != n {
         assert!(Instant::now() < until);

@@ -335,7 +335,19 @@ fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
     Ok(match b.mode {
         BeatMode::Pulse => std::iter::once((0.0, 1.0)).chain(beats.iter().filter(|b| **b > 0.15).flat_map(|b| [(b - 0.08, 1.0), (*b, fast), (b + 0.25, 1.0)])).collect(),
         BeatMode::Steps => std::iter::once((0.0, slow)).chain(beats.iter().enumerate().map(|(i, b)| (*b, if i % 2 == 0 { fast } else { slow }))).collect(),
-        _ => std::iter::once((0.0, slow)).chain(beats.windows(2).flat_map(|w| [(w[0], fast), (w[0] + (w[1] - w[0]) * b.burst, slow)])).collect(),
+        // Calm until just before the hit, however long that is, and calm again soon after it.
+        _ => std::iter::once((0.0, slow))
+            .chain(beats.iter().enumerate().flat_map(|(i, t)| {
+                let before = if i > 0 { t - beats[i - 1] } else { *t };
+                let after = beats.get(i + 1).map_or(1.0, |n| n - t).min(1.0);
+                let mut v = vec![(*t, fast), (t + after * b.burst, slow)];
+                let calm = t - 0.12;
+                if calm > 0.0 && before.min(1.0) * b.burst + 0.14 < before {
+                    v.insert(0, (calm, slow));
+                }
+                v
+            }))
+            .collect(),
     })
 }
 

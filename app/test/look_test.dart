@@ -65,6 +65,8 @@ void main() {
           'follow': true,
           'beats': [for (var i = 0; i < 40; i++) i * 0.35],
           'loud': [for (var i = 0; i < 200; i++) ((i * 37) % 11) / 11],
+          'wave': [for (var i = 0; i < 400; i++) i < 24 ? 0.004 : 0.15 + ((i * 37) % 11) / 20],
+          'rise': [for (var i = 0; i < 400; i++) i > 24 && i % 7 == 0 ? 0.25 + ((i * 13) % 8) / 11 : ((i * 7) % 5) / 60],
           'beat': {...(e.edit['music'] as Json)['beat'] as Json, 'every': 2},
         };
         (e.edit['light'] as Map)['preset'] = 'custom';

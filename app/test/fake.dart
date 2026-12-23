@@ -84,12 +84,13 @@ class FakeEngine extends Engine {
       'info': <String>[], 'info_at': 'top_left', 'info_xy': null, 'info_size': 1.0, 'spot': null, 'spot_zone': 0.0, //
     },
     'music': {
-      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'mute': false, 'follow': false, //
+      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'mute': false, 'follow': false, //
       'find': <String, dynamic>{
-        'hear': 'all',
-        'hits': false,
-        'tempo': [60.0, 180.0],
+        'hits': true,
+        'range': [30.0, 16000.0],
         'sense': 0.5,
+        'apart': 0.25,
+        'tempo': [60.0, 180.0],
       },
       'beat': <String, dynamic>{'mode': 'rush', 'every': 1, 'first': 0, 'slow': 0.44, 'fast': 2.6, 'burst': 0.7, 'early': 0.0},
     },

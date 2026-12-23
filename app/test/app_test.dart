@@ -474,7 +474,8 @@ void main() {
     }
 
     expect(find.text('song.oga'), findsOneWidget);
-    expect(find.text('40 beats found, about 120 a minute'), findsOneWidget);
+    // Only those under the video, which is 3.3 seconds long.
+    expect(find.text('7 hits in this part of the song'), findsOneWidget);
     expect(find.text('Rush on the beat'), findsNothing);
     await press(find.text('Cut the speed to the song'));
     expect(music()['follow'], true);
@@ -487,16 +488,19 @@ void main() {
       expect(find.text('Early or late'), findsOneWidget);
     }
     await press(find.text('Tune'));
-    await press(find.text('Drum and bass'));
+    await press(find.text('Drums and bass'));
+    expect(find.text('30 Hz to 150 Hz'), findsOneWidget);
+    expect(find.text('At least this far apart'), findsOneWidget);
+    await press(find.text('Even beat'));
     expect(find.text('Tempo between'), findsOneWidget);
-    await press(find.text('Every hit'));
+    expect(find.text('7 beats in this part of the song, 120 a minute'), findsOneWidget);
     expect(music()['find'], {
-      'hear': 'low',
-      'hits': true,
-      'tempo': [60.0, 180.0],
+      'hits': false,
+      'range': [30.0, 150.0],
       'sense': 0.5,
+      'apart': 0.25,
+      'tempo': [60.0, 180.0],
     });
-    expect(find.text('How soft a hit may be'), findsOneWidget);
     // Dragging the song to the left starts it later.
     await Scrollable.ensureVisible(t.element(find.byType(SongStrip)), alignment: 0.4);
     await t.pump();

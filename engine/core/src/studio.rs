@@ -571,6 +571,10 @@ impl Inner {
                 me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
             }
             me.emit(json!({"event": "ready"}));
+            // A song from before hits were heard this way is listened to again.
+            if let Ok(Some(f)) = me.with(|o| Ok(o.history.now.music.path.clone().filter(|_| o.history.now.music.wave.is_empty()))) {
+                me.listen(f);
+            }
         });
         Ok(())
     }
@@ -822,7 +826,7 @@ impl Inner {
         if let Some(path) = p.music.path.clone().filter(|_| p.music.find != old.music.find) {
             let known = self.song.lock().unwrap().clone();
             match known.filter(|k| k.0 == path) {
-                Some(k) => p.music.beats = crate::audio::beats(&k.1, &p.music.find),
+                Some(k) => p.music.hear(&k.1),
                 // Opened again since the song was read.
                 None => self.listen(path),
             }
@@ -862,7 +866,7 @@ impl Inner {
                     *me.song.lock().unwrap() = Some((path.clone(), r.clone()));
                     let _ = me.edit("music", |p| {
                         if p.music.path.as_ref() == Some(&path) {
-                            p.music.beats = crate::audio::beats(&r, &p.music.find);
+                            p.music.hear(&r);
                         }
                         Ok(())
                     });
@@ -1306,8 +1310,8 @@ impl Inner {
                         drop(sound);
                         *me.song.lock().unwrap() = Some((f.clone(), r.clone()));
                         me.edit("", |p| {
-                            p.music.beats = crate::audio::beats(&r, &p.music.find);
-                            (p.music.path, p.music.loud) = (Some(f), r.loud.clone());
+                            p.music.hear(&r);
+                            p.music.path = Some(f);
                             Ok(())
                         })
                     }
