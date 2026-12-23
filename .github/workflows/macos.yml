@@ -118,7 +118,7 @@ jobs:
           kill -0 $app
           kill $app
           grep -q "bench done" app.log
-          ! grep -E "Unable to register|No live picture" app.log
+          ! grep -E "Unable to register|No live picture|panicked|could not be committed|engine null" app.log
 
       - name: Apple's check
         if: env.OTL_MAC_SIGN != ''

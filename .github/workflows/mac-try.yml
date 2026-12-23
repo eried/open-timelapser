@@ -1,0 +1,66 @@
+# For finding faults on a Mac; only on the branch mac-linux.
+name: Mac try
+on:
+  push:
+    branches: [mac-linux]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: macos-15-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.93.0
+          git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          mkdir shots
+          system_profiler SPDisplaysDataType; sysctl hw.memsize hw.ncpu
+      - name: Photos
+        run: |
+          mkdir photos
+          for i in $(seq 40); do
+            f="photos/IMG_20260101_200000_00_$(printf %03d "$i").jpg"
+            sips -s format jpeg -c 900 1350 --cropOffset 40 $((i * 5)) docs/main.jpg --out "$f" > /dev/null
+            touch -t "$(date -r $((1767290400 + i * 10)) +%Y%m%d%H%M.%S)" "$f"
+          done
+      - name: Export with Metal's checks on
+        continue-on-error: true
+        run: |
+          (cd engine && cargo build --release --locked -p otl-cli)
+          MTL_DEBUG_LAYER=1 engine/target/release/otl export photos 20260101 cache flat flat.mp4 2>&1 | tail -40
+      - name: All engine tests
+        continue-on-error: true
+        working-directory: engine
+        run: cargo test --release --locked -p otl-core -- --test-threads=1 2>&1 | tail -150
+      - name: The screen still works
+        run: screencapture -x shots/after-tests.png || true
+      - name: The app, three ways
+        continue-on-error: true
+        run: |
+          sh tool/build_macos.sh > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          bin="app/build/macos/Build/Products/Release/Open Timelapser.app/Contents/MacOS/Open Timelapser"
+          try() {
+            name=$1; shift
+            echo "=== $name"
+            OTL_LIBRARY="$RUNNER_TEMP/lib-$name" RUST_BACKTRACE=1 "$@" > "shots/$name.log" 2>&1 &
+            app=$!
+            for i in 01 02 03 04 05 06 07 08 09 10; do sleep 4; screencapture -x "shots/$name-$i.png" || echo "no screen at $i"; done
+            kill $app || true
+            sleep 3
+            grep -v "Reported frame time" "shots/$name.log" | head -60 | cut -c1-400
+          }
+          try idle "$bin"
+          try look "$bin" "$PWD/photos"
+          try checked env MTL_DEBUG_LAYER=1 "$bin" "$PWD/photos" --bench
+          try play "$bin" "$PWD/photos" --bench
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: try
+          path: shots/*
