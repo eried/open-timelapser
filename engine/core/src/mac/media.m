@@ -23,6 +23,7 @@ static void say(char *why, NSError *e, NSString *otherwise) {
   NSURL *path, *notes;
   // Sound that waits until the writer wants it.
   NSMutableArray *sounds;
+  bool all_sound, sound_ended;
   int width, height, fps;
   int64_t sent, last;
 }
@@ -100,20 +101,26 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
   }
 }
 
-// Hands over as much of the waiting sound as the writer wants now.
+// Hands over as much of the waiting sound as the writer wants now. The writer must hear at once
+// that it has all of it: until then it waits for more, and takes no pictures.
 static bool hand_over(OtlWriter *me) {
   while (me->sounds.count && me->audio.readyForMoreMediaData) {
     if (![me->audio appendSampleBuffer:(__bridge CMSampleBufferRef)me->sounds[0]]) return false;
     [me->sounds removeObjectAtIndex:0];
   }
+  if (me->all_sound && !me->sounds.count && !me->sound_ended) {
+    [me->audio markAsFinished];
+    me->sound_ended = true;
+  }
   return true;
 }
 
-// The writer takes pictures and sound in turns, so sound goes in while a picture waits.
-static bool ready(OtlWriter *me, AVAssetWriterInput *to, char *why) {
+// Waits until the writer wants a picture, or with `sound` until it has all sound. It takes them in
+// turns, so sound goes in while a picture waits.
+static bool ready(OtlWriter *me, bool sound, char *why) {
   for (CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 60; CFAbsoluteTimeGetCurrent() < until; usleep(1000)) {
     if (me->w.status != AVAssetWriterStatusWriting || !hand_over(me)) break;
-    if (to.readyForMoreMediaData) return true;
+    if (sound ? me->sounds.count == 0 : me->video.readyForMoreMediaData) return true;
   }
   say(why, me->w.error, @"the encoder stopped");
   return false;
@@ -122,7 +129,7 @@ static bool ready(OtlWriter *me, AVAssetWriterInput *to, char *why) {
 bool otl_mac_picture(void *p, const uint8_t *nv12, int64_t n, char *why) {
   @autoreleasepool {
     OtlWriter *me = (__bridge OtlWriter *)p;
-    if (!ready(me, me->video, why)) return false;
+    if (!ready(me, false, why)) return false;
     CVPixelBufferRef b = NULL;
     if (CVPixelBufferPoolCreatePixelBuffer(NULL, me->frames.pixelBufferPool, &b) != kCVReturnSuccess) return say(why, nil, @"no room for a picture"), false;
     CVPixelBufferLockBaseAddress(b, 0);
@@ -160,13 +167,22 @@ bool otl_mac_sound(void *p, const int16_t *pcm, int64_t count, int rate, char *w
   }
 }
 
+bool otl_mac_sound_ends(void *p, char *why) {
+  @autoreleasepool {
+    OtlWriter *me = (__bridge OtlWriter *)p;
+    me->all_sound = true;
+    if (hand_over(me)) return true;
+    say(why, me->w.error, @"some sound was refused");
+    return false;
+  }
+}
+
 bool otl_mac_finish(void *p, char *why) {
   @autoreleasepool {
     OtlWriter *me = (__bridge OtlWriter *)p;
     [me->video markAsFinished];
-    while (me->sounds.count)
-      if (!ready(me, me->audio, why)) return false;
-    [me->audio markAsFinished];
+    me->all_sound = true;
+    if (!ready(me, true, why)) return false;
     if (me->w.status == AVAssetWriterStatusWriting) {
       [me->w endSessionAtSourceTime:CMTimeMake(me->last + 1, me->fps)];
       dispatch_semaphore_t done = dispatch_semaphore_create(0);

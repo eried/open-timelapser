@@ -15,17 +15,9 @@ jobs:
           persist-credentials: false
       - run: |
           sw_vers; sysctl -n machdep.cpu.brand_string
-          for v in plain slow_start chunks; do
-            mkdir -p "$RUNNER_TEMP/$v"
-            sed 's/GetCurrent() + 60;/GetCurrent() + 15;/' engine/core/src/mac/media.m > "$RUNNER_TEMP/$v/media.m"
-          done
-          sed -i '' 's/shouldOptimizeForNetworkUse = YES/shouldOptimizeForNetworkUse = NO/' "$RUNNER_TEMP/slow_start/media.m"
-          sed -i '' 's/me->video.expectsMediaDataInRealTime = NO;/& me->video.preferredMediaChunkDuration = CMTimeMake(1, 4);/' "$RUNNER_TEMP/chunks/media.m"
-          for v in plain slow_start chunks; do
-            echo "##### $v"
-            clang -O2 -fobjc-arc -I "$RUNNER_TEMP/$v" tool/probe/writer.m -o "$RUNNER_TEMP/$v/probe" -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreMedia -framework CoreVideo
-            "$RUNNER_TEMP/$v/probe"
-          done
+          sed 's/GetCurrent() + 60;/GetCurrent() + 15;/' engine/core/src/mac/media.m > "$RUNNER_TEMP/media.m"
+          clang -O2 -fobjc-arc -I "$RUNNER_TEMP" tool/probe/writer.m -o "$RUNNER_TEMP/probe" -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreMedia -framework CoreVideo
+          for i in 1 2 3 4 5; do echo "##### $i"; "$RUNNER_TEMP/probe"; done
   test:
     strategy:
       fail-fast: false

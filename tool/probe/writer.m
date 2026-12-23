@@ -21,6 +21,7 @@ static int try_it(int seconds, double lead, bool hevc, int w, int h, bool sound,
         for (; sound && ok && given <= n + ahead && given < total; given++) {
           for (int i = 0; i < per; i++) s[2 * i] = s[2 * i + 1] = (int16_t)(8000 * sin((given * per + i) * 0.0576));
           ok = otl_mac_sound(p, s, per, rate, why);
+          if (ok && given == total - 1) ok = otl_mac_sound_ends(p, why);
         }
       } else {
         for (int i = 0; i < w * h * 3 / 2; i++) v[i] = 40 + ((i * 7 + n * 13 + (i >> 9) * 31) & 127);

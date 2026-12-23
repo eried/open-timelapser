@@ -30,6 +30,10 @@ pub trait Encoder {
     fn picture(&mut self, nv12: &[u8], n: u64) -> Result<()>;
     /// Stereo at 48 kHz, following on from the last call.
     fn sound(&mut self, pcm: &[i16]) -> Result<()>;
+    /// All sound was given, though pictures may follow.
+    fn sound_ends(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn finish(self: Box<Self>) -> Result<()>;
 }
 

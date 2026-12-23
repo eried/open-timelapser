@@ -24,6 +24,7 @@ mod c {
         pub fn otl_mac_writer(path: *const c_char, w: c_int, h: c_int, fps: c_int, hevc: bool, bitrate: c_int, rate: c_int, why: *mut c_char) -> *mut c_void;
         pub fn otl_mac_picture(p: *mut c_void, nv12: *const u8, n: i64, why: *mut c_char) -> bool;
         pub fn otl_mac_sound(p: *mut c_void, pcm: *const i16, count: i64, rate: c_int, why: *mut c_char) -> bool;
+        pub fn otl_mac_sound_ends(p: *mut c_void, why: *mut c_char) -> bool;
         pub fn otl_mac_finish(p: *mut c_void, why: *mut c_char) -> bool;
         pub fn otl_mac_writer_free(p: *mut c_void);
 
@@ -83,6 +84,10 @@ impl Encoder for Writer {
     fn sound(&mut self, pcm: &[i16]) -> Result<()> {
         let mut w: Why = [0; 256];
         written(unsafe { c::otl_mac_sound(self.0, pcm.as_ptr(), pcm.len() as i64 / 2, RATE as c_int, w.as_mut_ptr()) }, &w)
+    }
+    fn sound_ends(&mut self) -> Result<()> {
+        let mut w: Why = [0; 256];
+        written(unsafe { c::otl_mac_sound_ends(self.0, w.as_mut_ptr()) }, &w)
     }
     fn finish(self: Box<Self>) -> Result<()> {
         let mut w: Why = [0; 256];

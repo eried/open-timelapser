@@ -239,6 +239,9 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             if !s.is_empty() {
                 e.sound(&s)?;
             }
+            if n + LEAD + 1 == total.max(LEAD + 1) {
+                e.sound_ends()?;
+            }
             n += 1;
         }
         // Cut short means cancelled or failed, and the file is thrown away anyway.
