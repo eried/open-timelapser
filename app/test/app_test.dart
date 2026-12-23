@@ -233,10 +233,11 @@ void main() {
 
   test('the library of the Store version is outside AppData, which goes when it is uninstalled', () {
     const e = {'LOCALAPPDATA': r'C:\Users\a\AppData\Local', 'USERPROFILE': r'C:\Users\a'};
-    expect(libraryFolder(e, false), r'C:\Users\a\AppData\Local\OpenTimelapser');
-    expect(libraryFolder(e, true), r'C:\Users\a\Open Timelapser');
-    expect(libraryFolder({...e, 'OTL_LIBRARY': r'D:\lib'}, true), r'D:\lib');
-    String at(Map<String, String> e, bool mac) => libraryFolder(e, false, mac).replaceAll(r'\', '/');
+    // The tests also run where folders are parted by other slashes.
+    String at(Map<String, String> e, bool mac, [bool store = false]) => libraryFolder(e, store, mac).replaceAll(r'\', '/');
+    expect(at(e, false), 'C:/Users/a/AppData/Local/OpenTimelapser');
+    expect(at(e, false, true), 'C:/Users/a/Open Timelapser');
+    expect(at({...e, 'OTL_LIBRARY': r'D:\lib'}, false, true), 'D:/lib');
     expect(at({'HOME': '/home/a'}, false), '/home/a/.local/share/OpenTimelapser');
     expect(at({'HOME': '/home/a', 'XDG_DATA_HOME': '/data'}, false), '/data/OpenTimelapser');
     expect(at({'HOME': '/Users/a'}, true), '/Users/a/Library/Application Support/OpenTimelapser');
