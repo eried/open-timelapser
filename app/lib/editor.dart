@@ -419,7 +419,8 @@ class _TopBar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 10),
-                if (s.working != null) ...[
+                // A phone says it over the picture, where there is room.
+                if (s.working != null && !onPhone) ...[
                   const SizedBox.square(dimension: 12, child: CircularProgressIndicator(strokeWidth: 1.6)),
                   const SizedBox(width: 8),
                   Flexible(
@@ -537,7 +538,14 @@ class _TransportState extends State<Transport> {
                 onPressed: s.togglePlay,
                 icon: Icon(st.playing ? Icons.pause : Icons.play_arrow),
               ),
-              const SizedBox(width: 10),
+              if (!narrow || onPhone)
+                IconButton(
+                  tooltip: 'Back to the beginning (Home)',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => s.seekPhoto(s.model!.from.toDouble()),
+                  icon: Icon(Icons.skip_previous, color: Tone.snow, size: 24),
+                ),
+              SizedBox(width: onPhone ? 2 : 10),
               // Where there is little room, the open slider takes the place of the rest.
               if (narrow && _open)
                 Expanded(child: slider)

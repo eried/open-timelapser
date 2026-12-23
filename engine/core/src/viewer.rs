@@ -48,6 +48,8 @@ pub struct Status {
     pub drawn: u64,
     /// The last picture used the full-size photos.
     pub sharp: bool,
+    /// Playing begins as soon as the song is ready.
+    pub waiting: bool,
 }
 
 struct State {
@@ -68,6 +70,8 @@ struct State {
     lean: bool,
     /// A project being left, and where its opening picture goes.
     farewell: Option<(Scene, PathBuf)>,
+    /// A song read a moment ago, kept until its project comes to use it.
+    song: Option<(String, Arc<Vec<i16>>)>,
     quit: bool,
     bench: Option<Vec<[f32; 2]>>,
     /// The last picture's shot, with its first layer only, and its width over height.
@@ -115,6 +119,7 @@ impl Viewer {
             dirty: false,
             lean: false,
             farewell: None,
+            song: None,
             quit: false,
             bench: None,
             shown: None,
@@ -178,6 +183,10 @@ impl Viewer {
             }
             s.dirty = true;
         })
+    }
+    /// Hands over a song that is about to be used, so it plays at once.
+    pub fn song(&self, path: String, song: Arc<Vec<i16>>) {
+        self.with(|s| s.song = Some((path, song)));
     }
     pub fn seek(&self, t: f64) {
         self.with(|s| {
@@ -485,8 +494,17 @@ impl Painter {
                     continue;
                 };
                 let end = sc.timeline.duration();
+                let music = &sc.project.music;
+                if s.song.as_ref().is_some_and(|g| music.path.as_ref() == Some(&g.0)) {
+                    let (path, song) = s.song.take().unwrap();
+                    self.speaker.give(&path, song);
+                }
+                // An export needs the memory, and reads the song itself.
+                self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
+                // Picture and sound start together. Once running, nothing holds the picture up.
+                s.now.waiting = s.now.playing && !moving && !self.speaker.ready();
                 // The first picture after pressing play belongs to the old position.
-                if s.now.playing && std::mem::replace(&mut moving, true) {
+                if s.now.playing && !s.now.waiting && std::mem::replace(&mut moving, true) {
                     s.now.t += begun.duration_since(last).as_secs_f64().min(0.1) * s.now.rate as f64;
                     if s.now.t >= end {
                         if s.rec.is_some() {
@@ -497,13 +515,14 @@ impl Painter {
                         }
                     }
                 }
-                moving = s.now.playing;
+                moving = s.now.playing && !s.now.waiting;
                 last = begun;
                 s.now.t = s.now.t.clamp(0.0, end);
                 let f = sc.timeline.photo_at(s.now.t);
                 let cam = s.aim.map_or_else(|| sc.timeline.camera(f), |c| sc.timeline.within(c));
                 let rate_now = s.now.rate;
-                if let Some(r) = &mut s.rec {
+                let waiting = s.now.waiting;
+                if let Some(r) = s.rec.as_mut().filter(|_| !waiting) {
                     r.push(Sample { f, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov, rate: rate_now });
                 }
                 if !s.now.playing {
@@ -514,11 +533,8 @@ impl Painter {
                     }
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
-                let music = &sc.project.music;
-                // An export needs the memory, and reads the song itself.
-                self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
                 if s.now.playing {
-                    self.speaker.at(music.offset.max(0.0) as f64 + s.now.t, end - s.now.t, s.now.rate as f64, begun);
+                    self.speaker.at(music.offset.max(0.0) as f64 + s.now.t, end - s.now.t, s.now.rate as f64, begun, s.now.waiting);
                 } else {
                     self.speaker.stop();
                 }

@@ -1300,7 +1300,10 @@ impl Inner {
                     }
                     "song" => {
                         let f: String = arg(&v, "path")?;
-                        let r = Arc::new(crate::audio::Rises::of(&crate::audio::load(Path::new(&f))?));
+                        let sound = crate::audio::load(Path::new(&f))?;
+                        let r = Arc::new(crate::audio::Rises::of(&sound));
+                        me.viewer.song(f.clone(), crate::speaker::short(&sound));
+                        drop(sound);
                         *me.song.lock().unwrap() = Some((f.clone(), r.clone()));
                         me.edit("", |p| {
                             p.music.beats = crate::audio::beats(&r, &p.music.find);

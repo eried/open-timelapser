@@ -23,12 +23,18 @@ struct Now {
     left: f64,
     rate: f64,
     when: Instant,
+    /// The picture stands still until the sound can start.
+    held: bool,
 }
 
 #[derive(Default)]
 struct State {
     path: Option<String>,
     song: Option<Arc<Vec<i16>>>,
+    /// The song can't be read, or nothing here plays sound. The picture goes on without.
+    mute: bool,
+    /// The speakers are running.
+    open: bool,
     now: Option<Now>,
     quit: bool,
 }
@@ -53,29 +59,49 @@ impl Speaker {
             return;
         }
         s.path = path.map(Into::into);
-        s.song = None;
+        (s.song, s.mute) = (None, false);
         drop(s);
         let Some(path) = path.map(String::from) else { return };
-        if !std::mem::replace(&mut self.running, true) {
-            let l = self.link.clone();
-            let _ = std::thread::Builder::new().name("sound".into()).spawn(move || run(&l));
-        }
+        self.begin();
         let l = self.link.clone();
         std::thread::spawn(move || {
             // A song that is gone is told about on export. The preview is just quiet.
-            let Ok(a) = crate::audio::load(std::path::Path::new(&path)) else { return };
-            let pcm = Arc::new(a.pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect());
+            let pcm = crate::audio::load(std::path::Path::new(&path)).map(|a| short(&a));
             let mut s = l.0.lock().unwrap();
-            if s.path.as_ref() == Some(&path) {
-                s.song = Some(pcm);
+            if s.path.as_ref() == Some(&path) && s.song.is_none() {
+                s.mute = pcm.is_err();
+                s.song = pcm.ok();
                 l.1.notify_all();
             }
         });
     }
 
-    /// The picture plays, `song` seconds into the song and with `left` seconds of video to go.
-    pub fn at(&self, song: f64, left: f64, rate: f64, when: Instant) {
-        self.link.0.lock().unwrap().now = Some(Now { song, left, rate, when });
+    /// A song that was just read for its beats need not be read again.
+    pub fn give(&mut self, path: &str, song: Arc<Vec<i16>>) {
+        let mut s = self.link.0.lock().unwrap();
+        (s.path, s.song, s.mute) = (Some(path.into()), Some(song), false);
+        drop(s);
+        self.begin();
+    }
+
+    fn begin(&mut self) {
+        if !std::mem::replace(&mut self.running, true) {
+            let l = self.link.clone();
+            let _ = std::thread::Builder::new().name("sound".into()).spawn(move || run(&l));
+        }
+    }
+
+    /// Whether the picture may go on: the song is read and the speakers run, or there is
+    /// nothing to wait for.
+    pub fn ready(&self) -> bool {
+        let s = self.link.0.lock().unwrap();
+        s.path.is_none() || s.mute || s.song.is_some() && s.open
+    }
+
+    /// The picture is at `song` seconds into the song, with `left` seconds of video to go.
+    /// While `held` it stands there, and waits for [`Speaker::ready`].
+    pub fn at(&self, song: f64, left: f64, rate: f64, when: Instant, held: bool) {
+        self.link.0.lock().unwrap().now = Some(Now { song, left, rate, when, held });
         self.link.1.notify_all();
     }
 
@@ -89,6 +115,11 @@ impl Drop for Speaker {
         self.link.0.lock().unwrap().quit = true;
         self.link.1.notify_all();
     }
+}
+
+/// Half the memory, and all that speakers need.
+pub fn short(s: &crate::audio::Sound) -> Arc<Vec<i16>> {
+    Arc::new(s.pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect())
 }
 
 /// What is to be heard, or nothing.
@@ -110,9 +141,14 @@ fn run(l: &Link) {
         }
         // Opened for as long as it plays, so a headset plugged in meanwhile is found.
         let Ok(mut out) = out::Out::open() else {
+            l.0.lock().unwrap().mute = true;
             std::thread::sleep(Duration::from_secs(1));
             continue;
         };
+        {
+            let mut s = l.0.lock().unwrap();
+            (s.open, s.mute) = (true, false);
+        }
         let mut v = Voice::default();
         let mut b = [0i16; PIECE * 2];
         loop {
@@ -123,6 +159,13 @@ fn run(l: &Link) {
                 std::thread::sleep(Duration::from_secs_f64(out.ahead().min(0.2)));
                 break;
             };
+            if n.held {
+                // Keeps the speakers running until the picture starts.
+                if out.write(&[0; PIECE * 2]).is_err() {
+                    break;
+                }
+                continue;
+            }
             let on = (n.when.elapsed().as_secs_f64() + out.ahead()) * n.rate;
             v.fill(&song, n.song + on, n.left - on, n.rate, &mut b);
             if out.write(&b).is_err() {
@@ -133,6 +176,7 @@ fn run(l: &Link) {
                 HEARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        l.0.lock().unwrap().open = false;
     }
 }
 

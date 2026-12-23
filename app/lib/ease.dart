@@ -61,6 +61,12 @@ void paintMark(Canvas c, Offset at, String? ease, {bool last = false, bool lit =
   paintEase(c, r.deflate(3.4), ease, lit ? onLamp : (Tone.day ? Colors.white : Tone.dusk), last: last);
 }
 
+/// A mark where many are close together: only where it is.
+void paintDot(Canvas c, Offset at) {
+  c.drawCircle(at, 4.4, Paint()..color = Tone.slate);
+  c.drawCircle(at, 3.2, Paint()..color = Tone.snow);
+}
+
 /// The same line for lists and menus.
 class EaseIcon extends StatelessWidget {
   const EaseIcon(this.ease, {super.key, this.last = false, this.color});

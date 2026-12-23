@@ -260,6 +260,32 @@ class _PreviewState extends State<Preview> {
                   : null,
             ),
           ),
+        if (st.waiting ? 'Getting the song ready' : (onPhone ? s.working : null) case final doing?)
+          Positioned(
+            top: 10,
+            left: 8,
+            right: 8,
+            child: IgnorePointer(
+              child: Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.8), borderRadius: BorderRadius.circular(20)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox.square(dimension: 13, child: CircularProgressIndicator(strokeWidth: 1.8)),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(doing, style: digits.copyWith(fontSize: 13), maxLines: 2),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (st.recording)
           Positioned.fill(
             child: IgnorePointer(

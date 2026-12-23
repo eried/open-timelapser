@@ -54,7 +54,7 @@ void main() {
           'enabled': true,
           'steps': false,
           'points': [
-            for (var i = 0; i < 8; i++) {'f': 4.0 + i * 7, 'speed': i.isEven ? 0.44 : 2.6},
+            for (var i = 0; i < 22; i++) {'f': 4.0 + i * 3.5, 'speed': i.isEven ? 0.44 : 2.6},
             {'f': 90.0, 'speed': 1.0},
           ],
         };
@@ -102,9 +102,11 @@ void main() {
           await shoot(t, '${p.name}-$label-${k.name}');
           if (label == 'phone' && (k == PanelKind.speed || k == PanelKind.move)) {
             final card = find.byType(k == PanelKind.speed ? PointCard : KeyCard);
-            e.now = Status(duration: 3.3, photo: k == PanelKind.speed ? 18 : 30, fov: 80, drawn: 1);
+            e.now = Status(duration: 3.3, photo: k == PanelKind.speed ? 25 : 30, fov: 80, drawn: 1);
             await t.pump(const Duration(milliseconds: 100));
             await Scrollable.ensureVisible(t.element(card));
+            if (k == PanelKind.move) e.emit({'event': 'aligning', 'done': 21, 'total': 60});
+            await t.pump(const Duration(milliseconds: 50));
             await shoot(t, '${p.name}-$label-card-${k.name}');
           }
           if (k == PanelKind.speed) {

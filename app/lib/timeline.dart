@@ -13,6 +13,7 @@ import 'device.dart';
 import 'ease.dart';
 import 'engine.dart';
 import 'panels.dart' show PanelKind;
+import 'point_card.dart' show atPlayhead;
 import 'session.dart';
 import 'style.dart';
 import 'timing_editor.dart';
@@ -116,6 +117,17 @@ class TimelineViewState extends State<TimelineView> {
   }
 
   List<Json> get _keys => [for (final k in s.model!.keys) Map<String, dynamic>.from(k)];
+
+  /// Whether marks with their curve inside would cover each other, or nearly.
+  bool crowded(List<dynamic> marks) {
+    var before = double.negativeInfinity;
+    for (final p in marks) {
+      final x = xOf(num_((p as Map)['f']));
+      if (x - before < markSize.width + 5) return true;
+      before = x;
+    }
+    return false;
+  }
 
   /// Where keyframes sit in their lane.
   static double keyTop(double h) => h - 12;
@@ -627,6 +639,21 @@ class _Head extends CustomPainter {
         ..close(),
       p,
     );
+    // The keyframe or point it stands on, in full also where they are crowded.
+    final m = v.s.model!;
+    if (v.camera > 0) {
+      final i = atPlayhead(m.keys, st.photo);
+      if (i >= 0) paintMark(canvas, Offset(v.xOf(num_(m.keys[i]['f'])), _ruler + _photos + TimelineViewState.keyTop(_camera)), m.keys[i]['ease'] as String?, last: i == m.keys.length - 1, lit: true);
+    }
+    if (v.speed > 0 && v._speedOn) {
+      final all = v._points;
+      final i = atPlayhead(all, st.photo);
+      if (i >= 0) {
+        final q = all[i];
+        final o = Offset(v.xOf(num_(q['f'])), v._speedY + TimelineViewState.speedTop(_speed, num_(q['speed'], 1)));
+        paintMark(canvas, o, (q['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1, lit: true);
+      }
+    }
   }
 
   @override
@@ -791,7 +818,8 @@ class _Lanes extends CustomPainter {
     }
     _curve(canvas, w, m, c.yaw, _camera, Tone.twilight);
     for (final (i, k) in m.keys.indexed) {
-      paintMark(canvas, Offset(v.xOf(num_(k['f'])), TimelineViewState.keyTop(_camera)), k['ease'] as String?, last: i == m.keys.length - 1);
+      final o = Offset(v.xOf(num_(k['f'])), TimelineViewState.keyTop(_camera));
+      v.crowded(m.keys) ? paintDot(canvas, o) : paintMark(canvas, o, k['ease'] as String?, last: i == m.keys.length - 1);
     }
   }
 
@@ -856,11 +884,12 @@ class _Lanes extends CustomPainter {
     final all = m.speed['points'] as List;
     Offset place(dynamic p) => Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, num_(p['speed'], 1)));
     // Where many points are close together, only the speeds that can be read are written.
-    final taken = [for (final p in all) Rect.fromCenter(center: place(p), width: 20, height: 17)];
+    final crowded = v.crowded(all);
+    final taken = [for (final p in all) Rect.fromCenter(center: place(p), width: crowded ? 9 : 20, height: crowded ? 9 : 17)];
     for (final (i, p) in all.indexed) {
       final sp = num_(p['speed'], 1);
       final o = place(p);
-      paintMark(canvas, o, (p['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1);
+      crowded ? paintDot(canvas, o) : paintMark(canvas, o, (p['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1);
       final at = o + Offset(11, o.dy > 16 ? -15 : 4);
       final room = at & Size(times(sp).length * 6.5, 13);
       if (taken.indexed.any((r) => r.$1 != i && r.$2.overlaps(room))) continue;

@@ -32,7 +32,7 @@ pub struct OtlStatus {
     pub pitch: f32,
     pub roll: f32,
     pub fov: f32,
-    /// 1 playing, 2 recording, 4 looking around, 8 sharp.
+    /// 1 playing, 2 recording, 4 looking around, 8 sharp, 16 waiting for the song.
     pub flags: u32,
     pub drawn: u32,
 }
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn otl_status(out: *mut OtlStatus) {
         pitch: n.cam.pitch,
         roll: n.cam.roll,
         fov: n.cam.fov,
-        flags: n.playing as u32 | (n.recording as u32) << 1 | (n.looking as u32) << 2 | (n.sharp as u32) << 3,
+        flags: n.playing as u32 | (n.recording as u32) << 1 | (n.looking as u32) << 2 | (n.sharp as u32) << 3 | (n.waiting as u32) << 4,
         drawn: n.drawn as u32,
     };
 }

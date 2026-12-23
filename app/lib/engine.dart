@@ -23,6 +23,9 @@ class Status {
   bool get looking => flags & 4 != 0;
   bool get sharp => flags & 8 != 0;
 
+  /// Playing begins as soon as the song is ready.
+  bool get waiting => flags & 16 != 0;
+
   bool same(Status o) =>
       t == o.t && duration == o.duration && photo == o.photo && rate == o.rate && yaw == o.yaw && pitch == o.pitch && roll == o.roll && fov == o.fov && flags == o.flags;
 }

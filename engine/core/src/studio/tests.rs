@@ -361,13 +361,28 @@ fn the_song_is_heard_while_the_preview_plays() {
     std::fs::write(&song, wav((0..RATE as usize * 6).map(|i| if i / 50 % 2 == 0 { 8 } else { -8 }))).unwrap();
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"music": {"path": song}, "pace": {"length": 5.0}}}));
-    r.still();
-    r.run(0.5);
-    assert_eq!(HEARD.load(Relaxed), 0, "quiet while nothing plays");
+    // Played at once, the picture waits for the song, and then both go together.
     r.go(json!({"op": "play", "on": true}));
+    r.run(0.05);
+    let until = Instant::now() + Duration::from_secs(20);
+    while r.studio.viewer().status().waiting {
+        assert_eq!(r.studio.viewer().status().t, 0.0, "the picture stands still");
+        assert!(Instant::now() < until);
+        r.run(0.02);
+    }
+    let (n, t) = (HEARD.load(Relaxed), r.studio.viewer().status().t);
+    assert!(n < 12 && t < 0.15, "{n} pieces heard, the picture at {t}");
     r.run(1.5);
+    let (n, t) = (HEARD.load(Relaxed) as f64 / 100.0, r.studio.viewer().status().t);
+    assert!(t > 0.5 && n > t - 0.12 && n < t + 0.3, "{n} s heard, the picture at {t} s");
+    r.go(json!({"op": "play", "on": false}));
+    r.still();
     let n = HEARD.load(Relaxed);
-    assert!((90..=180).contains(&n), "{n} pieces of 10 ms in 1.5 s");
+    r.run(0.5);
+    assert_eq!(HEARD.load(Relaxed), n, "quiet while nothing plays");
+    r.go(json!({"op": "play", "on": true}));
+    r.run(1.0);
+    assert!(HEARD.load(Relaxed) > n + 50);
     // Paused, and also when the screen no longer asks for pictures.
     r.go(json!({"op": "play", "on": false}));
     r.run(0.3);

@@ -8,6 +8,7 @@ import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
+import 'package:opentimelapser/point_card.dart';
 import 'package:opentimelapser/preview.dart';
 import 'package:opentimelapser/timeline.dart';
 
@@ -129,8 +130,20 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
     }
 
-    expect(find.text('2 points, none here'), findsOneWidget);
-    await press(find.text('Add a point here'));
+    // The one that counts there is shown, and the card is as tall as on a point.
+    expect(find.text('Point 1 of 2'), findsOneWidget);
+    final tall = t.getSize(find.byType(PointCard)).height;
+    // While it plays, nothing in the panel moves or changes.
+    e.now = const Status(duration: 3.3, photo: 60, fov: 80, drawn: 1, flags: 1);
+    e.emit({'event': 'edited'});
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text('Point 1 of 2'), findsOneWidget);
+    e.now = const Status(duration: 3.3, photo: 40, fov: 80, drawn: 1);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 100));
+    await press(find.text('Add here'));
+    expect(t.getSize(find.byType(PointCard)).height, tall);
     List<Object?> at() => [for (final p in (e.edit['speed'] as Map)['points'] as List) (p as Map)['f']];
     expect(at(), [20.0, 40.0, 60.0]);
     expect(find.text('Point 2 of 3'), findsOneWidget);
@@ -140,9 +153,26 @@ void main() {
     e.emit({'event': 'edited'});
     await t.pump(const Duration(milliseconds: 600));
     await t.pump(const Duration(milliseconds: 100));
-    await press(find.text('Remove'));
+    await press(find.descendant(of: find.byType(PointCard), matching: find.byIcon(Icons.delete_outline)));
     expect(at(), [20.0, 60.0]);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('what the app is doing is said over the picture, and Play is beside back to the beginning', (t) async {
+    for (final size in const [upright, small, sideways]) {
+      await start(t, size: size);
+      e.emit({'event': 'aligning', 'done': 3, 'total': 60});
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.descendant(of: find.byType(Preview), matching: find.text('Aligning, 3 of 60')), findsOneWidget);
+      expect(find.text('Aligning, 3 of 60'), findsOneWidget);
+      if (size != sideways) {
+        await t.tap(find.byTooltip('Back to the beginning (Home)'));
+        expect(e.made('seek_photo').last['f'], 0.0);
+      }
+      expect(t.takeException(), isNull, reason: '$size');
+      await t.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('a length chosen from the menu wins over the one typed', (t) async {
