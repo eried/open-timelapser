@@ -340,30 +340,26 @@ class ShapeMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = s.model!;
     final shape = shapeOf(m);
-    return PopupMenuButton<String>(
-      tooltip: 'Shape of the video',
-      initialValue: shape,
-      onSelected: (k) {
+    return Combo<String>(
+      tip: 'Shape of the video',
+      plain: true,
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.crop, size: 16, color: Tone.fog),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(shape, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+      lines: [for (final k in shapesFor(m).keys) (value: k, child: Text(k), on: k == shape)],
+      onPicked: (k) {
         final (p, a) = shapesFor(m)[k]!;
         s.edit({
           'view': {'projection': p, if (p == 'flat') 'aspect': a},
         });
       },
-      itemBuilder: (_) => [for (final k in shapesFor(m).keys) PopupMenuItem(value: k, height: 38, child: Text(k))],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.crop, size: 16, color: Tone.fog),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(shape, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-            ),
-            Icon(Icons.arrow_drop_down, size: 18, color: Tone.fog),
-          ],
-        ),
-      ),
     );
   }
 }

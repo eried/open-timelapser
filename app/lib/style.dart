@@ -491,3 +491,130 @@ class Wordmark extends StatelessWidget {
     ),
   );
 }
+
+/// One line of a list that opens from a button.
+typedef Line<T> = ({T value, Widget child, bool on});
+
+/// Opens a list right at the button [context] belongs to: under it, or over it where there is
+/// more room. It is there at once, with the line that is on in view.
+Future<T?> pickLine<T>(BuildContext context, List<Line<T>> lines) {
+  final nav = Navigator.of(context);
+  final box = context.findRenderObject()! as RenderBox;
+  final at = box.localToGlobal(Offset.zero, ancestor: nav.overlay!.context.findRenderObject()) & box.size;
+  const high = 42.0;
+  return nav.push(
+    RawDialogRoute<T>(
+      barrierDismissible: true,
+      barrierLabel: 'Close the list',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 90),
+      transitionBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+      pageBuilder: (context, _, _) {
+        final safe = MediaQuery.paddingOf(context);
+        final all = MediaQuery.sizeOf(context);
+        final under = all.height - safe.bottom - at.bottom - 12, over = at.top - safe.top - 12;
+        final wanted = lines.length * high + 8;
+        final down = under >= math.min(wanted, 5 * high) || under >= over;
+        final tall = math.min(wanted, math.min(down ? under : over, 9 * high + 8));
+        final on = lines.indexWhere((l) => l.on);
+        return CustomSingleChildLayout(
+          delegate: _AtButton(at, down, tall),
+          child: Material(
+            color: Tone.ridge,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(6),
+            clipBehavior: Clip.antiAlias,
+            child: SingleChildScrollView(
+              controller: ScrollController(initialScrollOffset: ((on + 0.5) * high - tall / 2).clamp(0, math.max(0, wanted - tall)).toDouble()),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: IntrinsicWidth(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final l in lines)
+                      Semantics(
+                        selected: l.on,
+                        button: true,
+                        child: InkWell(
+                          onTap: () => Navigator.pop(context, l.value),
+                          child: Container(
+                            height: high,
+                            constraints: const BoxConstraints(minWidth: 84),
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            alignment: Alignment.centerLeft,
+                            child: DefaultTextStyle.merge(
+                              style: digits.copyWith(fontSize: 14, color: l.on ? Tone.lamp : Tone.snow),
+                              child: l.child,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _AtButton extends SingleChildLayoutDelegate {
+  _AtButton(this.at, this.down, this.tall);
+  final Rect at;
+  final bool down;
+  final double tall;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints c) => BoxConstraints(maxWidth: math.min(300, c.maxWidth - 16), maxHeight: tall);
+
+  @override
+  Offset getPositionForChild(Size size, Size child) => Offset(at.left.clamp(8.0, math.max(8.0, size.width - child.width - 8)), down ? at.bottom + 4 : at.top - 4 - child.height);
+
+  @override
+  bool shouldRelayout(_AtButton o) => o.at != at || o.down != down || o.tall != tall;
+}
+
+/// A value, or an icon, that opens a list of others.
+class Combo<T> extends StatelessWidget {
+  const Combo({super.key, required this.tip, required this.label, required this.lines, required this.onPicked, this.arrow = true, this.plain = false});
+  final String tip;
+  final Widget label;
+  final List<Line<T>> lines;
+
+  /// Null when there is nothing to choose.
+  final ValueChanged<T>? onPicked;
+
+  /// With the little arrow, and without a background.
+  final bool arrow, plain;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tip,
+    child: Material(
+      color: plain ? Colors.transparent : Tone.ridge,
+      borderRadius: BorderRadius.circular(5),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(5),
+        onTap: onPicked == null
+            ? null
+            : () async {
+                final v = await pickLine(context, lines);
+                if (v != null) onPicked!(v);
+              },
+        child: Container(
+          height: 38,
+          padding: EdgeInsets.only(left: 9, right: arrow ? 2 : 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: label),
+              if (arrow) Icon(Icons.arrow_drop_down, size: 18, color: onPicked == null ? Colors.transparent : Tone.fog),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

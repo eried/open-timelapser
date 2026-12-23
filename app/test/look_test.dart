@@ -30,8 +30,9 @@ void main() {
 
   Future<void> shoot(WidgetTester t, String name) async {
     await t.pump(const Duration(milliseconds: 300));
-    final b = t.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
-    final img = await t.runAsync(() => b.toImage());
+    // The whole window, with the lists and dialogs over the page.
+    final view = t.binding.renderViews.first;
+    final img = await t.runAsync(() => (view.debugLayer! as OffsetLayer).toImage(Offset.zero & view.size));
     final png = await t.runAsync(() => img!.toByteData(format: ui.ImageByteFormat.png));
     File('$dir/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
   }
@@ -108,6 +109,17 @@ void main() {
             if (k == PanelKind.move) e.emit({'event': 'aligning', 'done': 21, 'total': 60});
             await t.pump(const Duration(milliseconds: 50));
             await shoot(t, '${p.name}-$label-card-${k.name}');
+            if (k == PanelKind.speed) {
+              for (final (tip, name) in const [('The photo it is on', 'open-photo'), ('Go to another point', 'open-point'), ('Delete', 'open-delete'), ('Shape of the video', 'open-shape')]) {
+                await t.tap(find.byTooltip(tip));
+                await t.pump();
+                await t.pump(const Duration(milliseconds: 200));
+                await shoot(t, '${p.name}-$label-$name');
+                await t.tapAt(const Offset(4, 300));
+                await t.pump(const Duration(milliseconds: 200));
+                await t.pump(const Duration(milliseconds: 200));
+              }
+            }
           }
           if (k == PanelKind.speed) {
             await t.scrollUntilVisible(find.text('Tune'), 80, scrollable: find.descendant(of: find.byType(SidePanel), matching: find.byType(Scrollable)).first);

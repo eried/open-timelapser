@@ -110,9 +110,9 @@ void main() {
       await t.pumpAndSettle();
       expect(e.made('seek_photo').last.values, contains(20.0));
       expect(find.byType(Dialog), findsNothing);
-      expect(find.text('1 of 2'), findsOneWidget);
+      expect(find.text('1/2'), findsOneWidget);
       expect(find.text('1.0x'), findsWidgets);
-      expect(t.getSize(find.byType(PointCard)).height, lessThan(100));
+      expect(t.getSize(find.byType(PointCard)).height, lessThan(45));
       expect(t.takeException(), isNull, reason: '$size');
       await t.pumpWidget(const SizedBox());
     }
@@ -132,22 +132,22 @@ void main() {
     }
 
     // The one that counts there is shown, and the card is as tall as on a point.
-    expect(find.text('1 of 2'), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
     final tall = t.getSize(find.byType(PointCard)).height;
     // While it plays, nothing in the panel moves or changes.
     e.now = const Status(duration: 3.3, photo: 60, fov: 80, drawn: 1, flags: 1);
     e.emit({'event': 'edited'});
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 100));
-    expect(find.text('1 of 2'), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
     e.now = const Status(duration: 3.3, photo: 40, fov: 80, drawn: 1);
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 100));
-    await press(find.text('Add here'));
+    await press(find.byTooltip('Add a point here'));
     expect(t.getSize(find.byType(PointCard)).height, tall);
     List<Object?> at() => [for (final p in (e.edit['speed'] as Map)['points'] as List) (p as Map)['f']];
     expect(at(), [20.0, 40.0, 60.0]);
-    expect(find.text('2 of 3'), findsOneWidget);
+    expect(find.text('2/3'), findsOneWidget);
     // The combos: one of the speeds, one typed, the way to the next, another photo, another point.
     Future<void> pick(String combo, String item) async {
       await press(find.byTooltip(combo));
@@ -166,11 +166,24 @@ void main() {
     expect(second()['speed'], 0.65);
     await pick('How it gets to the next one', 'Jump');
     expect(second()['ease'], 'hold');
-    await pick('The photo it is on', 'One photo later');
+    // The photos around it are there as numbers. The same one again changes nothing.
+    await press(find.byTooltip('The photo it is on'));
+    await t.pumpAndSettle();
+    for (final n in ['38', '40', '41', '42', '44']) {
+      expect(find.text(n), findsOneWidget, reason: n);
+    }
+    // The list is at its button, not across the screen.
+    final list = t.getRect(find.text('41')), button = t.getRect(find.byTooltip('The photo it is on'));
+    expect((list.left - button.left).abs(), lessThan(30));
+    final edits = e.made('edit').length;
+    await t.tap(find.text('41'));
+    await t.pumpAndSettle();
+    expect(e.made('edit').length, edits);
+    await pick('The photo it is on', '42');
     expect(at(), [20.0, 41.0, 60.0]);
     await pick('Go to another point', '3.  photo 61,  2.0x');
     expect(e.made('seek_photo').last['f'], 60.0);
-    expect(find.text('3 of 3'), findsOneWidget);
+    expect(find.text('3/3'), findsOneWidget);
     await pick('Go to another point', '2.  photo 42,  0.65x');
     await pick('The photo it is on', 'Another photo');
     await t.enterText(find.byType(EditableText).last, '900');
@@ -181,8 +194,11 @@ void main() {
     e.emit({'event': 'edited'});
     await t.pump(const Duration(milliseconds: 600));
     await t.pump(const Duration(milliseconds: 100));
-    await press(find.descendant(of: find.byType(PointCard), matching: find.byIcon(Icons.delete_outline)));
+    await pick('Delete', 'Delete this one');
     expect(at(), [20.0, 60.0]);
+    await pick('Delete', 'Delete all 2');
+    expect(at(), isEmpty);
+    expect(find.text('No points yet'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 

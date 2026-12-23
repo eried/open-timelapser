@@ -61,10 +61,13 @@ class PointCard extends StatelessWidget {
       value: (i) {
         final now = num_(list[i]['speed'], 1);
         void set(double v) => save([...list]..[i] = {...list[i], 'speed': v});
-        return _Combo<double>(
+        return Combo<double>(
           tip: 'The speed from this point on',
           label: Text(times(now), style: _chip),
-          items: [for (final v in _speeds) (v, Text(times(v)), (v - now).abs() < 0.005), (-1, const Text('Another speed'), false)],
+          lines: [
+            for (final v in _speeds) (value: v, child: Text(times(v)), on: (v - now).abs() < 0.005),
+            (value: -1, child: const Text('Another speed'), on: false),
+          ],
           onPicked: (v) async {
             if (v > 0) return set(v);
             final typed = await askNumber(context, 'Speed', now, digits: 2, suffix: 'x');
@@ -167,51 +170,6 @@ Future<double?> askNumber(BuildContext context, String title, double now, {int d
 
 final _chip = digits.copyWith(fontSize: 13);
 
-/// A value that opens a list of others.
-class _Combo<T> extends StatelessWidget {
-  const _Combo({super.key, required this.tip, required this.label, required this.items, required this.onPicked});
-  final String tip;
-  final Widget label;
-
-  /// Value, what it looks like, and whether it is the one now.
-  final List<(T, Widget, bool)> items;
-
-  /// Null when there is nothing to choose.
-  final ValueChanged<T>? onPicked;
-
-  @override
-  Widget build(BuildContext context) => PopupMenuButton<T>(
-    tooltip: tip,
-    enabled: onPicked != null,
-    onSelected: onPicked,
-    constraints: const BoxConstraints(minWidth: 120, maxWidth: 280, maxHeight: 420),
-    initialValue: items.where((e) => e.$3).firstOrNull?.$1,
-    itemBuilder: (_) => [
-      for (final (v, w, on) in items)
-        PopupMenuItem(
-          value: v,
-          height: 42,
-          child: DefaultTextStyle.merge(
-            style: digits.copyWith(fontSize: 14, color: on ? Tone.lamp : null),
-            child: w,
-          ),
-        ),
-    ],
-    child: Container(
-      height: 38,
-      padding: const EdgeInsets.only(left: 9, right: 3),
-      decoration: BoxDecoration(color: Tone.ridge, borderRadius: BorderRadius.circular(5)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          label,
-          Icon(Icons.arrow_drop_down, size: 18, color: onPicked == null ? Colors.transparent : Tone.fog),
-        ],
-      ),
-    ),
-  );
-}
-
 class _Card extends StatefulWidget {
   const _Card(this.s, this.list, {required this.name, required this.eases, required this.save, required this.says, required this.add, this.value, this.below, this.here});
   final Session s;
@@ -234,7 +192,7 @@ class _Card extends StatefulWidget {
   State<_Card> createState() => _CardState();
 }
 
-/// One row of combos and one of buttons, always the same height: between two points it shows the
+/// One row, always the same height: between two points it shows the
 /// one that counts there, and while the video plays it stays as it was.
 class _CardState extends State<_Card> {
   double _photo = 0;
@@ -261,8 +219,8 @@ class _CardState extends State<_Card> {
       if (still && _left == null) _photo = st.photo;
       final here = atPlayhead(list, _photo);
       final i = here >= 0 ? here : math.max(0, list.lastIndexWhere((p) => num_(p['f']) <= _photo));
-      final (label, icon) = here >= 0 && widget.here != null ? widget.here! : ('Add here', Icons.add);
       final name = widget.name;
+      final (label, icon) = here >= 0 && widget.here != null ? widget.here! : ('Add a $name here', Icons.add);
       return IgnorePointer(
         ignoring: !still,
         child: Opacity(
@@ -270,39 +228,39 @@ class _CardState extends State<_Card> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (list.isEmpty)
-                Quiet('No ${name}s yet.')
-              else ...[
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  spacing: 5,
+                  children: [
+                    _Do(label, icon, here >= 0 && widget.here == null ? null : widget.add),
+                    if (list.isEmpty)
+                      Padding(padding: const EdgeInsets.only(left: 6), child: Quiet('No ${name}s yet'))
+                    else ...[
                       _which(i, here >= 0),
-                      const SizedBox(width: 6),
-                      if (widget.value != null) ...[widget.value!(i), const SizedBox(width: 6)],
+                      ?widget.value?.call(i),
                       _where(i),
-                      const SizedBox(width: 6),
                       _ramp(i),
+                      Combo<bool>(
+                        tip: 'Delete',
+                        arrow: false,
+                        label: Icon(Icons.delete_outline, size: 18, color: Tone.snow),
+                        lines: [
+                          (value: false, child: const Text('Delete this one'), on: false),
+                          if (list.length > 1) (value: true, child: Text('Delete all ${list.length}'), on: false),
+                        ],
+                        onPicked: (all) {
+                          final n = list.length;
+                          widget.save(all ? [] : ([...list]..removeAt(i)));
+                          if (all) s.notice.value = '$n ${name}s deleted. Undo brings them back.';
+                        },
+                      ),
                     ],
-                  ),
+                  ],
                 ),
-                if (widget.below != null) widget.below!(i),
-              ],
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  SmallButton(label, here >= 0 && widget.here == null ? null : widget.add, icon: icon),
-                  const Spacer(),
-                  if (list.isNotEmpty) ListIcon(Icons.delete_outline, 'Remove this $name', () => widget.save([...list]..removeAt(i))),
-                  if (list.length > 1)
-                    ListIcon(Icons.delete_sweep_outlined, 'Remove all', () {
-                      final n = list.length;
-                      widget.save([]);
-                      s.notice.value = '$n ${name}s removed. Undo brings them back.';
-                    }),
-                ],
               ),
+              if (list.isNotEmpty) ?widget.below?.call(i),
             ],
           ),
         ),
@@ -310,11 +268,11 @@ class _CardState extends State<_Card> {
     },
   );
 
-  Widget _which(int i, bool here) => _Combo<int>(
+  Widget _which(int i, bool here) => Combo<int>(
     tip: 'Go to another ${widget.name}',
-    label: Text('${i + 1} of ${list.length}', style: _chip.copyWith(color: here ? Tone.lamp : null)),
-    items: [
-      for (final (k, p) in list.indexed) (k, Text('${k + 1}.  photo ${num_(p['f']).round() + 1},  ${widget.says(p)}'), k == i),
+    label: Text('${i + 1}/${list.length}', style: _chip.copyWith(color: here ? Tone.lamp : null)),
+    lines: [
+      for (final (k, p) in list.indexed) (value: k, child: Text('${k + 1}.  photo ${num_(p['f']).round() + 1},  ${widget.says(p)}'), on: k == i),
     ],
     onPicked: (k) => _go(num_(list[k]['f'])),
   );
@@ -333,27 +291,22 @@ class _CardState extends State<_Card> {
       widget.save([...list]..[i] = {...list[i], 'f': f});
     }
 
-    return _Combo<String>(
+    // The photos around it, as far as the neighbours let it go.
+    final now = f.round(), head = _photo.round();
+    final near = [for (var k = now - 3; k <= now + 3; k++) if (k == now || k >= lo && k <= hi) k];
+    return Combo<int>(
       tip: 'The photo it is on',
-      label: Text('Photo ${f.round() + 1}', style: _chip),
-      items: [
-        if ((_photo - f).abs() > 0.5) ('here', Text('To the playhead, photo ${_photo.round() + 1}'), false),
-        if (f.roundToDouble() - 1 >= lo) ('before', const Text('One photo earlier'), false),
-        if (f.roundToDouble() + 1 <= hi) ('after', const Text('One photo later'), false),
-        ('other', const Text('Another photo'), false),
+      label: Text('Photo ${now + 1}', style: _chip),
+      lines: [
+        if (!near.contains(head) && head >= lo && head <= hi) (value: head, child: Text('${head + 1}, at the playhead'), on: false),
+        for (final k in near) (value: k, child: Text('${k + 1}'), on: k == now),
+        (value: -1, child: const Text('Another photo'), on: false),
       ],
       onPicked: (v) async {
-        switch (v) {
-          case 'here':
-            move(_photo);
-          case 'before':
-            move(f.roundToDouble() - 1);
-          case 'after':
-            move(f.roundToDouble() + 1);
-          default:
-            final typed = await askNumber(context, 'Photo ${lo.round() + 1} to ${hi.round() + 1}', f.roundToDouble() + 1);
-            if (typed != null && mounted) move(typed - 1);
-        }
+        if (v == now) return;
+        if (v >= 0) return move(v.toDouble());
+        final typed = await askNumber(context, 'Photo ${math.min(now, lo.ceil()) + 1} to ${math.max(now, hi.floor()) + 1}', now + 1);
+        if (typed != null && mounted) move(typed - 1);
       },
     );
   }
@@ -362,21 +315,21 @@ class _CardState extends State<_Card> {
   Widget _ramp(int i) {
     final last = i == list.length - 1;
     final now = list[i]['ease'] as String?;
-    return _Combo<(String?,)>(
+    return Combo<(String?,)>(
       tip: last ? 'The last one counts to the end' : 'How it gets to the next one',
       label: EaseIcon(now, last: last, color: last ? null : Tone.snow),
-      items: [
+      lines: [
         for (final e in widget.eases.entries)
           (
-            (e.key,),
-            Row(
+            value: (e.key,),
+            child: Row(
               children: [
                 EaseIcon(e.key, color: e.key == now ? Tone.lamp : null),
                 const SizedBox(width: 10),
                 Text(e.value),
               ],
             ),
-            e.key == now,
+            on: e.key == now,
           ),
       ],
       onPicked: last
@@ -388,4 +341,26 @@ class _CardState extends State<_Card> {
             },
     );
   }
+}
+
+/// A button with only its icon, as tall as the combos.
+class _Do extends StatelessWidget {
+  const _Do(this.tip, this.icon, this.onPressed);
+  final String tip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tip,
+    child: Material(
+      color: onPressed == null ? Colors.transparent : Tone.ridge,
+      borderRadius: BorderRadius.circular(5),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(5),
+        onTap: onPressed,
+        child: SizedBox.square(dimension: 38, child: Icon(icon, size: 19, color: onPressed == null ? Tone.ridge : Tone.lamp)),
+      ),
+    ),
+  );
 }
