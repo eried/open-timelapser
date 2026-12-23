@@ -38,9 +38,8 @@ pub fn open(s: &Spec, path: &Path) -> Result<Box<dyn Encoder>> {
     return Ok(Box::new(windows::Writer::open(s, path)?));
     #[cfg(target_os = "android")]
     return Ok(Box::new(crate::ndk::Writer::open(s, path)?));
-    #[cfg(not(any(windows, target_os = "android")))]
-    {
-        let _ = (s, path);
-        anyhow::bail!("Saving video is not available on this system yet.")
-    }
+    #[cfg(target_os = "linux")]
+    return Ok(Box::new(crate::ffmpeg::Writer::open(s, path)?));
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(crate::mac::Writer::open(s, path)?));
 }

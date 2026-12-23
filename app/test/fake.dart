@@ -18,6 +18,9 @@ class FakeEngine extends Engine {
   /// Whether the first picture comes at once.
   bool draws = true;
   List<Json> projects = [];
+
+  /// Whether videos can be read and written here.
+  Json media = {'ready': true, 'install': null};
   String? fail;
 
   static const n = 100;
@@ -126,6 +129,8 @@ class FakeEngine extends Engine {
     }
     List<double> flat(double v) => List.filled(n, v);
     switch (op) {
+      case 'media':
+        return media;
       case 'projects':
         return projects;
       case 'open':

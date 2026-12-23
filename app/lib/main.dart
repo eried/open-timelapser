@@ -18,13 +18,20 @@ import 'session.dart';
 import 'style.dart';
 
 /// Where projects and copies of photos live.
-String libraryFolder([Map<String, String>? env, bool? store]) {
+String libraryFolder([Map<String, String>? env, bool? store, bool? mac]) {
   final e = env ?? Platform.environment;
   if (e['OTL_LIBRARY'] case final set? when set.isNotEmpty) return set;
   if (phoneRoot.isNotEmpty) return phoneRoot;
   // Windows deletes a Store app's AppData with the app, and the photos here may be the only ones.
   if (e['USERPROFILE'] case final home? when store ?? fromStore()) return p.join(home, 'Open Timelapser');
-  final base = e['LOCALAPPDATA'] ?? e['HOME'] ?? Directory.systemTemp.path;
+  final home = e['HOME'];
+  final base =
+      e['LOCALAPPDATA'] ??
+      (home == null
+          ? Directory.systemTemp.path
+          : mac ?? Platform.isMacOS
+          ? p.join(home, 'Library', 'Application Support')
+          : e['XDG_DATA_HOME'] ?? p.join(home, '.local', 'share'));
   return p.join(base, 'OpenTimelapser');
 }
 

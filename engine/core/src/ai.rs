@@ -57,13 +57,16 @@ pub fn tool() -> Option<PathBuf> {
         .clone();
     #[cfg(not(target_os = "android"))]
     T.get_or_init(|| {
-        let exe = "rife-ncnn-vulkan.exe";
+        let exe = if cfg!(windows) { "rife-ncnn-vulkan.exe" } else { "rife-ncnn-vulkan" };
         let mut places = vec![];
         if let Some(p) = std::env::var_os("OTL_RIFE") {
             places.push(PathBuf::from(p));
         }
         if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
             places.push(d.join("rife").join(exe));
+            // Inside a Mac app, programs and what they come with are kept apart.
+            #[cfg(target_os = "macos")]
+            places.push(d.join("../Resources/rife").join(exe));
         }
         if let Some(d) = std::env::var_os("LOCALAPPDATA") {
             places.push(PathBuf::from(d).join("OpenTimelapser").join("tools").join("rife").join(exe));

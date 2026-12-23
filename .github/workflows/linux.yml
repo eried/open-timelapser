@@ -1,0 +1,81 @@
+# Builds the Linux app. For a tag such as v1.0.5 the .deb and the .tar.gz are added to the draft
+# release that the Windows workflow makes. On the branch mac-linux it only builds and tests.
+name: Linux
+on:
+  push:
+    tags: ['v*']
+    branches: [mac-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The oldest there is, so the app also runs on older systems.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libudev-dev libasound2-dev ffmpeg desktop-file-utils xvfb mesa-vulkan-drivers libvulkan1 imagemagick x11-utils
+          rustup toolchain install 1.93.0 --profile minimal
+          rustup default 1.93.0
+          git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: AI in-betweens
+        run: sh tool/get_rife.sh linux
+
+      # Those that draw a lot need a graphics card, so they run at home.
+      - name: Engine tests
+        working-directory: engine
+        run: cargo test --release --locked -p otl-core -- ffmpeg video_in opus
+
+      - name: App tests
+        working-directory: app
+        run: flutter test
+
+      - name: Build and pack
+        run: |
+          sh tool/package_linux.sh --build
+          desktop-file-validate packaging/linux/opentimelapser.desktop
+
+      - name: The installed app opens
+        run: |
+          sudo apt-get install -y -q ./out/linux/*.deb
+          Xvfb :9 -screen 0 1600x1000x24 &
+          sleep 2
+          DISPLAY=:9 opentimelapser > app.log 2>&1 &
+          sleep 25
+          cat app.log
+          DISPLAY=:9 xwininfo -root -tree | grep "Open Timelapser"
+          DISPLAY=:9 import -window root window.png
+          kill -0 $!
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux
+          path: |
+            out/linux/*
+            window.png
+
+      - name: Into the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 90); do
+            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
+            sleep 20
+          done
+          gh release upload "$GITHUB_REF_NAME" out/linux/* --clobber

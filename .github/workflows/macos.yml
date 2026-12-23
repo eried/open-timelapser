@@ -1,0 +1,121 @@
+# Builds the Mac app, for Apple and Intel Macs. For a tag such as v1.0.5 the .dmg is added to the
+# draft release that the Windows workflow makes, once it can be signed. On the branch mac-linux it
+# only builds and tests.
+#
+# Signing needs these secrets, from a paid Apple developer account:
+#   MAC_CERT           the "Developer ID Application" certificate as .p12, in base64
+#   MAC_CERT_PASSWORD  its password
+#   MAC_NOTARY_KEY     an App Store Connect API key (.p8), in base64, for Apple's check
+#   MAC_NOTARY_ID      that key's ID
+#   MAC_NOTARY_ISSUER  its issuer ID
+name: Mac
+on:
+  push:
+    tags: ['v*']
+    branches: [mac-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.93.0
+          git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          command -v ffmpeg || brew install --quiet ffmpeg
+
+      - name: AI in-betweens
+        run: sh tool/get_rife.sh macos
+
+      # Those that draw a lot need a real graphics card, so they run at home.
+      - name: Engine tests
+        working-directory: engine
+        run: cargo test --release --locked -p otl-core -- mac:: video_in opus
+
+      - name: App tests
+        working-directory: app
+        run: flutter test
+
+      - name: The certificate
+        env:
+          CERT: ${{ secrets.MAC_CERT }}
+          PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT" ]; then
+            echo "::warning::There is no Apple certificate yet, so the app is only signed for this machine and does not go into a release."
+            exit 0
+          fi
+          chain="$RUNNER_TEMP/sign.keychain-db"
+          word=$(uuidgen)
+          echo "$CERT" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$word" "$chain"
+          security set-keychain-settings -lut 7200 "$chain"
+          security unlock-keychain -p "$word" "$chain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$chain" -P "$PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$word" "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          name=$(security find-identity -v -p codesigning "$chain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          [ -n "$name" ] || { echo "The certificate is not a Developer ID Application one."; exit 1; }
+          echo "::add-mask::$name"
+          echo "OTL_MAC_SIGN=$name" >> "$GITHUB_ENV"
+
+      - name: Build and pack
+        run: |
+          sh tool/build_macos.sh
+          app="app/build/macos/Build/Products/Release/Open Timelapser.app"
+          lipo -info "$app/Contents/Frameworks/libotl.dylib" "$app/Contents/MacOS/Open Timelapser" "$app/Contents/Resources/rife/rife-ncnn-vulkan"
+
+      - name: The app opens
+        run: |
+          "app/build/macos/Build/Products/Release/Open Timelapser.app/Contents/MacOS/Open Timelapser" > app.log 2>&1 &
+          sleep 25
+          cat app.log
+          screencapture -x window.png || true
+          kill -0 $!
+          kill $!
+
+      - name: Apple's check
+        if: env.OTL_MAC_SIGN != ''
+        env:
+          KEY: ${{ secrets.MAC_NOTARY_KEY }}
+          ID: ${{ secrets.MAC_NOTARY_ID }}
+          ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
+        run: |
+          echo "$KEY" | base64 -d > "$RUNNER_TEMP/key.p8"
+          xcrun notarytool submit out/macos/*.dmg --key "$RUNNER_TEMP/key.p8" --key-id "$ID" --issuer "$ISSUER" --wait
+          rm "$RUNNER_TEMP/key.p8"
+          xcrun stapler staple out/macos/*.dmg
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos
+          path: |
+            out/macos/*
+            window.png
+
+      - name: Into the draft release
+        if: github.ref_type == 'tag' && env.OTL_MAC_SIGN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 90); do
+            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
+            sleep 20
+          done
+          gh release upload "$GITHUB_REF_NAME" out/macos/* --clobber

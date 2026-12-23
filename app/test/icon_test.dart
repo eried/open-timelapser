@@ -39,6 +39,13 @@ void main() {
     for (final s in [16, 20, 24, 32, 40, 48, 64, 128, 256]) {
       await File('$out/build/icon/$s.png').writeAsBytes(await t(s.toDouble()));
     }
+    Directory('$out/linux/icons').createSync(recursive: true);
+    for (final s in [48, 128, 256, 512]) {
+      await File('$out/linux/icons/$s.png').writeAsBytes(await t(s.toDouble()));
+    }
+    for (final s in [16, 32, 64, 128, 256, 512, 1024]) {
+      await File('$out/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$s.png').writeAsBytes(await t(s.toDouble()));
+    }
   }, skip: out == null ? 'set OTL_ICON to write the files' : false);
 }
 

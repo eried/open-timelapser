@@ -11,6 +11,7 @@ import 'controller.dart' show ControllerHome;
 import 'device.dart';
 import 'engine.dart';
 import 'main.dart' show saveSettings;
+import 'media_note.dart';
 import 'session.dart';
 import 'style.dart';
 
@@ -100,6 +101,10 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> _video() async {
+    if (mediaMissing(s) != null) {
+      s.notice.value = 'Opening videos needs FFmpeg. How to get it is written on this page.';
+      return;
+    }
     if (!await _allowed()) return;
     // Phones don't know .OSV clips as videos, so any file can be picked there.
     final f = await _asked(() => pickFile('Videos and camera clips', const ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv', 'OSV'], const ['*/*'], button: 'Open'));
@@ -257,12 +262,12 @@ class _HomeState extends State<Home> {
             runSpacing: 10,
             children: [
               FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
-              if (Platform.isWindows)
-                OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
+              OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
               for (final c in _cards) OutlinedButton.icon(onPressed: s.scanning ? null : () => _card(c), icon: const Icon(Icons.sd_card_outlined, size: 18), label: Text(c.name)),
               ListIcon(Icons.refresh, 'Look for cameras again', _look),
             ],
           ),
+          MediaNote(s),
           ..._lists(),
         ],
       ),

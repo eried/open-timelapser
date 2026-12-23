@@ -11,3 +11,5 @@ analyzer:
     - build/**
     - android/**
     - windows/**
+    - macos/**
+    - linux/**

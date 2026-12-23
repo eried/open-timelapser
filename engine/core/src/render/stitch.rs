@@ -123,7 +123,9 @@ mod tests {
         let diffs: Vec<u32> = got.px.iter().zip(&want.px).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs()).collect();
         let mean = diffs.iter().map(|d| *d as f64).sum::<f64>() / diffs.len() as f64;
         let max = *diffs.iter().max().unwrap();
-        assert!(mean < 1.0 && max < 8, "mean {mean}, max {max}");
+        // Graphics drawn by the processor, as on a computer without a card, round more coarsely.
+        let most = if gpu.name.contains("llvmpipe") { 16 } else { 8 };
+        assert!(mean < 1.0 && max < most, "mean {mean}, max {max}");
         // The same with lens pictures in blue-green-red order.
         let bgr = |p: &Rgb| p.px.chunks_exact(3).flat_map(|c| [c[2], c[1], c[0], 255]).collect::<Vec<u8>>();
         let s = Stitcher::new(gpu.clone(), (1024, 1024), (1920, 960), true).unwrap();

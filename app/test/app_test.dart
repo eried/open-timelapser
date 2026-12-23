@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
+import 'package:opentimelapser/export_sheet.dart';
 import 'package:opentimelapser/gap_explorer.dart';
 import 'package:opentimelapser/home.dart';
 import 'package:opentimelapser/histogram.dart';
@@ -235,8 +236,32 @@ void main() {
     expect(libraryFolder(e, false), r'C:\Users\a\AppData\Local\OpenTimelapser');
     expect(libraryFolder(e, true), r'C:\Users\a\Open Timelapser');
     expect(libraryFolder({...e, 'OTL_LIBRARY': r'D:\lib'}, true), r'D:\lib');
+    String at(Map<String, String> e, bool mac) => libraryFolder(e, false, mac).replaceAll(r'\', '/');
+    expect(at({'HOME': '/home/a'}, false), '/home/a/.local/share/OpenTimelapser');
+    expect(at({'HOME': '/home/a', 'XDG_DATA_HOME': '/data'}, false), '/data/OpenTimelapser');
+    expect(at({'HOME': '/Users/a'}, true), '/Users/a/Library/Application Support/OpenTimelapser');
     // The tests do not run from the Store.
     expect(fromStore(), isFalse);
+  });
+
+  testWidgets('without FFmpeg it says how to get it, and exports wait', (t) async {
+    await start(t);
+    final s = t.widget<Editor>(find.byType(Editor)).session;
+    e.media = {'ready': false, 'install': 'sudo apt install ffmpeg'};
+    unawaited(showDialog<void>(context: t.element(find.byType(Editor)), builder: (_) => ExportSheet(s)));
+    await t.pumpAndSettle();
+    expect(find.text('Saving and opening videos needs FFmpeg'), findsOneWidget);
+    expect(find.text('sudo apt install ffmpeg'), findsOneWidget);
+    FilledButton go() => t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Export video'));
+    expect(go().onPressed, isNull);
+    await t.tap(find.text('Check again'));
+    await t.pumpAndSettle();
+    expect(find.text('FFmpeg is still missing'), findsOneWidget);
+    e.media = {'ready': true, 'install': null};
+    await t.tap(find.text('Check again'));
+    await t.pumpAndSettle();
+    expect(find.text('sudo apt install ffmpeg'), findsNothing);
+    expect(go().onPressed, isNotNull);
   });
 
   testWidgets('import shows the space needed', (t) async {

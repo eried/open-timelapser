@@ -383,20 +383,82 @@ mod out {
     }
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "linux")]
 mod out {
-    pub struct Out;
+    use super::RATE;
+    use anyhow::{bail, Result};
+    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong};
+
+    enum Pcm {}
+    // ALSA's "default" also reaches PulseAudio and PipeWire.
+    #[link(name = "asound")]
+    extern "C" {
+        fn snd_pcm_open(p: *mut *mut Pcm, name: *const c_char, stream: c_int, mode: c_int) -> c_int;
+        fn snd_pcm_set_params(p: *mut Pcm, format: c_int, access: c_int, channels: c_uint, rate: c_uint, resample: c_int, latency_us: c_uint) -> c_int;
+        fn snd_pcm_writei(p: *mut Pcm, b: *const i16, frames: c_ulong) -> c_long;
+        fn snd_pcm_recover(p: *mut Pcm, err: c_int, silent: c_int) -> c_int;
+        fn snd_pcm_delay(p: *mut Pcm, frames: *mut c_long) -> c_int;
+        fn snd_pcm_drop(p: *mut Pcm) -> c_int;
+        fn snd_pcm_close(p: *mut Pcm) -> c_int;
+    }
+
+    pub struct Out(*mut Pcm);
+
     impl Out {
-        pub fn open() -> anyhow::Result<Out> {
-            anyhow::bail!("no sound on this system yet")
+        pub fn open() -> Result<Out> {
+            unsafe {
+                let mut p = std::ptr::null_mut();
+                let r = snd_pcm_open(&mut p, c"default".as_ptr(), 0, 0);
+                if r < 0 {
+                    bail!("this computer gave no sound ({r})");
+                }
+                let me = Out(p);
+                // 16 bits, left and right in turns, 60 ms ahead.
+                let r = snd_pcm_set_params(p, 2, 3, 2, RATE, 1, 60_000);
+                if r < 0 {
+                    bail!("this computer's sound did not start ({r})");
+                }
+                Ok(me)
+            }
         }
+
+        /// Seconds of sound still to be heard.
         pub fn ahead(&self) -> f64 {
-            0.0
+            let mut n = 0;
+            let r = unsafe { snd_pcm_delay(self.0, &mut n) };
+            if r < 0 { 0.0 } else { n.max(0) as f64 / RATE as f64 }
         }
-        pub fn write(&mut self, _: &[i16]) -> anyhow::Result<()> {
+
+        /// Waits until there is room.
+        pub fn write(&mut self, mut b: &[i16]) -> Result<()> {
+            while !b.is_empty() {
+                let n = unsafe { snd_pcm_writei(self.0, b.as_ptr(), b.len() as c_ulong / 2) };
+                if n < 0 {
+                    // It ran dry, or the computer slept.
+                    if unsafe { snd_pcm_recover(self.0, n as c_int, 1) } < 0 {
+                        bail!("this computer's sound stopped ({n})");
+                    }
+                    continue;
+                }
+                b = &b[n as usize * 2..];
+            }
             Ok(())
         }
     }
+
+    impl Drop for Out {
+        fn drop(&mut self) {
+            unsafe {
+                snd_pcm_drop(self.0);
+                snd_pcm_close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod out {
+    pub use crate::mac::Out;
 }
 
 #[cfg(test)]

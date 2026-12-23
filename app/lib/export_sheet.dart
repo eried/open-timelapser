@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'device.dart';
 import 'editor.dart' show asShot, shapeOf;
 import 'engine.dart';
+import 'media_note.dart';
 import 'session.dart';
 import 'style.dart';
 
@@ -17,8 +18,11 @@ String defaultFolder() {
   if (phoneMovies.isNotEmpty) return phoneMovies;
   final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
   if (home == null) return Directory.systemTemp.path;
-  final v = Directory('$home${Platform.pathSeparator}Videos');
-  return v.existsSync() ? v.path : home;
+  for (final name in const ['Videos', 'Movies']) {
+    final v = Directory('$home${Platform.pathSeparator}$name');
+    if (v.existsSync()) return v.path;
+  }
+  return home;
 }
 
 class ExportSheet extends StatefulWidget {
@@ -127,13 +131,14 @@ class _ExportSheetState extends State<ExportSheet> {
             TextButton(onPressed: _pick, child: const Text('Change')),
           ],
         ),
+        MediaNote(s, onReady: () => setState(() {})),
         const SizedBox(height: 16),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
             const SizedBox(width: 8),
-            FilledButton(onPressed: () => s.startExport(items, _folder!), child: Text(items.length > 1 ? 'Export ${items.length} videos' : 'Export video')),
+            FilledButton(onPressed: mediaMissing(s) == null ? () => s.startExport(items, _folder!) : null, child: Text(items.length > 1 ? 'Export ${items.length} videos' : 'Export video')),
           ],
         ),
       ],
@@ -238,9 +243,9 @@ class _DoneState extends State<_Done> {
             TextButton(onPressed: () => playVideo(a), child: const Text('Play')),
             TextButton(onPressed: () => shareVideo(a), child: const Text('Share')),
           ],
-          if (Platform.isWindows) ...[
-            TextButton(onPressed: () => Process.run('explorer.exe', [path]), child: const Text('Play')),
-            TextButton(onPressed: () => Process.run('explorer.exe', ['/select,$path']), child: const Text('Show file')),
+          if (!onPhone) ...[
+            TextButton(onPressed: () => openVideo(path), child: const Text('Play')),
+            TextButton(onPressed: () => showVideo(path), child: const Text('Show file')),
           ],
         ],
       ),

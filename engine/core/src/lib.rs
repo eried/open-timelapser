@@ -14,6 +14,10 @@ pub mod lut;
 pub mod mp4tags;
 mod opus;
 pub mod osv;
+#[cfg(target_os = "linux")]
+pub mod ffmpeg;
+#[cfg(target_os = "macos")]
+pub mod mac;
 #[cfg(target_os = "android")]
 pub mod ndk;
 pub mod overlay;

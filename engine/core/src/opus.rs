@@ -1,4 +1,4 @@
-//! Opus sound, decoded by the system: Windows and Android both come with a decoder.
+//! Opus sound, decoded by the system: Windows, Android and macOS come with a decoder, Linux uses FFmpeg.
 
 pub use system::Decoder;
 
@@ -8,6 +8,18 @@ fn channels(head: &[u8]) -> anyhow::Result<usize> {
         Some(n @ (1 | 2)) if head.starts_with(b"OpusHead") => Ok(*n as usize),
         _ => anyhow::bail!("This song has more than two channels, which is not supported. A stereo version works."),
     }
+}
+
+/// Samples in a packet at 48 kHz, from its first bytes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn samples(p: &[u8]) -> u64 {
+    let Some(&t) = p.first() else { return 0 };
+    let one = match t >> 3 {
+        c @ 0..=11 => [480, 960, 1920, 2880][c as usize & 3],
+        c @ 12..=15 => [480, 960][c as usize & 1],
+        c => [120, 240, 480, 960][c as usize & 3],
+    };
+    one * match t & 3 { 0 => 1, 1 | 2 => 2, _ => p.get(1).map_or(0, |n| *n as u64 & 63) }
 }
 
 #[cfg(windows)]
@@ -145,20 +157,47 @@ mod system {
     }
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "linux")]
 mod system {
+    use anyhow::Result;
+
     pub struct Decoder {
+        part: crate::ffmpeg::Opus,
         pub channels: usize,
     }
     impl Decoder {
-        pub fn new(head: &[u8]) -> anyhow::Result<Decoder> {
-            super::channels(head)?;
-            anyhow::bail!("Opus sound is not supported on this system yet. MP3, M4A, FLAC, OGG and WAV work.")
+        pub fn new(head: &[u8]) -> Result<Decoder> {
+            let channels = super::channels(head)?;
+            Ok(Decoder { part: crate::ffmpeg::Opus::new(head), channels })
         }
-        pub fn feed(&mut self, _: &[u8], _: &mut Vec<f32>) -> anyhow::Result<()> {
+        /// Everything is decoded in one go at the end.
+        pub fn feed(&mut self, packet: &[u8], _: &mut Vec<f32>) -> Result<()> {
+            self.part.feed(packet);
             Ok(())
         }
-        pub fn finish(&mut self, _: &mut Vec<f32>) -> anyhow::Result<()> {
+        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
+            self.part.finish(self.channels, out)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use anyhow::Result;
+
+    pub struct Decoder {
+        part: crate::mac::Opus,
+        pub channels: usize,
+    }
+    impl Decoder {
+        pub fn new(head: &[u8]) -> Result<Decoder> {
+            let channels = super::channels(head)?;
+            Ok(Decoder { part: crate::mac::Opus::new(channels), channels })
+        }
+        pub fn feed(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<()> {
+            self.part.feed(packet, out)
+        }
+        pub fn finish(&mut self, _: &mut Vec<f32>) -> Result<()> {
             Ok(())
         }
     }

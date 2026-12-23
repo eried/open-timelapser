@@ -1,9 +1,9 @@
 # Third-party software shipped with Open Timelapser
 
-## rife-ncnn-vulkan and the RIFE v4.6 model (Windows and Android apps)
+## rife-ncnn-vulkan and the RIFE v4.6 model (all apps)
 
 Makes the AI in-between pictures. Copied into `rife/` next to the app by
-`tool/get_rife.ps1` from the official release
+`tool/get_rife.ps1` or `tool/get_rife.sh` from the official release
 <https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029>.
 
 - rife-ncnn-vulkan: MIT License, Copyright (c) 2020 nihui. The full text ships as `rife/LICENSE`.
@@ -19,3 +19,8 @@ Makes the AI in-between pictures. Copied into `rife/` next to the app by
 
 The clock's own font: SIL Open Font License 1.1, Copyright 2017 The Barlow Project Authors
 (<https://github.com/jpt/barlow>). The licence is in `engine/core/assets/barlow_license.txt`.
+
+## FFmpeg (Linux app)
+
+Not shipped. The app runs the `ffmpeg` and `ffprobe` programs of the system it is on, under the
+licence they were installed with.

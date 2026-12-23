@@ -1,0 +1,413 @@
+// Video files, Opus sound and the speakers on a Mac, through the parts macOS comes with.
+// Called from mac.rs. Functions that can fail put the reason in `why`, which holds 256 bytes.
+
+#import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+
+static void say(char *why, NSError *e, NSString *otherwise) {
+  NSString *s = e ? e.localizedDescription : otherwise;
+  strlcpy(why, s.UTF8String ?: "unknown", 256);
+}
+
+// --- Writing ---------------------------------------------------------------------------------
+
+@interface OtlWriter : NSObject {
+ @public
+  AVAssetWriter *w;
+  AVAssetWriterInput *video, *audio;
+  AVAssetWriterInputPixelBufferAdaptor *frames;
+  CMAudioFormatDescriptionRef heard;
+  int width, height, fps;
+  int64_t sent, last;
+}
+@end
+@implementation OtlWriter
+- (void)dealloc {
+  if (heard) CFRelease(heard);
+}
+@end
+
+static AudioStreamBasicDescription pcm16(int rate) {
+  AudioStreamBasicDescription d = {0};
+  d.mSampleRate = rate;
+  d.mFormatID = kAudioFormatLinearPCM;
+  d.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+  d.mBytesPerPacket = d.mBytesPerFrame = 4;
+  d.mFramesPerPacket = 1;
+  d.mChannelsPerFrame = 2;
+  d.mBitsPerChannel = 16;
+  return d;
+}
+
+void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bitrate, int rate, char *why) {
+  @autoreleasepool {
+    NSURL *url = [NSURL fileURLWithPath:@(path)];
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    NSError *e = nil;
+    OtlWriter *me = [OtlWriter new];
+    me->width = w, me->height = h, me->fps = fps, me->last = -1;
+    me->w = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:&e];
+    if (!me->w) return say(why, e, @"no writer"), NULL;
+    me->w.shouldOptimizeForNetworkUse = YES;
+    NSMutableDictionary *coding = [@{AVVideoAverageBitRateKey : @(bitrate), AVVideoExpectedSourceFrameRateKey : @(fps)} mutableCopy];
+    if (!hevc) coding[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;
+    NSDictionary *set = @{
+      AVVideoCodecKey : hevc ? AVVideoCodecTypeHEVC : AVVideoCodecTypeH264,
+      AVVideoWidthKey : @(w),
+      AVVideoHeightKey : @(h),
+      AVVideoCompressionPropertiesKey : coding,
+      AVVideoColorPropertiesKey : @{
+        AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
+      },
+    };
+    if (![me->w canApplyOutputSettings:set forMediaType:AVMediaTypeVideo]) return say(why, nil, @"the size is not supported"), NULL;
+    me->video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:set];
+    me->video.expectsMediaDataInRealTime = NO;
+    me->frames = [AVAssetWriterInputPixelBufferAdaptor
+        assetWriterInputPixelBufferAdaptorWithAssetWriterInput:me->video
+                                   sourcePixelBufferAttributes:@{
+                                     (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                                     (id)kCVPixelBufferWidthKey : @(w),
+                                     (id)kCVPixelBufferHeightKey : @(h),
+                                     (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+                                   }];
+    [me->w addInput:me->video];
+    if (rate) {
+      AudioStreamBasicDescription d = pcm16(rate);
+      CMAudioFormatDescriptionCreate(NULL, &d, 0, NULL, 0, NULL, NULL, &me->heard);
+      me->audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
+                                                     outputSettings:@{AVFormatIDKey : @(kAudioFormatMPEG4AAC), AVSampleRateKey : @(rate), AVNumberOfChannelsKey : @2, AVEncoderBitRateKey : @192000}];
+      me->audio.expectsMediaDataInRealTime = NO;
+      [me->w addInput:me->audio];
+    }
+    if (![me->w startWriting]) return say(why, me->w.error, @"could not start"), NULL;
+    [me->w startSessionAtSourceTime:kCMTimeZero];
+    return (void *)CFBridgingRetain(me);
+  }
+}
+
+static bool ready(OtlWriter *me, AVAssetWriterInput *to, char *why) {
+  for (int i = 0; i < 60000; i++) {
+    if (me->w.status != AVAssetWriterStatusWriting) break;
+    if (to.readyForMoreMediaData) return true;
+    usleep(1000);
+  }
+  say(why, me->w.error, @"the encoder stopped");
+  return false;
+}
+
+bool otl_mac_picture(void *p, const uint8_t *nv12, int64_t n, char *why) {
+  @autoreleasepool {
+    OtlWriter *me = (__bridge OtlWriter *)p;
+    if (!ready(me, me->video, why)) return false;
+    CVPixelBufferRef b = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL, me->frames.pixelBufferPool, &b) != kCVReturnSuccess) return say(why, nil, @"no room for a picture"), false;
+    CVPixelBufferLockBaseAddress(b, 0);
+    for (int part = 0; part < 2; part++) {
+      uint8_t *to = CVPixelBufferGetBaseAddressOfPlane(b, part);
+      size_t row = CVPixelBufferGetBytesPerRowOfPlane(b, part);
+      const uint8_t *from = nv12 + (part ? (size_t)me->width * me->height : 0);
+      for (int y = 0; y < (part ? me->height / 2 : me->height); y++) memcpy(to + y * row, from + (size_t)y * me->width, me->width);
+    }
+    CVPixelBufferUnlockBaseAddress(b, 0);
+    bool ok = [me->frames appendPixelBuffer:b withPresentationTime:CMTimeMake(n, me->fps)];
+    CVPixelBufferRelease(b);
+    if (!ok) say(why, me->w.error, @"a picture was refused");
+    me->last = n;
+    return ok;
+  }
+}
+
+bool otl_mac_sound(void *p, const int16_t *pcm, int64_t count, int rate, char *why) {
+  @autoreleasepool {
+    OtlWriter *me = (__bridge OtlWriter *)p;
+    if (!ready(me, me->audio, why)) return false;
+    CMBlockBufferRef b = NULL;
+    size_t bytes = count * 4;
+    CMSampleBufferRef s = NULL;
+    OSStatus r = CMBlockBufferCreateWithMemoryBlock(NULL, NULL, bytes, NULL, NULL, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &b);
+    if (!r) r = CMBlockBufferReplaceDataBytes(pcm, b, 0, bytes);
+    if (!r) r = CMAudioSampleBufferCreateReadyWithPacketDescriptions(NULL, b, me->heard, count, CMTimeMake(me->sent, rate), NULL, &s);
+    bool ok = !r && [me->audio appendSampleBuffer:s];
+    if (s) CFRelease(s);
+    if (b) CFRelease(b);
+    if (!ok) say(why, me->w.error, @"some sound was refused");
+    me->sent += count;
+    return ok;
+  }
+}
+
+bool otl_mac_finish(void *p, char *why) {
+  @autoreleasepool {
+    OtlWriter *me = (__bridge OtlWriter *)p;
+    [me->video markAsFinished];
+    [me->audio markAsFinished];
+    if (me->w.status == AVAssetWriterStatusWriting) {
+      [me->w endSessionAtSourceTime:CMTimeMake(me->last + 1, me->fps)];
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      [me->w finishWritingWithCompletionHandler:^{
+        dispatch_semaphore_signal(done);
+      }];
+      dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    }
+    if (me->w.status == AVAssetWriterStatusCompleted) return true;
+    say(why, me->w.error, @"it did not end well");
+    return false;
+  }
+}
+
+void otl_mac_writer_free(void *p) {
+  @autoreleasepool {
+    OtlWriter *me = CFBridgingRelease(p);
+    if (me->w.status == AVAssetWriterStatusWriting) [me->w cancelWriting];
+  }
+}
+
+// --- Reading ---------------------------------------------------------------------------------
+
+@interface OtlReader : NSObject {
+ @public
+  AVAssetReader *r;
+  AVAssetReaderTrackOutput *from;
+  CMSampleBufferRef held;
+  NSURL *link;
+}
+@end
+@implementation OtlReader
+- (void)dealloc {
+  if (held) CFRelease(held);
+  if (link) [NSFileManager.defaultManager removeItemAtURL:link error:nil];
+}
+@end
+
+typedef struct {
+  int64_t frames;
+  double fps;
+  int w, h, tracks;
+} OtlVideo;
+
+static NSArray<AVAssetTrack *> *tracks_of(AVAsset *a) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  return [a tracksWithMediaType:AVMediaTypeVideo];
+#pragma clang diagnostic pop
+}
+
+// Opens video `at` of a file. With `lenses`, only HEVC videos count, as in an Osmo clip.
+void *otl_mac_reader(const char *path, int at, bool lenses, OtlVideo *out, char *why) {
+  @autoreleasepool {
+    OtlReader *me = [OtlReader new];
+    NSURL *url = [NSURL fileURLWithPath:@(path)];
+    if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) return say(why, nil, @"The file is not there."), NULL;
+    // macOS goes by the ending, and doesn't know .OSV, which is an MP4.
+    if ([url.pathExtension caseInsensitiveCompare:@"osv"] == NSOrderedSame) {
+      NSURL *as = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".mp4"]];
+      NSError *e = nil;
+      if (![NSFileManager.defaultManager createSymbolicLinkAtURL:as withDestinationURL:url error:&e]) return say(why, e, @"no link"), NULL;
+      me->link = url = as;
+    }
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey : @YES}];
+    NSMutableArray<AVAssetTrack *> *found = [NSMutableArray new];
+    for (AVAssetTrack *t in tracks_of(a)) {
+      CMFormatDescriptionRef f = (__bridge CMFormatDescriptionRef)t.formatDescriptions.firstObject;
+      FourCharCode c = f ? CMFormatDescriptionGetMediaSubType(f) : 0;
+      if (!lenses || c == kCMVideoCodecType_HEVC || c == 'hev1') [found addObject:t];
+    }
+    out->tracks = (int)found.count;
+    if (at >= (int)found.count) return say(why, nil, @"No video was found in it."), NULL;
+    AVAssetTrack *t = found[at];
+    out->w = (int)lround(t.naturalSize.width), out->h = (int)lround(t.naturalSize.height);
+    out->fps = t.nominalFrameRate > 0 ? t.nominalFrameRate : 30;
+    out->frames = llround(CMTimeGetSeconds(t.timeRange.duration) * out->fps);
+    NSError *e = nil;
+    me->r = [AVAssetReader assetReaderWithAsset:a error:&e];
+    if (!me->r) return say(why, e, @"no reader"), NULL;
+    me->from = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
+    me->from.alwaysCopiesSampleData = NO;
+    if (![me->r canAddOutput:me->from]) return say(why, nil, @"It can't be decoded."), NULL;
+    [me->r addOutput:me->from];
+    if (![me->r startReading]) return say(why, me->r.error, @"It can't be decoded."), NULL;
+    return (void *)CFBridgingRetain(me);
+  }
+}
+
+// Goes to the next picture. 1 when there is one, 0 at the end, -1 when something went wrong.
+int otl_mac_next(void *p, double *at, char *why) {
+  @autoreleasepool {
+    OtlReader *me = (__bridge OtlReader *)p;
+    for (;;) {
+      if (me->held) CFRelease(me->held);
+      me->held = [me->from copyNextSampleBuffer];
+      if (!me->held) {
+        if (me->r.status == AVAssetReaderStatusCompleted) return 0;
+        return say(why, me->r.error, @"it stopped"), -1;
+      }
+      if (!CMSampleBufferGetImageBuffer(me->held)) continue;
+      *at = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(me->held));
+      return 1;
+    }
+  }
+}
+
+// Copies the current picture as BGRA.
+bool otl_mac_copy(void *p, uint8_t *to, int w, int h) {
+  OtlReader *me = (__bridge OtlReader *)p;
+  CVImageBufferRef b = me->held ? CMSampleBufferGetImageBuffer(me->held) : NULL;
+  if (!b || CVPixelBufferGetWidth(b) < (size_t)w || CVPixelBufferGetHeight(b) < (size_t)h) return false;
+  if (CVPixelBufferLockBaseAddress(b, kCVPixelBufferLock_ReadOnly)) return false;
+  const uint8_t *from = CVPixelBufferGetBaseAddress(b);
+  size_t row = CVPixelBufferGetBytesPerRow(b);
+  for (int y = 0; y < h; y++) memcpy(to + (size_t)y * w * 4, from + y * row, (size_t)w * 4);
+  CVPixelBufferUnlockBaseAddress(b, kCVPixelBufferLock_ReadOnly);
+  return true;
+}
+
+void otl_mac_reader_free(void *p) {
+  @autoreleasepool {
+    OtlReader *me = CFBridgingRelease(p);
+    [me->r cancelReading];
+  }
+}
+
+// --- Opus ------------------------------------------------------------------------------------
+
+typedef struct {
+  AudioConverterRef c;
+  int channels;
+  const void *packet;
+  UInt32 size;
+  AudioStreamPacketDescription d;
+} OtlOpus;
+
+void *otl_mac_opus(int channels, int frames) {
+  AudioStreamBasicDescription from = {0}, to = {0};
+  from.mSampleRate = to.mSampleRate = 48000;
+  from.mFormatID = kAudioFormatOpus;
+  from.mFramesPerPacket = frames;
+  from.mChannelsPerFrame = to.mChannelsPerFrame = channels;
+  to.mFormatID = kAudioFormatLinearPCM;
+  to.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+  to.mBytesPerPacket = to.mBytesPerFrame = 4 * channels;
+  to.mFramesPerPacket = 1;
+  to.mBitsPerChannel = 32;
+  AudioConverterRef c = NULL;
+  if (AudioConverterNew(&from, &to, &c)) return NULL;
+  OtlOpus *me = calloc(1, sizeof *me);
+  me->c = c, me->channels = channels;
+  return me;
+}
+
+static OSStatus one_packet(AudioConverterRef c, UInt32 *n, AudioBufferList *l, AudioStreamPacketDescription **d, void *user) {
+  OtlOpus *me = user;
+  if (!me->packet) {
+    // Nothing now, but more may come.
+    *n = 0;
+    return 'wait';
+  }
+  l->mBuffers[0].mData = (void *)me->packet;
+  l->mBuffers[0].mDataByteSize = me->size;
+  l->mBuffers[0].mNumberChannels = me->channels;
+  me->d = (AudioStreamPacketDescription){0, 0, me->size};
+  if (d) *d = &me->d;
+  *n = 1;
+  me->packet = NULL;
+  return noErr;
+}
+
+// Decodes one packet into `out`, which has room for `room` frames. Returns how many there are.
+int otl_mac_opus_feed(void *p, const uint8_t *packet, int size, float *out, int room) {
+  OtlOpus *me = p;
+  me->packet = packet, me->size = size;
+  AudioBufferList l = {1, {{me->channels, room * me->channels * 4, out}}};
+  UInt32 n = room;
+  AudioConverterFillComplexBuffer(me->c, one_packet, me, &n, &l, NULL);
+  me->packet = NULL;
+  return n;
+}
+
+void otl_mac_opus_free(void *p) {
+  OtlOpus *me = p;
+  AudioConverterDispose(me->c);
+  free(me);
+}
+
+// --- Speakers --------------------------------------------------------------------------------
+
+enum { PARTS = 8 };
+typedef struct {
+  AudioQueueRef q;
+  AudioQueueBufferRef part[PARTS];
+  dispatch_semaphore_t free;
+  pthread_mutex_t lock;
+  bool busy[PARTS];
+  int64_t ahead;
+  int room;
+} OtlOut;
+
+static void played(void *user, AudioQueueRef q, AudioQueueBufferRef b) {
+  OtlOut *me = user;
+  pthread_mutex_lock(&me->lock);
+  for (int i = 0; i < PARTS; i++)
+    if (me->part[i] == b) me->busy[i] = false;
+  me->ahead -= b->mAudioDataByteSize / 4;
+  pthread_mutex_unlock(&me->lock);
+  dispatch_semaphore_signal(me->free);
+}
+
+void otl_mac_out_free(void *p) {
+  OtlOut *me = p;
+  // Waits for the last call of `played`.
+  AudioQueueStop(me->q, true);
+  AudioQueueDispose(me->q, true);
+  // A semaphore must not end below where it began.
+  for (int i = 0; i < PARTS; i++) dispatch_semaphore_signal(me->free);
+  me->free = nil;
+  pthread_mutex_destroy(&me->lock);
+  free(me);
+}
+
+void *otl_mac_out(int rate, int room) {
+  OtlOut *me = calloc(1, sizeof *me);
+  me->room = room;
+  me->free = dispatch_semaphore_create(PARTS);
+  pthread_mutex_init(&me->lock, NULL);
+  AudioStreamBasicDescription d = pcm16(rate);
+  if (AudioQueueNewOutput(&d, played, me, NULL, NULL, 0, &me->q)) {
+    me->free = nil;
+    pthread_mutex_destroy(&me->lock);
+    free(me);
+    return NULL;
+  }
+  bool ok = true;
+  for (int i = 0; i < PARTS; i++) ok = ok && !AudioQueueAllocateBuffer(me->q, room * 4, &me->part[i]);
+  if (!ok || AudioQueueStart(me->q, NULL)) return otl_mac_out_free(me), NULL;
+  return me;
+}
+
+double otl_mac_ahead(void *p) {
+  OtlOut *me = p;
+  pthread_mutex_lock(&me->lock);
+  int64_t n = me->ahead;
+  pthread_mutex_unlock(&me->lock);
+  return n;
+}
+
+// Waits for room, two seconds at most. `count` is no more than the room given at the start.
+bool otl_mac_play(void *p, const int16_t *pcm, int count) {
+  OtlOut *me = p;
+  if (dispatch_semaphore_wait(me->free, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) return false;
+  pthread_mutex_lock(&me->lock);
+  int i = 0;
+  while (me->busy[i]) i++;
+  me->busy[i] = true;
+  me->ahead += count;
+  AudioQueueBufferRef b = me->part[i];
+  pthread_mutex_unlock(&me->lock);
+  memcpy(b->mAudioData, pcm, count * 4);
+  b->mAudioDataByteSize = count * 4;
+  return AudioQueueEnqueueBuffer(me->q, b, 0, NULL) == noErr;
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Open Timelapser
+Comment=Turns a card full of photos into a steady timelapse
+Exec=opentimelapser %F
+Icon=opentimelapser
+Terminal=false
+Categories=AudioVideo;Video;Graphics;Photography;
+MimeType=inode/directory;
+StartupWMClass=org.opentimelapser.opentimelapser

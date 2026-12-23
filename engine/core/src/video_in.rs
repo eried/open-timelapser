@@ -3,7 +3,9 @@
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(any(windows, target_os = "android"))]
+use std::time::Duration;
 
 /// Keeps one frame in `every` of `video` as JPEGs in a new folder inside `out`, named and dated
 /// like a camera's, from the video's own times. Returns the folder.
@@ -201,17 +203,17 @@ fn frames(video: &Path, f: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb)
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
-pub fn info(_: &Path) -> Result<Info> {
-    bail!("Reading videos is not available on this system yet.")
-}
+#[cfg(target_os = "linux")]
+pub use crate::ffmpeg::info;
+#[cfg(target_os = "linux")]
+use crate::ffmpeg::frames;
 
-#[cfg(not(any(windows, target_os = "android")))]
-fn frames(_: &Path, _: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb) -> Result<()>) -> Result<()> {
-    bail!("Reading videos is not available on this system yet.")
-}
+#[cfg(target_os = "macos")]
+use crate::mac::frames;
+#[cfg(target_os = "macos")]
+pub use crate::mac::info;
 
-#[cfg(all(test, any(windows, target_os = "android")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::encode::{self, Codec, Spec};

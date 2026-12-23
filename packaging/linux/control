@@ -1,0 +1,13 @@
+Package: opentimelapser
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Open Timelapser <https://github.com/eried/open-timelapser/issues>
+Installed-Size: @SIZE@
+Depends: ffmpeg, libgtk-3-0, libasound2, libudev1, libvulkan1, libgomp1, mesa-vulkan-drivers | nvidia-driver
+Recommends: libasound2-plugins, xdg-utils
+Section: video
+Priority: optional
+Homepage: https://github.com/eried/open-timelapser
+Description: Turns a card full of photos into a steady timelapse
+ Lines up photos that are almost aligned, 360 or flat, finds the bad ones,
+ records camera moves and exports a video ready to post.

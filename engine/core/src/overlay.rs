@@ -570,6 +570,19 @@ fn disc(ink: &mut [f32], w: u32, h: u32, cx: f32, cy: f32, r: f32, phase: f32) {
     }
 }
 
+/// A folder and those in it, a few levels down: Linux keeps each family in its own.
+fn folders(at: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let (mut all, mut from) = (vec![at.to_path_buf()], 0);
+    for _ in 0..4 {
+        let now = all.len();
+        for i in from..now {
+            all.extend(std::fs::read_dir(&all[i]).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+        }
+        from = now;
+    }
+    all
+}
+
 /// Font files on this computer, by name.
 pub fn fonts() -> Vec<(String, String)> {
     let dirs: Vec<std::path::PathBuf> = if cfg!(windows) {
@@ -582,7 +595,12 @@ pub fn fonts() -> Vec<(String, String)> {
     } else if cfg!(target_os = "macos") {
         vec!["/System/Library/Fonts".into(), "/Library/Fonts".into()]
     } else {
-        vec!["/system/fonts".into(), "/usr/share/fonts/truetype".into()]
+        let mut v: Vec<std::path::PathBuf> = vec!["/system/fonts".into()];
+        if let Some(h) = std::env::var_os("HOME") {
+            v.extend(folders(&std::path::Path::new(&h).join(".local/share/fonts")));
+        }
+        v.extend(folders(std::path::Path::new("/usr/share/fonts")));
+        v
     };
     let mut v: Vec<(String, String)> = dirs
         .iter()

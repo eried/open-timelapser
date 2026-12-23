@@ -103,7 +103,7 @@ DynamicLibrary _open() => DynamicLibrary.open(
   Platform.isWindows
       ? 'otl.dll'
       : Platform.isMacOS
-      ? 'libotl.dylib'
+      ? '@rpath/libotl.dylib'
       : 'libotl.so',
 );
 

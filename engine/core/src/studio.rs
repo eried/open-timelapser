@@ -297,6 +297,12 @@ impl Inner {
                 i["free"] = json!(free);
                 return Ok(i);
             }
+            "media" => {
+                #[cfg(target_os = "linux")]
+                return Ok(json!({"ready": crate::ffmpeg::ready(), "install": crate::ffmpeg::install()}));
+                #[cfg(not(target_os = "linux"))]
+                return Ok(json!({"ready": true, "install": null}));
+            }
             "import_video_stop" => {
                 if let Some(s) = self.importing.lock().unwrap().as_ref() {
                     s.store(true, Ordering::Relaxed);
@@ -1586,6 +1592,16 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
     p
 }
 
+/// The drive `p` is on, where these systems put the ones that are plugged in.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn removable(p: &Path) -> Option<PathBuf> {
+    // The number of folders above a drive's own: /media/<user>/<drive>, /Volumes/<drive>.
+    let places = [("/run/media", 2), ("/media", 2), ("/mnt", 1), ("/Volumes", 1)];
+    let (at, more) = places.into_iter().find(|(d, _)| p.starts_with(d))?;
+    let deep = Path::new(at).components().count() + more;
+    (p.components().count() >= deep).then(|| p.components().take(deep).collect())
+}
+
 /// Photos on a removable drive are copied. Others are used where they are.
 fn on_card(p: &Path) -> bool {
     #[cfg(windows)]
@@ -1602,10 +1618,9 @@ fn on_card(p: &Path) -> bool {
         let own = p.starts_with("/storage/emulated") || p.starts_with("/storage/self");
         (p.starts_with("/storage") && !own) || p.starts_with("/mnt/media_rw")
     }
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let _ = p;
-        false
+        removable(p).is_some_and(|root| root.join("DCIM").is_dir())
     }
 }
 

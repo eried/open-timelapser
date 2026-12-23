@@ -563,9 +563,14 @@ fn in_turns(path: &Path, s: [usize; 2], every: u64, f: &mut dyn FnMut(u64, Fish)
 #[cfg(target_os = "android")]
 const TURN: usize = 10;
 
-#[cfg(not(any(windows, target_os = "android")))]
-fn pairs(_: &Path, _: u64, _: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
-    bail!("Reading .OSV clips is not available on this system yet.")
+#[cfg(target_os = "linux")]
+fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    crate::ffmpeg::pairs(path, every, &mut |n, (w, h), px| f(n, Fish { w, h, bgra: false, px }))
+}
+
+#[cfg(target_os = "macos")]
+fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
+    crate::mac::pairs(path, every, &mut |n, (w, h), px| f(n, Fish { w, h, bgra: true, px }))
 }
 
 /// Says in plain words when this device can't decode the clip, before anything is started.

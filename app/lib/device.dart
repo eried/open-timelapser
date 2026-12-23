@@ -40,6 +40,33 @@ Future<bool> mayRead() async => !Platform.isAndroid || (await _files.invokeMetho
 /// Opens the phone's own switch for it.
 Future<void> askToRead() => _files.invokeMethod('ask_access');
 
+/// Drives in these folders with a camera's photos on them, each once.
+List<Drive> camerasIn(List<String> places) {
+  final found = <Drive>[];
+  for (final place in places) {
+    try {
+      for (final d in Directory(place).listSync().whereType<Directory>()) {
+        if (Directory('${d.path}/DCIM').existsSync()) found.add(Drive('Camera on ${d.path.split('/').last}', '${d.path}/DCIM'));
+      }
+    } on FileSystemException {
+      // No such place here, or it went away.
+    }
+  }
+  return found;
+}
+
+/// Opens a finished video, or the folder it is in.
+Future<void> openVideo(String path) => switch (Platform.operatingSystem) {
+  'windows' => Process.run('explorer.exe', [path]),
+  'macos' => Process.run('open', [path]),
+  _ => Process.run('xdg-open', [path]),
+};
+Future<void> showVideo(String path) => switch (Platform.operatingSystem) {
+  'windows' => Process.run('explorer.exe', ['/select,$path']),
+  'macos' => Process.run('open', ['-R', path]),
+  _ => Process.run('xdg-open', [File(path).parent.path]),
+};
+
 /// Drives with photos from a camera on them.
 Future<List<Drive>> drives() async {
   if (Platform.isWindows) {
@@ -47,6 +74,11 @@ Future<List<Drive>> drives() async {
       for (final c in 'DEFGHIJKLMNOPQRSTUVWXYZ'.split(''))
         if (Directory('$c:/DCIM').existsSync()) Drive('Camera on $c:', '$c:/DCIM'),
     ];
+  }
+  if (Platform.isMacOS) return camerasIn(['/Volumes']);
+  if (Platform.isLinux) {
+    final user = Platform.environment['USER'] ?? '';
+    return camerasIn(['/run/media/$user', '/media/$user', '/media']);
   }
   if (!Platform.isAndroid) return const [];
   return [

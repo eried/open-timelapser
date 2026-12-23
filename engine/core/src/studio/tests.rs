@@ -743,7 +743,6 @@ fn gap_look_renders_each_choice() {
     assert!(r.ask(json!({"op": "gap_look", "at": 9, "k": 0.5, "w": 320, "h": 180})).is_err());
 }
 
-#[cfg(any(windows, target_os = "android"))]
 #[test]
 fn a_video_is_imported_as_a_set() {
     let r = Rig::new(0);
