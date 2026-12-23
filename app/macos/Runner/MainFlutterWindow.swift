@@ -25,11 +25,12 @@ class PreviewTexture: NSObject, FlutterTexture {
     channel = FlutterMethodChannel(
       name: "opentimelapser/preview", binaryMessenger: registrar.messenger)
     super.init()
-    id = textures.register(self)
     if let engine = dlopen("@rpath/libotl.dylib", RTLD_NOW),
       let found = dlsym(engine, "otl_screen")
     {
       setScreen = unsafeBitCast(found, to: SetScreen.self)
+    } else {
+      NSLog("No live picture: %s", dlerror().map { String(cString: $0) } ?? "otl_screen is missing")
     }
     // The window lives as long as the app, and stop() comes before it goes.
     setScreen?(
@@ -40,11 +41,20 @@ class PreviewTexture: NSObject, FlutterTexture {
       }, Unmanaged.passUnretained(self).toOpaque(), 0)
     channel.setMethodCallHandler { [weak self] call, result in
       if call.method == "texture" {
-        result(self?.id)
+        result(self?.shown())
       } else {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  /// Flutter takes the texture only once it runs, so it is made when the app first asks for it.
+  private func shown() -> Int64? {
+    if id == 0 {
+      id = textures.register(self)
+      if id != 0 { textures.textureFrameAvailable(id) }
+    }
+    return id == 0 ? nil : id
   }
 
   /// Returns only when no picture is being handed over.
@@ -84,8 +94,9 @@ class PreviewTexture: NSObject, FlutterTexture {
     lock.lock()
     now = made
     lock.unlock()
-    let (textures, id) = (textures, id)
-    DispatchQueue.main.async { textures.textureFrameAvailable(id) }
+    DispatchQueue.main.async {
+      if self.id != 0 { self.textures.textureFrameAvailable(self.id) }
+    }
   }
 
   func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
@@ -99,7 +110,9 @@ class MainFlutterWindow: NSWindow {
   private(set) var preview: PreviewTexture?
 
   override func awakeFromNib() {
-    let flutterViewController = FlutterViewController()
+    let project = FlutterDartProject()
+    project.dartEntrypointArguments = Array(CommandLine.arguments.dropFirst())
+    let flutterViewController = FlutterViewController(project: project)
     self.contentViewController = flutterViewController
     self.title = "Open Timelapser"
     self.setContentSize(NSSize(width: 1480, height: 900))

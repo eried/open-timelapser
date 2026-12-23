@@ -85,14 +85,40 @@ jobs:
           app="app/build/macos/Build/Products/Release/Open Timelapser.app"
           lipo -info "$app/Contents/Frameworks/libotl.dylib" "$app/Contents/MacOS/Open Timelapser" "$app/Contents/Resources/rife/rife-ncnn-vulkan"
 
-      - name: The app opens
+      # Forty photos cut from the README's picture, each a little further to the right.
+      - name: A video of photos
         run: |
-          "app/build/macos/Build/Products/Release/Open Timelapser.app/Contents/MacOS/Open Timelapser" > app.log 2>&1 &
+          mkdir photos made
+          for i in $(seq 40); do
+            sips -s format jpeg -c 900 1350 --cropOffset 40 $((i * 5)) docs/main.jpg --out "photos/IMG_20260101_200000_00_$(printf %03d "$i").jpg" > /dev/null
+            touch -t "$(date -r $((1767290400 + i * 10)) +%Y%m%d%H%M.%S)" "photos/IMG_20260101_200000_00_$(printf %03d "$i").jpg"
+          done
+          (cd engine && cargo build --release --locked -p otl-cli)
+          otl=engine/target/release/otl
+          "$otl" scan photos
+          "$otl" export photos 20260101 cache flat made/flat.mp4
+          "$otl" export photos 20260101 cache vertical made/vertical.mp4
+          ls -l made
+          avmediainfo made/flat.mp4 | head -40 || true
+
+      - name: The app opens and plays photos
+        run: |
+          export OTL_LIBRARY="$RUNNER_TEMP/library"
+          "app/build/macos/Build/Products/Release/Open Timelapser.app/Contents/MacOS/Open Timelapser" "$PWD/photos" --bench > app.log 2>&1 &
+          app=$!
           sleep 25
-          cat app.log
           screencapture -x window.png || true
-          kill -0 $!
-          kill $!
+          for i in $(seq 40); do
+            grep -q "bench done" app.log && break
+            kill -0 $app || break
+            sleep 5
+          done
+          screencapture -x window2.png || true
+          cat app.log
+          kill -0 $app
+          kill $app
+          grep -q "bench done" app.log
+          ! grep -E "Unable to register|No live picture" app.log
 
       - name: Apple's check
         if: env.OTL_MAC_SIGN != ''
@@ -112,7 +138,8 @@ jobs:
           name: ${{ matrix.on }}
           path: |
             out/macos/*
-            window.png
+            window*.png
+            made/*
 
       - name: Into the draft release
         if: github.ref_type == 'tag' && env.OTL_MAC_SIGN != ''

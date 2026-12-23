@@ -1,5 +1,5 @@
 /// `opentimelapser --bench` opens the latest project, plays it and prints how evenly the
-/// pictures came.
+/// pictures came. With a folder, `opentimelapser <folder> --bench` opens its first photo set.
 library;
 
 import 'dart:io';
@@ -8,9 +8,17 @@ import 'package:flutter/scheduler.dart';
 
 import 'session.dart';
 
-Future<void> bench(Session s) async {
-  if (s.projects.isEmpty) return stdout.writeln('Open a project first.');
-  s.run('open', {'project': s.projects.first['id']});
+Future<void> bench(Session s, {bool folder = false}) async {
+  while (folder && s.sets == null) {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  if (folder && s.sets!.isNotEmpty) {
+    s.run('open', {'set': s.sets!.first['id']});
+  } else if (s.projects.isEmpty) {
+    return stdout.writeln('Open a project first.');
+  } else {
+    s.run('open', {'project': s.projects.first['id']});
+  }
   while (s.model == null || s.model!.busy) {
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }

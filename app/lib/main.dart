@@ -175,7 +175,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     _life;
     final folders = widget.args.where((a) => Directory(a).existsSync()).toList();
     if (folders.isNotEmpty) scheduleMicrotask(() => _session.scan(folders));
-    if (widget.args.contains('--bench')) scheduleMicrotask(() => bench(_session));
+    if (widget.args.contains('--bench')) scheduleMicrotask(() => bench(_session, folder: folders.isNotEmpty));
     if (!onPhone) return;
     const MethodChannel('opentimelapser/pad').setMethodCallHandler((c) async {
       final a = c.arguments as List?;
