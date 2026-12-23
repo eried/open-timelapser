@@ -20,7 +20,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Each builds the app for both kinds of Mac. On the branch both try, as GitHub is often out of
+    # the newer ones; a release needs one.
+    strategy:
+      fail-fast: false
+      matrix:
+        on: ${{ fromJSON(github.ref_type == 'tag' && '["macos-latest"]' || '["macos-latest", "macos-15-intel"]') }}
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 75
     permissions:
       contents: write
@@ -104,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: macos
+          name: ${{ matrix.on }}
           path: |
             out/macos/*
             window.png
