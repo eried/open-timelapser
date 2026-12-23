@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -16,6 +20,7 @@ jobs:
       - run: |
           rustup toolchain install 1.93.0 --profile minimal
           rustup default 1.93.0
-          command -v ffmpeg || brew install --quiet ffmpeg
+          # Homebrew has no ready-made FFmpeg for Intel Macs, so tests that need it fail there.
+          command -v ffmpeg || [ "$(uname -m)" = x86_64 ] || brew install --quiet ffmpeg
       - working-directory: engine
-        run: cargo test --release --locked -p otl-core --no-fail-fast -- --test-threads=2
+        run: cargo test --release --locked -p otl-core --no-fail-fast -- --test-threads=1
