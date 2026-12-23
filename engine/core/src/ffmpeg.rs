@@ -240,7 +240,7 @@ fn number(v: &Value) -> Option<f64> {
 }
 
 pub fn info(path: &Path) -> Result<Info> {
-    let v = probe(path, &["-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,nb_frames,duration:stream_side_data=rotation:format=duration"])?;
+    let v = probe(path, &["-select_streams", "v:0", "-show_streams", "-show_format"])?;
     let s = &v["streams"][0];
     let (Some(w), Some(h)) = (s["width"].as_u64(), s["height"].as_u64()) else { bail!("{} could not be opened as a video.", path.display()) };
     let fps = s["avg_frame_rate"].as_str().and_then(|r| r.split_once('/')).and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?)).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);
@@ -446,8 +446,8 @@ mod tests {
         let p = d.path().join("two.mp4");
         // One lens gets brighter, the other darker, so a slip would show.
         let made = tool("ffmpeg").unwrap()
-            .args(["-f", "lavfi", "-i", "color=black:s=128x128:r=10,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128", "-f", "lavfi", "-i", "color=black:s=128x128:r=10,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
-            .args(["-map", "0:v", "-map", "1:v", "-frames:v", "12", "-c:v", "libx265", "-x265-params", "log-level=error"])
+            .args(["-f", "lavfi", "-i", "color=black:s=128x128:r=10:d=1.2,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128", "-f", "lavfi", "-i", "color=black:s=128x128:r=10:d=1.2,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
+            .args(["-map", "0:v", "-map", "1:v", "-c:v", "libx265", "-x265-params", "log-level=error"])
             .arg(&p)
             .status()
             .unwrap();

@@ -5,6 +5,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#include <pthread.h>
 
 static void say(char *why, NSError *e, NSString *otherwise) {
   NSString *s = e ? e.localizedDescription : otherwise;

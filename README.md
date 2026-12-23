@@ -45,18 +45,36 @@ Windows may say it doesn't know me. We never met, it's fine: **More info → Run
 
 *Needs 64-bit Windows 10 (2004) or newer and a graphics card with DirectX 12*
 
+### Linux
+
+From [releases](../../releases):
+
+* `*-linux-x64.deb`: Ubuntu, Debian, Mint. `sudo apt install ./OpenTimelapser-*.deb` brings FFmpeg along
+* `*-linux-x64.tar.gz`: everybody else, unpack and run `opentimelapser`
+
+Videos go through your system's FFmpeg. If it's missing, the app tells you what to type
+
+*Needs 64-bit Ubuntu 22.04, Debian 12 or newer, and a graphics card with Vulkan*
+
+### Mac
+
+Soon. It builds, I just have to teach Apple who I am
+
 ### Build it
 
-Needs [Rust](https://rustup.rs), [Flutter](https://flutter.dev) and Visual Studio with C++:
+Needs [Rust](https://rustup.rs) and [Flutter](https://flutter.dev), plus Visual Studio with C++, Xcode, or clang and the GTK packages:
 
-```powershell
-tool\get_rife.ps1        # the AI part, optional
-tool\build_windows.ps1
+```sh
+tool\get_rife.ps1        # the AI part, optional. sh tool/get_rife.sh linux|macos elsewhere
+tool\build_windows.ps1   # Windows
+sh tool/build_linux.sh   # Linux
+sh tool/build_macos.sh   # Mac
 ```
 
 ## Roadmap
 
 - [x] Windows
+- [x] Linux
 - [x] Phone as remote control (Android)
 - [x] Osmo 360 clips without DJI Studio
 - [ ] Microsoft Store

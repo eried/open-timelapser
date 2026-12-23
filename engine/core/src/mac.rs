@@ -262,9 +262,9 @@ mod tests {
         // macOS does not know this ending by itself.
         let p = d.path().join("two.OSV");
         let made = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=10,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128"])
-            .args(["-f", "lavfi", "-i", "color=black:s=256x256:r=10,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
-            .args(["-map", "0:v", "-map", "1:v", "-frames:v", "12", "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error", "-f", "mp4"])
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:r=10:d=1.2,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128"])
+            .args(["-f", "lavfi", "-i", "color=black:s=256x256:r=10:d=1.2,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
+            .args(["-map", "0:v", "-map", "1:v", "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "log-level=error", "-f", "mp4"])
             .arg(&p)
             .status();
         if !made.is_ok_and(|s| s.success()) {
