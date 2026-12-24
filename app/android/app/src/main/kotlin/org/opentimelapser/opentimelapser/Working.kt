@@ -20,6 +20,7 @@ class Working : Service() {
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         val n = note(this)
         startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        up = true
         if (!wanted) {
             stopSelf()
         } else if (awake == null) {
@@ -36,6 +37,7 @@ class Working : Service() {
         awake?.let { if (it.isHeld) it.release() }
         awake = null
         running = false
+        up = false
         super.onDestroy()
     }
 
@@ -46,6 +48,9 @@ class Working : Service() {
         private var part: Double? = null
         private var running = false
         private var wanted = false
+
+        /** Its notification is shown. Android ends an app that takes such a service back before that. */
+        private var up = false
 
         fun show(c: Context, what: String, how: Double?) {
             text = what
@@ -61,7 +66,8 @@ class Working : Service() {
 
         fun end(c: Context) {
             wanted = false
-            if (running) c.stopService(Intent(c, Working::class.java))
+            // One that is only just starting sees that it is not wanted, and ends by itself.
+            if (up) c.stopService(Intent(c, Working::class.java))
             running = false
         }
 
