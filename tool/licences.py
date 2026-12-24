@@ -37,7 +37,9 @@ def of_library(folder, about):
     """The licences one library is used under. `A OR B` leaves a choice, `A AND B` does not."""
     for part in re.split(r"\s+AND\s+", about["license"].replace("/", " OR ")):
         offered = {k.strip(" ()") for k in part.split(" OR ")}
-        kind = next(k for k in KINDS if k in offered)
+        kind = next((k for k in KINDS if k in offered), None)
+        if kind is None:
+            raise SystemExit(f"{folder.name} is under {part}, which is new here: see whether it fits, and add it to KINDS.")
         if kind == "Apache-2.0":
             yield read(ROOT / "LICENSE")
         elif kind == "IJG":
