@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show DynamicLibrary;
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
@@ -35,6 +36,37 @@ String libraryFolder([Map<String, String>? env, bool? store, bool? mac]) {
   return p.join(base, 'OpenTimelapser');
 }
 
+/// The Store version keeps its library elsewhere (see [libraryFolder]). At its first start it takes
+/// along the edits made with the other one. The photos stay where they are, and so does the old library.
+void bringOver(String from, String to) {
+  final old = Directory(p.join(from, 'projects')), now = Directory(p.join(to, 'projects'));
+  if (!old.existsSync() || now.existsSync()) return;
+  void copy(String path, String into) {
+    if (!File(path).existsSync()) return;
+    Directory(p.dirname(into)).createSync(recursive: true);
+    File(path).copySync(into);
+  }
+
+  // Under another name first: cut short, it begins again the next time.
+  final part = Directory('${now.path}.part');
+  if (part.existsSync()) part.deleteSync(recursive: true);
+  for (final d in old.listSync().whereType<Directory>().where((d) => File(p.join(d.path, 'project.json')).existsSync())) {
+    void take(String file) => copy(p.join(d.path, file), p.join(part.path, p.basename(d.path), file));
+    take('project.json');
+    // What the list of projects shows. The rest is made again when one is opened.
+    final cache = Directory(p.join(d.path, 'cache'));
+    final names = [if (cache.existsSync()) for (final f in cache.listSync()) p.basename(f.path)];
+    final n = names.where((f) => RegExp(r'^t\d+\.jpg$').hasMatch(f)).length;
+    final shown = {for (var k = 0; k < 8; k++) k * math.max(0, n - 1) ~/ 7, n ~/ 2};
+    for (final f in [...names.where((f) => f.startsWith('first-')), for (final i in shown) 't${'$i'.padLeft(5, '0')}.jpg']) {
+      take(p.join('cache', f));
+    }
+  }
+  if (!part.existsSync()) return;
+  if (!File(p.join(to, 'settings.json')).existsSync()) copy(p.join(from, 'settings.json'), p.join(to, 'settings.json'));
+  part.renameSync(now.path);
+}
+
 /// Choices kept between runs, such as the colours.
 File settingsFile() => File(p.join(libraryFolder(), 'settings.json'));
 
@@ -64,10 +96,31 @@ void saveSettings() {
 /// A phone's graphics share its memory, so it keeps fewer photos ready.
 NativeEngine startEngine() => NativeEngine.start(libraryFolder(), room: onPhone ? 24 : 64);
 
+/// What to do when the engine can't be loaded. Editions of Windows without media support lack a part it needs.
+String whyNotOpened({required bool mediaThere}) =>
+    mediaThere ? 'The engine file is missing. Install the app again.' : 'This Windows has no media support yet. Add the Media Feature Pack in Settings, under Optional features.';
+
+bool _mediaThere() {
+  if (!Platform.isWindows) return true;
+  try {
+    DynamicLibrary.open('mfplat.dll');
+    return true;
+  } on ArgumentError {
+    return false;
+  }
+}
+
 /// Folders given on the command line are opened right away.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   await findPlaces();
+  if (fromStore()) {
+    try {
+      bringOver(libraryFolder(null, false), libraryFolder());
+    } on FileSystemException {
+      // Then it begins empty, as a new one does.
+    }
+  }
   loadSettings();
   Engine? engine;
   String? trouble;
@@ -76,7 +129,7 @@ Future<void> main(List<String> args) async {
   } on EngineError catch (e) {
     trouble = e.message;
   } on ArgumentError {
-    trouble = 'The engine file is missing. Install the app again.';
+    trouble = whyNotOpened(mediaThere: _mediaThere());
   }
   runApp(App(engine, trouble: trouble, args: args));
 }
