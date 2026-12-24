@@ -32,6 +32,15 @@ class FakeEngine extends Engine {
   /// What is different about the photos, such as flat ones.
   Json photos = {};
 
+  /// What else the engine says about the project, and about a video or clip.
+  Json more = {}, clip = {};
+
+  /// How large a video becomes, and how much is free there. Null is an engine that can't say.
+  Json? size = {'bytes': 190000000, 'free': 50000000000};
+
+  /// What the curves say everywhere.
+  Json curve = {'yaw': 1.0, 'pitch': 1.0, 'fov': 1.0, 'speed': 1.0, 'track': 1.0};
+
   /// Whether the AI in-betweener is there.
   bool ai = false;
 
@@ -152,6 +161,7 @@ class FakeEngine extends Engine {
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
           ],
+          ...more,
         };
       case 'frames':
         return {
@@ -176,7 +186,7 @@ class FakeEngine extends Engine {
       case 'curves':
         final k = args['n'] as int;
         return {
-          for (final c in ['yaw', 'pitch', 'fov', 'speed']) c: List.filled(k, 1.0),
+          for (final c in curve.entries) c.key: List.filled(k, c.value),
         };
       case 'edit':
         _patch(edit, (args['patch'] as Map).cast<String, dynamic>());
@@ -203,7 +213,7 @@ class FakeEngine extends Engine {
         final x = at[0] < 0.34 ? at[0] : (at[0] > 0.66 ? at[0] - w : at[0] - w / 2);
         final y = at[1] < 0.5 ? at[1] : at[1] - h;
         return {
-          'clock': fx['clock'] == true ? [x, y, w, h] : null,
+          'clock': fx['clock'] == true || '${fx['place']}'.isNotEmpty ? [x, y, w, h] : null,
           'moon': fx['moon'] == true ? [0.8, 0.05, 0.08, 0.045] : null,
         };
       case 'fonts':
@@ -223,12 +233,21 @@ class FakeEngine extends Engine {
             'start': '2026-09-24 22:06',
             'bytes_per_photo': 10500000,
             'free': 5000000000,
+            ...clip,
           };
         }
         if ((args['path'] as String).toLowerCase().endsWith('.osv')) {
-          return {'kind': 'osv', 'frames': 1674, 'fps': 0.2, 'w': 7680, 'h': 3840, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'bytes_per_photo': 10500000, 'free': 5000000000};
+          return {'kind': 'osv', 'frames': 1674, 'fps': 0.2, 'w': 7680, 'h': 3840, 'interval_s': 5.0, 'start': '2026-09-24 22:06', 'bytes_per_photo': 10500000, 'free': 5000000000, ...clip};
         }
         return {'kind': 'video', 'frames': 300, 'fps': 30.0, 'w': 3840, 'h': 1920, 'free': 50000000000};
+      case 'export_size':
+        return size ?? (throw EngineError('unknown command export_size'));
+      case 'save_picture':
+        return {'path': r'C:\v\First night.jpg'};
+      case 'picture':
+        return {'file': 'nowhere/${args['kind']}.jpg', 'w': 100, 'h': 50};
+      case 'info':
+        return {'gpu': 'A card', 'backend': 'Dx12', 'root': 'nowhere'};
       case 'gap_look':
         return {
           'files': {'blend': 'nowhere/b.jpg', 'motion': 'nowhere/m.jpg', if (ai) 'ai': 'nowhere/a.jpg'},

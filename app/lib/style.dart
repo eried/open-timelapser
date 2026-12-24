@@ -105,6 +105,19 @@ String clock(double seconds) {
 
 String times(double v) => '${v.toStringAsFixed(v < 1 ? 2 : 1)}x';
 
+/// `40 s`, `12 min` or `2 h 5 min`.
+String roughly(double seconds) {
+  final m = (seconds / 60).ceil();
+  return seconds < 60 ? '${seconds.round()} s' : (m < 90 ? '$m min' : '${m ~/ 60} h ${m % 60} min');
+}
+
+String thousands(int n) => '$n'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => ',');
+
+const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/// `2 April 2026, 22:31`, the one way dates are written.
+String dateText(DateTime t) => '${t.day} ${_months[t.month - 1]} ${t.year}, ${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
+
 /// A titled part of a side panel.
 class Part extends StatelessWidget {
   const Part(this.title, this.children, {super.key, this.trailing});
@@ -415,6 +428,8 @@ class GoButton extends StatelessWidget {
   final VoidCallback onPressed;
   @override
   Widget build(BuildContext context) => Semantics(
+    // Told apart from the words beside it.
+    container: true,
     button: true,
     label: label,
     child: InkResponse(
@@ -435,6 +450,8 @@ class ListIcon extends StatelessWidget {
   final VoidCallback onPressed;
   @override
   Widget build(BuildContext context) => Semantics(
+    // Told apart from the words beside it.
+    container: true,
     button: true,
     label: label,
     child: InkResponse(

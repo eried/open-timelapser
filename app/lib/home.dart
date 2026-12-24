@@ -7,13 +7,16 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
+import 'about.dart';
 import 'controller.dart' show ControllerHome;
 import 'device.dart';
 import 'engine.dart';
-import 'main.dart' show saveSettings;
+import 'imports.dart';
+import 'main.dart' show libraryFolder, saveSettings;
 import 'media_note.dart';
 import 'session.dart';
 import 'style.dart';
+import 'timing_editor.dart' show NumberField;
 
 String lengthOfNight(Json set) {
   final s = ((set['last_ms'] as int) - (set['first_ms'] as int)) ~/ 1000;
@@ -22,13 +25,36 @@ String lengthOfNight(Json set) {
   return m > 0 ? '$m min' : '$s s';
 }
 
-String dayOf(Json set) {
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  final t = DateTime.fromMillisecondsSinceEpoch(set['first_ms'] as int, isUtc: true);
-  return '${t.day} ${months[t.month - 1]} ${t.year}, ${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
+String dayOf(Json set) => dateText(DateTime.fromMillisecondsSinceEpoch(set['first_ms'] as int, isUtc: true));
+
+/// When a clip began. The engine writes `2026-09-24 22:06`.
+String startOf(Json clip) {
+  final t = DateTime.tryParse('${clip['start']}');
+  return t == null ? '${clip['start']}' : dateText(t);
 }
 
-String thousands(int n) => '$n'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => ',');
+String gigabytes(num bytes) => '${(bytes / 1e9).toStringAsFixed(1)} GB';
+
+/// What a folder without a timelapse holds instead, by the endings of its files.
+List<String> insteadOf(Map<String, int> others) {
+  const photos = {'ARW', 'CR2', 'CR3', 'CRW', 'DNG', 'GPR', 'NEF', 'NRW', 'ORF', 'PEF', 'RAF', 'RAW', 'RW2', 'SRW', 'HEIC', 'HEIF', 'AVIF', 'WEBP', 'PNG', 'TIF', 'TIFF', 'INSP'};
+  const videos = {'MP4', 'MOV', 'M4V', 'MKV', 'AVI', 'WMV'};
+  var jpgs = 0, films = 0;
+  final other = <MapEntry<String, int>>[];
+  for (final e in others.entries) {
+    final end = e.key.toUpperCase();
+    if (end == 'JPG' || end == 'JPEG') jpgs += e.value;
+    if (videos.contains(end)) films += e.value;
+    if (photos.contains(end)) other.add(MapEntry(end, e.value));
+  }
+  other.sort((a, b) => b.value.compareTo(a.value));
+  String many(int n, String what) => '${thousands(n)} $what${n == 1 ? '' : 's'} here';
+  return [
+    if (other.firstOrNull case final o?) '${many(o.value, '${o.key} photo')}. Only JPG works, so export them as JPG first.',
+    if (jpgs > 0) '${many(jpgs, 'JPG photo')}, but not at a steady pace.',
+    if (films > 0) '${many(films, 'video')}. Open ${films == 1 ? 'it' : 'one'} with the button above.',
+  ];
+}
 
 class Home extends StatefulWidget {
   const Home(this.session, {super.key});
@@ -132,6 +158,11 @@ class _HomeState extends State<Home> {
     children: [
       const Expanded(child: Wordmark()),
       const PaletteButton(),
+      IconButton(
+        tooltip: 'About',
+        onPressed: () => showDialog<void>(context: context, builder: (_) => AboutWindow(s)),
+        icon: Icon(Icons.info_outline, size: 18, color: Tone.fog.withValues(alpha: 0.7)),
+      ),
       if (onPhone)
         IconButton(
           tooltip: 'Steer a computer',
@@ -170,10 +201,90 @@ class _HomeState extends State<Home> {
     }
   }
 
+  /// The clips ticked for importing in one go, while they are being chosen.
+  Set<String>? _ticked;
+
+  /// What the first ticked clip says about its photos and the room for them.
+  Json? _room;
+
+  void _tick(Json clip, bool on) => setState(() {
+    final path = clip['path'] as String;
+    on ? _ticked!.add(path) : _ticked!.remove(path);
+    if (on) _room ??= _ask(path);
+  });
+
+  void _untick() => setState(() => _ticked = _room = null);
+
+  Json? _ask(String path) {
+    try {
+      return s.engine.call('video_info', {'path': path, ..._to}) as Json?;
+    } on EngineError {
+      // Its own import will say why.
+      return null;
+    }
+  }
+
+  static Json get _to {
+    final at = photosFolder();
+    return {if (at.isNotEmpty) 'to': at};
+  }
+
+  static int _photosOf(Json clip) => ((clip['frames'] as int) / keepOf(num_(clip['interval_s']))).ceil();
+
+  /// The camera's clips, each with its own button, or with a tick to take several at once.
+  List<Widget> _clips() {
+    final chosen = [for (final c in s.clips) if (_ticked?.contains(c['path']) ?? false) c];
+    final n = chosen.fold(0, (a, c) => a + _photosOf(c));
+    final each = num_(_room?['bytes_per_photo']);
+    final free = _room?['free'] as num?;
+    return [
+      const SizedBox(height: 30),
+      Row(
+        children: [
+          const Expanded(child: Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
+          if (s.clips.length > 1 && _ticked == null) SmallButton('Choose several', () => setState(() => _ticked = {})),
+        ],
+      ),
+      const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
+      if (_ticked != null) ...[
+        WhereTo(bringTo, (v) {
+          bringTo = v;
+          saveSettings();
+          setState(() => _room = chosen.isEmpty ? null : _ask(chosen.first['path'] as String));
+        }),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton(
+              onPressed: chosen.isEmpty
+                  ? null
+                  : () {
+                      s.imports.add([for (final c in chosen) {'path': c['path'], 'every': keepOf(num_(c['interval_s'])), ..._to}]);
+                      _untick();
+                    },
+              child: Text(chosen.isEmpty ? 'Import' : 'Import ${chosen.length} ${chosen.length == 1 ? 'clip' : 'clips'}'),
+            ),
+            TextButton(onPressed: _untick, child: const Text('Cancel')),
+            Text(
+              chosen.isEmpty
+                  ? 'Tick the clips to import.'
+                  : '${thousands(n)} photos${each > 0 ? ', about ${gigabytes(n * each)}' : ''}${free == null ? '' : ', ${gigabytes(free)} free'}.',
+              style: quiet.copyWith(color: free != null && n * each > free ? Tone.brake : null),
+            ),
+          ],
+        ),
+      ],
+      const SizedBox(height: 8),
+      for (final c in s.clips) _Clip(s, c, ticked: _ticked?.contains(c['path']), onTick: _photosOf(c) < 3 || s.imports.has(c['path'] as String) ? null : (v) => _tick(c, v)),
+    ];
+  }
+
   /// What a look found, the camera's clips and the projects, in this order.
   List<Widget> _lists() => [
+    ImportLine(s),
     if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
-    if (s.sets case final all?) ...[
+    if (s.sets case final all? when all.isNotEmpty || s.clips.isEmpty) ...[
       // A timelapse opened before is under Recent, with its edit, not here again.
       for (final (found, known) in [_split(all)]) ...[
         const SizedBox(height: 30),
@@ -185,19 +296,18 @@ class _HomeState extends State<Home> {
               : '${found.length} new ${found.length == 1 ? 'timelapse' : 'timelapses'} found',
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
-        if (all.isEmpty) const Quiet('A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'),
+        if (all.isEmpty)
+          for (final what in switch (insteadOf(s.others)) {
+            [] => const ['A timelapse is three or more photos taken at a steady pace. Try the folder that holds the JPG files.'],
+            final known => known,
+          })
+            Quiet(what),
         if (known > 0) Quiet(known == 1 ? 'One you opened before is under Recent.' : '$known you opened before are under Recent.'),
         const SizedBox(height: 8),
         for (final f in found) _Found(s, f),
       ],
     ],
-    if (s.clips.isNotEmpty) ...[
-      const SizedBox(height: 30),
-      const Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-      const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
-      const SizedBox(height: 8),
-      for (final c in s.clips) _Clip(s, c),
-    ],
+    if (s.clips.isNotEmpty) ..._clips(),
     if (s.projects.isNotEmpty) ...[
       const SizedBox(height: 34),
       const Text('Recent', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
@@ -328,14 +438,14 @@ class _Found extends StatelessWidget {
                           Text(dayOf(set), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                           const SizedBox(height: 2),
                           Text(
-                            '${thousands(set['count'] as int)} photos over ${lengthOfNight(set)}, one every ${num_(set['interval']).round()} s. '
+                            '${thousands(set['count'] as int)} photos over ${lengthOfNight(set)}, one every ${seconds(num_(set['interval']))} s. '
                             '${set['is_360'] == true ? '360' : 'Flat'}, ${set['width']} x ${set['height']}.',
                             style: quiet,
                           ),
                         ],
                       ),
                     ),
-                    if (card) Text('${(num_(set['bytes']) / 1e9).toStringAsFixed(1)} GB on the card', style: quiet),
+                    if (card) Text('${gigabytes(num_(set['bytes']))} on the card', style: quiet),
                     const SizedBox(width: 14),
                     Icon(Icons.arrow_forward, size: 18, color: Tone.fog),
                   ],
@@ -350,49 +460,88 @@ class _Found extends StatelessWidget {
 }
 
 class _Clip extends StatelessWidget {
-  const _Clip(this.s, this.clip);
+  const _Clip(this.s, this.clip, {this.ticked, this.onTick});
   final Session s;
   final Json clip;
+
+  /// Whether it is among those to import, while several are being chosen. Null otherwise.
+  final bool? ticked;
+
+  /// Null when it can't be chosen.
+  final ValueChanged<bool>? onTick;
+
+  /// What was made of it before: its project, or its folder is looked through.
+  void _open() {
+    final at = clip['folder'] as String? ?? '';
+    String same(Object? path) => '$path'.replaceAll(r'\', '/').toLowerCase();
+    final known = s.projects.where((p) => same(p['folder']) == same(at) && p['problem'] == null).firstOrNull;
+    known == null ? s.scan([at]) : s.run('open', {'project': known['id']});
+  }
 
   @override
   Widget build(BuildContext context) {
     final thumb = clip['thumb'] as String?;
+    final path = clip['path'] as String;
+    final (n, made) = (clip['frames'] as int, num_(clip['imported']).round());
+    void bring() => VideoImport.show(context, s, path);
+    final buttons = [
+      if (ticked == null)
+        if (s.imports.has(path))
+          const Quiet('Being imported')
+        else if (made > 0) ...[
+          TextButton(onPressed: bring, child: const Text('Import again')),
+          OutlinedButton(onPressed: _open, child: const Text('Open')),
+        ] else
+          OutlinedButton(onPressed: bring, child: const Text('Import and convert')),
+    ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
         color: Tone.slate,
         borderRadius: BorderRadius.circular(7),
         clipBehavior: Clip.antiAlias,
-        child: Row(
-          children: [
-            SizedBox(
-              width: 128,
-              height: 64,
-              child: thumb == null
-                  ? ColoredBox(color: Tone.ridge)
-                  : Image.file(
-                      File(thumb),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
-                    ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: InkWell(
+          onTap: ticked == null || onTick == null ? null : () => onTick!(!ticked!),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Text(clip['start'] as String, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${thousands(clip['frames'] as int)} ${clip['frames'] == 1 ? 'photo' : 'photos'}${clip['guessed'] == true || clip['frames'] == 1 ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}',
-                    style: quiet,
+                  if (ticked != null) Checkbox(value: ticked, onChanged: onTick == null ? null : (v) => onTick!(v!)),
+                  SizedBox(
+                    width: onPhone ? 88 : 128,
+                    height: 64,
+                    child: thumb == null
+                        ? ColoredBox(color: Tone.ridge)
+                        : Image.file(
+                            File(thumb),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => ColoredBox(color: Tone.ridge),
+                          ),
                   ),
+                  SizedBox(width: onPhone ? 12 : 14),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(startOf(clip), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 2),
+                          Text('${thousands(n)} ${n == 1 ? 'photo' : 'photos'}${clip['guessed'] == true || n == 1 ? '' : ', one every ${seconds(num_(clip['interval_s']))} s'}. ${clip['name']}', style: quiet),
+                          if (made > 0) Text('Imported, ${thousands(made)} ${made == 1 ? 'photo' : 'photos'}', style: quiet.copyWith(color: Tone.aurora)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  // A phone has no room for them beside the words.
+                  if (!onPhone) ...buttons,
+                  SizedBox(width: onPhone ? 8 : 14),
                 ],
               ),
-            ),
-            OutlinedButton(onPressed: () => VideoImport.show(context, s, clip['path'] as String), child: const Text('Import and convert')),
-            const SizedBox(width: 14),
-          ],
+              if (onPhone && buttons.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(8, 0, 8, 6), child: Wrap(spacing: 8, children: buttons)),
+            ],
+          ),
         ),
       ),
     );
@@ -429,12 +578,15 @@ class _Recent extends StatelessWidget {
     ),
   );
 
+  /// Where its photos are, when the engine says so.
+  String? get _place => p['folder'] as String?;
+
   Future<void> _delete(BuildContext context) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Remove this project?'),
-        content: const Text('The edit and its previews go away for good. Your photos stay where they are.'),
+        content: Text('The edit and its previews go away for good. Your photos stay${_place == null ? ' where they are.' : ': ${gigabytes(num_(p['bytes']))} in $_place'}'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Remove project')),
@@ -504,6 +656,7 @@ class _Recent extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (_place case final at? when !onPhone) ListIcon(Icons.folder_outlined, 'Show the photos', () => openFolder(at)),
                     ListIcon(Icons.close, 'Remove project', () => _delete(context)),
                   ],
                 ),
@@ -516,6 +669,54 @@ class _Recent extends StatelessWidget {
   }
 }
 
+/// A clip being turned into photos: how far it is, and what the last one had to say. Its own
+/// window says it while that is open.
+class ImportLine extends StatelessWidget {
+  const ImportLine(this.s, {super.key});
+  final Session s;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([s.video, s.imports.shown]),
+    builder: (context, _) {
+      final v = s.video.value;
+      final (running, said) = (v['state'] == 'running', v['message'] as String?);
+      if (s.imports.shown.value || !running && said == null) return const SizedBox();
+      return Padding(
+        padding: const EdgeInsets.only(top: 20),
+        child: Material(
+          color: Tone.slate,
+          borderRadius: BorderRadius.circular(7),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: running ? () => VideoImport.show(context, s, '${v['path'] ?? ''}') : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(running ? importSays(v) : said!, style: digits.copyWith(fontSize: 13, color: v['state'] == 'failed' ? Tone.brake : null)),
+                      ),
+                      if (running) TextButton(onPressed: () => s.run('import_video_stop'), child: const Text('Stop')) else ListIcon(Icons.close, 'Close this message', s.imports.seen),
+                    ],
+                  ),
+                ),
+                if (running) LinearProgressIndicator(value: _part(v), minHeight: 3),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// How much of an import is done, or null while that is not known.
+double? _part(Json v) => v['total'] == null ? null : num_(v['done']) / math.max(1, num_(v['total']));
+
 /// How photos on a card are brought in, remembered for next time: copy, move or direct.
 String bringHow = 'copy';
 
@@ -524,12 +725,45 @@ String bringTo = '';
 
 /// Where copies go when no folder was chosen. The app's own folder on a phone goes away with
 /// the app, and the copies may be the only ones, so there they go among the pictures.
-String photosFolder() {
-  if (bringTo.isNotEmpty || phonePictures.isEmpty) return bringTo;
+String photosFolder([String? to]) {
+  to ??= bringTo;
+  if (to.isNotEmpty || phonePictures.isEmpty) return to;
   // Hundreds of near-identical photos don't belong in the gallery or its online backup.
   final f = File('$phonePictures/.nomedia');
   if (!f.existsSync()) f.createSync(recursive: true);
   return phonePictures;
+}
+
+/// The folder photos go to, and a way to choose another.
+class WhereTo extends StatelessWidget {
+  const WhereTo(this.to, this.onChanged, {super.key});
+
+  /// Empty is the library.
+  final String to;
+  final ValueChanged<String> onChanged;
+
+  Future<void> _choose() async {
+    final d = await pickFolder(button: 'Use this folder');
+    if (d != null) onChanged(d);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final at = to.isNotEmpty ? to : (onPhone ? 'Pictures, Open Timelapser' : '${libraryFolder()}${Platform.pathSeparator}photos');
+    final buttons = [
+      if (to.isNotEmpty) TextButton(onPressed: () => onChanged(''), child: Text(onPhone ? 'Reset' : 'Use the library')),
+      TextButton(onPressed: _choose, child: const Text('Choose folder')),
+    ];
+    final where = Row(
+      children: [
+        Icon(Icons.folder_outlined, size: 18, color: Tone.fog),
+        const SizedBox(width: 8),
+        Expanded(child: Text(at, style: quiet, maxLines: 2, overflow: TextOverflow.ellipsis)),
+        if (!onPhone) ...buttons,
+      ],
+    );
+    return onPhone ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [where, Wrap(children: buttons)]) : where;
+  }
 }
 
 /// Asks how to bring in photos from a card: copy, move, or open them where they are.
@@ -553,11 +787,6 @@ class _BringDialogState extends State<BringDialog> {
     'direct': ('Open from the card', 'Nothing is copied. Keep the card in while you edit; it is slower.'),
   };
 
-  Future<void> _choose() async {
-    final d = await pickFolder(button: 'Use this folder');
-    if (d != null) setState(() => to = d);
-  }
-
   void _go() {
     bringHow = how;
     bringTo = to;
@@ -569,10 +798,11 @@ class _BringDialogState extends State<BringDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final gb = (num_(widget.set['bytes']) / 1e9).toStringAsFixed(1);
     final quiet = TextStyle(fontSize: 12.5, color: Tone.fog);
     return AlertDialog(
-      title: Text('Bring in ${thousands(widget.set['count'] as int)} photos, $gb GB'),
+      // A phone held sideways has no room for all of it.
+      scrollable: true,
+      title: Text('Bring in ${thousands(widget.set['count'] as int)} photos, ${gigabytes(num_(widget.set['bytes']))}'),
       content: SizedBox(
         width: 480,
         child: Column(
@@ -616,17 +846,7 @@ class _BringDialogState extends State<BringDialog> {
               const SizedBox(height: 6),
               const Text('Where to', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 6),
-              Row(
-                children: [
-                  Icon(Icons.folder_outlined, size: 18, color: Tone.fog),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(to.isEmpty ? (onPhone ? 'Pictures, Open Timelapser' : 'The app\'s library') : to, style: quiet, overflow: TextOverflow.ellipsis),
-                  ),
-                  if (to.isNotEmpty) TextButton(onPressed: () => setState(() => to = ''), child: Text(onPhone ? 'Reset' : 'Use the library')),
-                  TextButton(onPressed: _choose, child: const Text('Choose folder')),
-                ],
-              ),
+              WhereTo(to, (v) => setState(() => to = v)),
             ],
           ],
         ),
@@ -646,13 +866,19 @@ class _BringDialogState extends State<BringDialog> {
   }
 }
 
-/// Turns a video into photos in the library, keeping one picture in every few.
+/// Turns a video into photos, keeping one picture in every few. The work goes on when it is hidden.
 class VideoImport extends StatefulWidget {
   const VideoImport(this.s, this.path, {super.key});
   final Session s;
   final String path;
 
-  static Future<void> show(BuildContext context, Session s, String path) => showDialog(context: context, barrierDismissible: false, builder: (_) => VideoImport(s, path));
+  static Future<void> show(BuildContext context, Session s, String path) async {
+    s.imports.shown.value = true;
+    await showDialog<void>(context: context, barrierDismissible: false, builder: (_) => VideoImport(s, path));
+    s.imports
+      ..shown.value = false
+      ..seen();
+  }
 
   @override
   State<VideoImport> createState() => _VideoImportState();
@@ -662,68 +888,74 @@ class _VideoImportState extends State<VideoImport> {
   static const _every = {1: 'Every picture', 2: '1 in 2', 5: '1 in 5', 10: '1 in 10', 30: '1 in 30'};
   int _keep = 5;
   Json? _info;
-
-  bool get _osv => _info?['kind'] == 'osv';
   String? _problem;
-  bool _running = false;
+  String _to = bringTo;
+
+  /// Seconds between the photos of a clip that lost its date, as put right here.
+  double? _apart;
+
+  /// This window is about the import that goes on, not about one still to begin.
+  late bool _on = _state == 'running' && '${s.video.value['path'] ?? ''}' == widget.path;
+
+  Session get s => widget.s;
+  Object? get _state => s.video.value['state'];
+  bool get _running => _on && _state == 'running';
+  bool get _osv => isClip(widget.path);
 
   @override
   void initState() {
     super.initState();
-    try {
-      final to = photosFolder();
-      _info = widget.s.engine.call('video_info', {'path': widget.path, if (to.isNotEmpty) 'to': to}) as Json;
-      // Every photo of a camera clip is a timelapse photo.
-      if (_osv) _keep = 1;
-    } on EngineError catch (e) {
-      _problem = e.message;
-    }
-    widget.s.video.addListener(_news);
+    if (!_on) _ask();
+    s.video.addListener(_news);
   }
 
   @override
   void dispose() {
-    widget.s.video.removeListener(_news);
+    s.video.removeListener(_news);
     super.dispose();
   }
 
-  void _news() {
-    final e = widget.s.video.value;
-    switch (e['state']) {
-      case 'done':
-        Navigator.of(context).pop();
-      case 'failed' || 'cancelled':
-        setState(() => _running = false);
-      default:
-        setState(() {});
+  void _ask() {
+    final first = _info == null;
+    try {
+      final to = photosFolder(_to);
+      _info = s.engine.call('video_info', {'path': widget.path, if (to.isNotEmpty) 'to': to}) as Json;
+      if (first && _osv) _keep = keepOf(num_(_info!['interval_s']));
+    } on EngineError catch (e) {
+      _problem = e.message;
     }
   }
 
+  void _news() {
+    if (_on && _state == 'done' && s.video.value['message'] == null) return Navigator.of(context).pop();
+    setState(() {
+      // Stopped or failed: it can be tried again.
+      if (_on && !_running && _info == null && _problem == null && _said == null) _ask();
+    });
+  }
+
+  /// What the import that ended here had to say, instead of beginning anew.
+  String? get _said => _on && (_state == 'done' || _state == 'failed' && s.video.value['items'] != null) ? s.video.value['message'] as String? : null;
+
   void _start() {
-    widget.s.video.value = const {};
-    try {
-      final at = photosFolder();
-      widget.s.engine.call('import_video', {'path': widget.path, 'every': _keep, if (at.isNotEmpty) 'to': at});
-      setState(() => _running = true);
-    } on EngineError catch (e) {
-      setState(() => _problem = e.message);
-    }
+    bringTo = _to;
+    saveSettings();
+    final (to, busy) = (photosFolder(), _state == 'running');
+    _on = !busy;
+    s.imports.add([
+      {'path': widget.path, 'every': _keep, if (to.isNotEmpty) 'to': to, if (_info?['guessed'] == true) 'interval_s': _apart ?? num_(_info!['interval_s'])},
+    ]);
+    // Its turn comes after the one being read, which the start page shows.
+    if (busy) Navigator.of(context).pop();
   }
 
   @override
   Widget build(BuildContext context) {
-    final i = _info;
-    final frames = i == null ? 0 : (i['frames'] as num).toInt();
-    final secs = i == null ? 0 : (frames / math.max(1, (i['fps'] as num).toDouble())).round();
-    final e = widget.s.video.value;
-    final name = widget.path.split(RegExp(r'[\\/]')).last;
-    final photos = (frames / _keep).ceil();
-    final few = frames > 0 && photos < 3;
-    final each = i == null ? 0.0 : (i['bytes_per_photo'] != null ? num_(i['bytes_per_photo']) : num_(i['w']) * num_(i['h']) * 0.35);
-    final need = photos * each;
-    final free = i?['free'] == null ? null : num_(i!['free']);
-    String gb(double b) => (b / 1e9).toStringAsFixed(1);
+    final v = s.video.value;
+    final options = !_running && _said == null;
+    final wrong = _problem ?? (_state == 'failed' && (v['path'] ?? widget.path) == widget.path ? v['message'] as String? : null);
     return AlertDialog(
+      scrollable: true,
       title: Text(_osv ? 'Osmo clip to 360 photos' : 'Video to photos'),
       content: SizedBox(
         width: 440,
@@ -731,55 +963,95 @@ class _VideoImportState extends State<VideoImport> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              i == null
-                  ? name
-                  : _osv
-                  ? '$name: ${thousands(frames)} photos, ${i['guessed'] == true ? 'taken to be about ${seconds(num_(i['interval_s']))} s apart because the file has lost its date' : 'one every ${seconds(num_(i['interval_s']))} s'}, from ${i['start']}.'
-                  : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.',
-              style: const TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 6),
-            Quiet(
-              _osv
-                  ? 'Joins the two lenses into 360 photos, ${i!['w']} x ${i['h']}. They go in your library, dated as the camera took them, and the set opens like any other.'
-                  : 'Keeps one picture in every few. Each becomes a photo in your library, as if a camera had taken it, and the set opens like any other.',
-            ),
-            const SizedBox(height: 12),
-            if (_problem != null)
-              Text(_problem!, style: TextStyle(color: Tone.brake, fontSize: 13))
-            else if (_running) ...[
-              LinearProgressIndicator(value: e['total'] == null ? null : num_(e['done']) / math.max(1, num_(e['total'])), minHeight: 6, borderRadius: BorderRadius.circular(3)),
+            if (_said case final said?) Text(said, style: const TextStyle(fontSize: 13)),
+            if (_running) ...[
+              LinearProgressIndicator(value: _part(v), minHeight: 6, borderRadius: BorderRadius.circular(3)),
               const SizedBox(height: 8),
-              Quiet(
-                _osv
-                    ? (e['total'] == null ? 'Joining the two lenses' : 'Joining the two lenses, ${e['done']} of ${e['total']}')
-                    : (e['total'] == null ? 'Reading the video' : 'Reading the video, ${e['done']} of ${e['total']}'),
-              ),
-            ] else ...[
-              Choice<int>(_every, _keep, (v) => setState(() => _keep = v)),
-              const SizedBox(height: 6),
-              if (few)
-                Text('Makes only $photos ${photos == 1 ? 'photo' : 'photos'}; a timelapse needs at least 3.', style: TextStyle(fontSize: 13, color: Tone.brake))
-              else if (frames > 0)
-                Quiet('Makes ${thousands(photos)} photos.'),
-              if (frames > 0 && each > 0)
-                Text(
-                  free == null ? 'Needs about ${gb(need)} GB.' : 'Needs about ${gb(need)} GB, ${gb(free)} GB free.',
-                  style: TextStyle(fontSize: 13, color: free != null && need > free ? Tone.brake : Tone.fog),
-                ),
+              Quiet(importSays(v)),
+            ],
+            if (options) ...[
+              if (_info != null) ..._about(_info!) else Text(widget.path.split(RegExp(r'[\\/]')).last, style: const TextStyle(fontSize: 13)),
+              if (wrong != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(wrong, style: TextStyle(color: Tone.brake, fontSize: 13))),
+              if (_info != null) ..._choices(_info!),
             ],
           ],
         ),
       ),
       actions: [
-        if (_running)
-          TextButton(onPressed: () => widget.s.run('import_video_stop'), child: const Text('Stop'))
-        else ...[
+        if (_said != null) FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done')),
+        if (_running) ...[
+          TextButton(onPressed: () => s.run('import_video_stop'), child: const Text('Stop')),
+          FilledButton.tonal(onPressed: () => Navigator.of(context).pop(), child: const Text('Hide')),
+        ],
+        if (options) ...[
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-          if (_problem == null) FilledButton(onPressed: few ? null : _start, child: const Text('Import and convert')),
+          if (_info != null && _problem == null) FilledButton(onPressed: _few(_info!) ? null : _start, child: const Text('Import and convert')),
         ],
       ],
     );
+  }
+
+  static int _frames(Json i) => (i['frames'] as num).toInt();
+  int _photos(Json i) => (_frames(i) / _keep).ceil();
+  bool _few(Json i) => _frames(i) > 0 && _photos(i) < 3;
+
+  /// What it is.
+  List<Widget> _about(Json i) {
+    final name = widget.path.split(RegExp(r'[\\/]')).last;
+    final frames = _frames(i);
+    final secs = (frames / math.max(1, num_(i['fps']))).round();
+    final (guessed, before) = (i['guessed'] == true, num_(i['imported']).round());
+    final apart = seconds(_apart ?? num_(i['interval_s']));
+    return [
+      Text(
+        _osv
+            ? '$name: ${thousands(frames)} photos, ${guessed ? 'about $apart s apart' : 'one every $apart s'}, from ${startOf(i)}.'
+            : '$name: ${i['w']} x ${i['h']}, $frames pictures, ${secs < 120 ? '$secs s' : '${(secs / 60).round()} min'}.',
+        style: const TextStyle(fontSize: 13),
+      ),
+      if (guessed) ...[
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            SizedBox(
+              width: 92,
+              child: NumberField(label: 'Seconds between photos', value: _apart ?? num_(i['interval_s']), digits: 1, suffix: 's', onDone: (v) => setState(() => _apart = v.clamp(0.1, 3600))),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(child: Quiet('between photos is a guess, as the file has lost its date.')),
+          ],
+        ),
+      ],
+      if (before > 0) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Imported before, ${thousands(before)} photos.', style: TextStyle(fontSize: 13, color: Tone.lamp))),
+      const SizedBox(height: 6),
+      Quiet(_osv ? 'Joins the two lenses into 360 photos, ${i['w']} x ${i['h']}.' : 'Each picture kept becomes a photo.'),
+    ];
+  }
+
+  /// How many photos to make, where, and whether they fit.
+  List<Widget> _choices(Json i) {
+    final (frames, photos) = (_frames(i), _photos(i));
+    final each = i['bytes_per_photo'] != null ? num_(i['bytes_per_photo']) : num_(i['w']) * num_(i['h']) * 0.35;
+    final need = photos * each;
+    final free = i['free'] as num?;
+    return [
+      const SizedBox(height: 12),
+      Choice<int>(_every, _keep, (v) => setState(() => _keep = v)),
+      const SizedBox(height: 6),
+      if (_few(i))
+        Text('Makes only $photos ${photos == 1 ? 'photo' : 'photos'}; a timelapse needs at least 3.', style: TextStyle(fontSize: 13, color: Tone.brake))
+      else if (frames > 0)
+        Quiet('Makes ${thousands(photos)} photos.'),
+      if (frames > 0 && each > 0)
+        Text(
+          free == null ? 'Needs about ${gigabytes(need)}.' : 'Needs about ${gigabytes(need)}, ${gigabytes(free)} free.',
+          style: TextStyle(fontSize: 13, color: free != null && need > free ? Tone.brake : Tone.fog),
+        ),
+      const SizedBox(height: 10),
+      WhereTo(_to, (to) => setState(() {
+        _to = to;
+        _ask();
+      })),
+    ];
   }
 }

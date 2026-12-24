@@ -77,6 +77,12 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
             "made" -> MediaScannerConnection.scanFile(window.applicationContext, arrayOf(call.arguments as String), null) { _, uri -> window.runOnUiThread { result.success(uri?.toString()) } }
             "play" -> start(Intent(Intent.ACTION_VIEW), call.arguments as String, result)
             "share" -> start(Intent(Intent.ACTION_SEND), call.arguments as String, result)
+            "web" -> try {
+                window.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String)))
+                result.success(null)
+            } catch (e: ActivityNotFoundException) {
+                result.error("none", "No app on this phone can do that.", null)
+            }
             "busy" -> {
                 val a = call.arguments as Map<*, *>
                 if (a["ask"] == true && Build.VERSION.SDK_INT >= 33 && window.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !asked) {

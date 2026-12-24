@@ -67,6 +67,17 @@ Future<void> showVideo(String path) => switch (Platform.operatingSystem) {
   _ => Process.run('xdg-open', [File(path).parent.path]),
 };
 
+/// Opens a folder in the system's file manager.
+Future<void> openFolder(String path) => openVideo(Platform.isWindows ? path.replaceAll('/', r'\') : path);
+
+/// Opens a page in the browser.
+Future<void> openPage(String address) => switch (Platform.operatingSystem) {
+  'android' => _files.invokeMethod('web', address),
+  'windows' => Process.run('rundll32.exe', ['url.dll,FileProtocolHandler', address]),
+  'macos' => Process.run('open', [address]),
+  _ => Process.run('xdg-open', [address]),
+};
+
 /// Drives with photos from a camera on them.
 Future<List<Drive>> drives() async {
   if (Platform.isWindows) {

@@ -11,6 +11,7 @@ import 'package:flutter/scheduler.dart';
 
 import 'controller.dart' show Phone;
 import 'engine.dart';
+import 'imports.dart';
 
 double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
 double log2(double v) => math.log(v) / math.ln2;
@@ -187,6 +188,9 @@ class Session extends ChangeNotifier {
   List<Json> projects = [];
   List<Json>? sets;
 
+  /// Files the last look found that make no timelapse, by their endings.
+  Map<String, int> others = const {};
+
   /// Osmo camera clips found by the last look, each turned into photos on request.
   List<Json> clips = const [];
   bool scanning = false;
@@ -207,6 +211,7 @@ class Session extends ChangeNotifier {
 
   /// The last news about a video being turned into photos.
   final video = ValueNotifier<Json>(const {});
+  late final imports = Imports(this);
 
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
@@ -251,6 +256,7 @@ class Session extends ChangeNotifier {
       case 'sets':
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
+        others = (e['others'] as Map?)?.cast<String, int>() ?? const {};
         // A look at folders lists clips; the sets made by an import come without them.
         if (e.containsKey('clips')) clips = List<Json>.from(e['clips'] as List);
         for (final s in sets!) {
@@ -312,9 +318,7 @@ class Session extends ChangeNotifier {
       case 'export':
         _exportEvent(e);
       case 'import_video':
-        video.value = e;
-        if (e['state'] == 'failed') notice.value = e['message'] as String;
-        if (e['state'] == 'done') notice.value = 'The photos are ready, under Recent.';
+        imports.heard(e);
       case 'ai':
         switch (e['state']) {
           case 'running':

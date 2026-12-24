@@ -166,7 +166,7 @@ void main() {
     await t.tap(find.widgetWithText(OutlinedButton, 'Import and convert'));
     await t.pumpAndSettle();
     expect(find.text('Osmo clip to 360 photos'), findsOneWidget);
-    expect(find.textContaining('1,674 photos, one every 5 s, from 2026-09-24 22:06'), findsOneWidget);
+    expect(find.textContaining('1,674 photos, one every 5 s, from 24 September 2026, 22:06'), findsOneWidget);
     // Every photo of a camera clip is a timelapse photo, so all are kept unless asked.
     expect(find.text('Makes 1,674 photos.'), findsOneWidget);
     await t.tap(find.widgetWithText(FilledButton, 'Import and convert'));
