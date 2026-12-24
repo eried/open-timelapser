@@ -25,7 +25,7 @@ if [ -x third_party/rife/macos/rife-ncnn-vulkan ]; then
 else
   echo "Without the AI in-betweener: run tool/get_rife.sh macos first to add it."
 fi
-cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
+cp LICENSE THIRD_PARTY.md app/assets/licences.txt "$app/Contents/Resources/"
 
 who=${OTL_MAC_SIGN:--}
 sign() {

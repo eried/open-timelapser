@@ -19,7 +19,7 @@ from="$work/app"
 # Nine tenths of the engine's file only help a debugger.
 strip --strip-debug "$from/lib/libotl.so"
 cp -r "$from" "$work/$name"
-cp LICENSE THIRD_PARTY.md packaging/linux/opentimelapser.desktop "$work/$name/"
+cp LICENSE THIRD_PARTY.md app/assets/licences.txt packaging/linux/opentimelapser.desktop "$work/$name/"
 cp app/linux/icons/256.png "$work/$name/opentimelapser.png"
 tar -C "$work" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
 
@@ -29,7 +29,7 @@ cp -r "$from/." "$deb/usr/lib/opentimelapser/"
 ln -s ../lib/opentimelapser/opentimelapser "$deb/usr/bin/opentimelapser"
 cp packaging/linux/opentimelapser.desktop "$deb/usr/share/applications/org.opentimelapser.opentimelapser.desktop"
 cp LICENSE "$deb/usr/share/doc/opentimelapser/copyright"
-cp THIRD_PARTY.md "$deb/usr/share/doc/opentimelapser/"
+cp THIRD_PARTY.md app/assets/licences.txt "$deb/usr/share/doc/opentimelapser/"
 for i in app/linux/icons/*.png; do
   s=$(basename "$i" .png)
   mkdir -p "$deb/usr/share/icons/hicolor/${s}x$s/apps"

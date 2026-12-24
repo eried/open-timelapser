@@ -17,7 +17,7 @@ foreach ($d in $files, $store) { if (Test-Path $d) { Remove-Item $d -Recurse -Fo
 New-Item -ItemType Directory -Force $files, "$store\Assets" | Out-Null
 
 Copy-Item "$release\*" $files -Recurse -Exclude '*.exp', '*.lib', '*.pdb'
-Copy-Item "$root\LICENSE", "$root\THIRD_PARTY.md" $files
+Copy-Item "$root\LICENSE", "$root\THIRD_PARTY.md", "$root\app\assets\licences.txt" $files
 # The other systems' copies of the in-betweener lie next to the PC's.
 foreach ($d in 'android', 'linux', 'macos') { if (Test-Path "$files\rife\$d") { Remove-Item "$files\rife\$d" -Recurse } }
 if (-not (Test-Path "$files\rife\rife-ncnn-vulkan.exe")) { throw 'The AI in-betweener is missing: run tool\get_rife.ps1 and build again.' }

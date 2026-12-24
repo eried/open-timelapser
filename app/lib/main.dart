@@ -14,6 +14,7 @@ import 'device.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
+import 'licences.dart';
 import 'session.dart';
 import 'style.dart';
 
@@ -67,6 +68,7 @@ NativeEngine startEngine() => NativeEngine.start(libraryFolder(), room: onPhone 
 /// Folders given on the command line are opened right away.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerLicences();
   await findPlaces();
   loadSettings();
   Engine? engine;
