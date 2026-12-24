@@ -394,6 +394,40 @@ fn a_recording_is_kept_when_the_project_is_left() {
 }
 
 #[test]
+fn a_project_says_where_its_photos_are() {
+    let r = Rig::new(4);
+    r.open(false);
+    r.go(json!({"op": "close"}));
+    assert_eq!(r.go(json!({"op": "projects"}))[0]["folder"], json!(r.dir.path().join("shots")));
+}
+
+#[test]
+fn a_camera_clock_that_was_years_off_can_be_put_right() {
+    let r = Rig::new(4);
+    r.open(false);
+    let years = 5 * 365 * 24 * 60;
+    r.go(json!({"op": "edit", "patch": {"fx": {"clock_shift": years}}}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["fx"]["clock_shift"], years);
+}
+
+#[test]
+fn the_timing_lane_is_told_apart_from_the_speed_of_a_move() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.studio.0.add_take((0..10).map(|f| Sample { f: f as f32, yaw: 0.0, pitch: 0.0, roll: 0.0, fov: 80.0, rate: 2.0 }).collect(), None);
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["takes"][0]["name"], "Move 1");
+    r.go(json!({"op": "take", "id": 1, "use_speed": true}));
+    for (on, whole) in [(true, 6.0), (false, 2.0)] {
+        r.go(json!({"op": "edit", "patch": {"speed": {"enabled": on, "points": [{"f": 0.0, "speed": 3.0}, {"f": 19.0, "speed": 3.0}]}}}));
+        let c = r.go(json!({"op": "curves", "n": 20}));
+        let at = |k: &str| c[k][5].as_f64().unwrap();
+        assert!((at("speed") - whole).abs() < 1e-3, "{c}");
+        // What a point added there would be, whether the lane is on or not.
+        assert!((at("track") - 3.0).abs() < 1e-3, "{c}");
+    }
+}
+
+#[test]
 fn a_timelapse_is_open_in_one_window_only() {
     let r = Rig::new(4);
     r.open(false);
@@ -756,6 +790,11 @@ fn the_speed_follows_the_song_until_it_is_changed_by_hand() {
     r.go(json!({"op": "undo"}));
     assert_eq!(edit()["music"]["follow"], json!(true));
     assert!(points() > 5);
+    // Let go of together with its lane, as the app does it: both are off, and the points stay.
+    let kept = points();
+    r.go(json!({"op": "edit", "patch": {"music": {"follow": false}, "speed": {"enabled": false}}}));
+    let now = edit();
+    assert_eq!((points(), &now["speed"]["enabled"], &now["music"]["follow"]), (kept, &json!(false), &json!(false)));
 }
 
 fn wav(v: impl Iterator<Item = i16>) -> Vec<u8> {

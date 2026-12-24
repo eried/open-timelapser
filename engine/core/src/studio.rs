@@ -557,6 +557,7 @@ impl Inner {
                 let mut m = set_facts(&p.set);
                 m["name"] = p.name.clone().into();
                 m["id"] = id.into();
+                m["folder"] = p.set.files.first().and_then(|f| f.path.parent()).map(|d| d.to_string_lossy().into_owned()).into();
                 m["first"] = first_picture(&e.path()).filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned()).into();
                 let cache = e.path().join("cache");
                 let n = p.set.files.len();
@@ -1128,7 +1129,7 @@ impl Inner {
         }
         let r = self.edit("", |p| {
             let id = p.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-            let name = name.unwrap_or_else(|| format!("Take {id}"));
+            let name = name.unwrap_or_else(|| format!("Move {id}"));
             p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
             Ok(())
         });
@@ -1257,9 +1258,12 @@ impl Inner {
             let at: Vec<f32> = (0..n).map(|i| last * i as f32 / (n - 1) as f32).collect();
             let c: Vec<Camera> = at.iter().map(|f| t.camera(*f)).collect();
             let col = |f: &dyn Fn(&Camera) -> f32| c.iter().map(f).collect::<Vec<_>>();
+            // The Timing lane by itself, on or off, for points that are added to it.
+            let lane = crate::project::SpeedTrack { enabled: true, ..o.history.now.speed.clone() };
             Ok(json!({
                 "yaw": col(&|c| c.yaw), "pitch": col(&|c| c.pitch), "fov": col(&|c| c.fov),
                 "speed": at.iter().map(|f| speed_at(&o.history.now, *f)).collect::<Vec<_>>(),
+                "track": at.iter().map(|f| crate::timeline::track_at(&lane, *f)).collect::<Vec<_>>(),
             }))
         })
     }
