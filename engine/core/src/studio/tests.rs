@@ -1151,6 +1151,23 @@ fn a_clip_imported_before_says_so() {
     assert_eq!((&s["clips"][0]["imported"], &s["clips"][0]["folder"], s["clips"][1].get("imported")), (&i["imported"], &i["folder"], None), "{s}");
 }
 
+#[test]
+fn closing_the_app_during_an_import_leaves_no_half_folder() {
+    let r = Rig::new(0);
+    let v = r.dir.path().join("clip.mp4");
+    let mut e = crate::encode::open(&crate::encode::Spec { w: 640, h: 360, fps: 30, codec: crate::encode::Codec::H264, bitrate: 1_000_000, sound: false }, &v).unwrap();
+    for k in 0..300u64 {
+        e.picture(&vec![(40 + k / 2) as u8; 640 * 360 * 3 / 2], k).unwrap();
+    }
+    e.finish().unwrap();
+    let photos = r.library().join("photos");
+    r.go(json!({"op": "import_video", "path": v, "every": 1}));
+    r.wait("some of the photos", |v| v["event"] == "import_video" && v["state"] == "running");
+    drop(r.studio);
+    let left: Vec<_> = std::fs::read_dir(&photos).map_or(vec![], |d| d.flatten().map(|f| f.file_name()).collect());
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// As if last changed long ago.
 fn age(p: &Path) {
     let mut o = std::fs::File::options();

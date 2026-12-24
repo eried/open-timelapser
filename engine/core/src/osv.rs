@@ -611,6 +611,7 @@ fn in_step<P>(step: f64, next: &mut dyn FnMut(usize, &InStep<P>) -> Result<Next<
     Ok(())
 }
 
+/// Both lens videos read in step: `f` gets every `every`-th pair and says whether to go on.
 #[cfg(windows)]
 fn pairs(clip: &Clip, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
     use crate::video_in::mf;

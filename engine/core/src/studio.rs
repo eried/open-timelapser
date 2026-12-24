@@ -279,6 +279,7 @@ impl Inner {
                 let (path, every): (PathBuf, u32) = (arg(v, "path")?, arg(v, "every")?);
                 let photos = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| self.root.join("photos"), PathBuf::from);
                 let interval = v.get("interval_s").and_then(Value::as_f64);
+                self.imports_go_to(&photos);
                 let stop = Arc::new(AtomicBool::new(false));
                 {
                     let mut g = self.importing.lock().unwrap();
@@ -292,7 +293,6 @@ impl Inner {
                     me.emit(json!({"event": "import_video", "state": "cancelled"}));
                 };
                 self.work(crashed, move |me| {
-                    me.imports_go_to(&photos);
                     let mut told = Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now);
                     let mut progress = |n, total| {
                         if told.elapsed() > Duration::from_millis(100) {

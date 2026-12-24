@@ -31,8 +31,8 @@ pub fn to_photos(video: &Path, every: u32, out: &Path, stop: &AtomicBool, progre
     photos(&name, began(video, &i), &i, every, out, stop, progress, &mut |every, f| frames(video, every, f))
 }
 
-/// Gives every so-manieth picture to a function: its number, how many there are in all, when it
-/// is shown, and the picture.
+/// Hands on one picture in so many: its number, how many there are in all, when it is shown, and the
+/// picture itself.
 type Read<'a> = dyn FnMut(u64, &mut dyn FnMut(u64, u64, Duration, Rgb) -> Result<()>) -> Result<()> + 'a;
 
 #[allow(clippy::too_many_arguments)]
