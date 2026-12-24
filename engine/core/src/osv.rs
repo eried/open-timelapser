@@ -258,8 +258,8 @@ const LONGEST_S: f64 = 300.0;
 fn pace(took: i64, zone: i64, frames: u64, step_s: f64) -> Option<f64> {
     let n = frames as f64;
     // A camera takes a photo every whole second, or half one when it is fast, and stops less than
-    // that after the last. Then it needs a few seconds to finish.
-    let fits = |took: f64, s: f64| s > 0.0 && s <= LONGEST_S && (s < 3.0 || s.fract() == 0.0) && (-s - 4.0..=8.0).contains(&(took - s * n));
+    // that after the last. Then it needs some seconds to finish, more for a long clip.
+    let fits = |took: f64, s: f64| s > 0.0 && s <= LONGEST_S && (s < 3.0 || s.fract() == 0.0) && (-s - 4.0..=(n * 0.02).max(15.0)).contains(&(took - s * n));
     let whole = |took: f64| [(took / n).round(), (took / n * 2.0).round() / 2.0].into_iter().find(|s| fits(took, *s));
     let took = took as f64;
     if let Some(s) = whole(took) {
@@ -457,15 +457,21 @@ struct Camera {
 fn lens_values(src: &mut dyn Source, dir: &Path, stop: &AtomicBool) -> Result<(Rig, bool)> {
     let c = src.clip().clone();
     let own = dir.join(fit_name(&c));
-    if let Some(r) = std::fs::read(&own).ok().and_then(|b| serde_json::from_slice::<Rig>(&b).ok()) {
+    let saved = std::fs::read(&own).ok().and_then(|b| serde_json::from_slice::<Rig>(&b).ok());
+    let camera = dir.join(format!("camera-{}.json", c.lens.0));
+    let mut best = std::fs::read(&camera).ok().and_then(|b| serde_json::from_slice::<Camera>(&b).ok());
+    let shape = |r: &Rig| r.lenses.map(|l| (l.cx, l.cy, l.f, l.k));
+    if let Some(r) = saved.filter(|r| best.as_ref().is_none_or(|b| shape(&b.rig) == shape(r))) {
         return Ok((r, false));
     }
     let cover = src.cover()?;
     let detail = detail(&cover);
-    let camera = dir.join(format!("camera-{}.json", c.lens.0));
-    let mut best = std::fs::read(&camera).ok().and_then(|b| serde_json::from_slice::<Camera>(&b).ok());
-    std::fs::create_dir_all(dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
     let hazy = detail.is_none_or(|d| d < HAZY);
+    // Those of a clip with too little to see are looked for again once the camera has better ones.
+    if let Some(r) = saved.filter(|_| !hazy) {
+        return Ok((r, false));
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
     if best.is_none() && hazy {
         // Too little to see: the lenses' shape comes from the most detailed clip beside this one.
         match src.neighbour(detail.unwrap_or(0.0)).map(|mut other| lens_values(other.as_mut(), dir, stop)) {
@@ -1072,6 +1078,8 @@ mod tests {
         assert_eq!(of(NAME, 1674, 8368 - 7200), (5.0, false));
         assert_eq!(of("a.OSV", 1674, 8368 + 3600), (5.0, false));
         assert_eq!(of("a.OSV", 3814, 30_515), (8.0, false));
+        // One that took its time to finish.
+        assert_eq!(of("a.OSV", 1674, 8368 + 25), (5.0, false));
         // Few photos fit too many paces to tell, so the file is believed.
         assert_eq!(of(NAME, 20, 7300), (USUAL_S, true));
         assert_eq!(of(NAME, 20, 101), (5.0, false));
@@ -1478,6 +1486,16 @@ mod tests {
         let of = |m: &Made| serde_json::from_slice::<Rig>(&std::fs::read(d.path().join("lenses").join(fit_name(&m.clip))).unwrap()).unwrap();
         same_shape(&of(&day), &of(&white));
         same_stance(&of(&day), &of(&white));
+        // Values of its own, as earlier versions gave to clips with even less in them, are not kept.
+        for v in white.fish.px.iter_mut().flatten().chain(&mut white.cover.px) {
+            *v = 225 + (*v).saturating_sub(215) / 3;
+        }
+        assert!(detail(&white.cover).unwrap() < HAZY);
+        let mut old = of(&white);
+        old.lenses[0].f *= 1.02;
+        std::fs::write(d.path().join("lenses").join(fit_name(&white.clip)), serde_json::to_vec(&old).unwrap()).unwrap();
+        run(&mut white, 1, SMALL, d.path()).unwrap();
+        same_shape(&of(&day), &of(&white));
     }
 
     #[test]
