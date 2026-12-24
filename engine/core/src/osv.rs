@@ -589,14 +589,17 @@ impl<P> InStep<P> {
     }
 }
 
-/// Both lens videos read in step: `f` gets every `every`-th pair and says whether to go on.
-/// `next` reads the next picture of lens 0 or 1 that is wanted, and tells its time.
-fn in_step<P>(step: f64, next: &mut dyn FnMut(usize, &InStep<P>) -> Result<Option<(f64, P)>>, f: &mut dyn FnMut(u64, [P; 2]) -> Result<bool>) -> Result<()> {
+/// A lens and its next picture with its time, or nothing at its end.
+type Next<P> = (usize, Option<(f64, P)>);
+
+/// Both lens videos read in step: `f` gets every pair with its number and says whether to go on.
+/// `next` reads the next picture that is wanted, best that of the lens it is given.
+fn in_step<P>(step: f64, next: &mut dyn FnMut(usize, &InStep<P>) -> Result<Next<P>>, f: &mut dyn FnMut(u64, [P; 2]) -> Result<bool>) -> Result<()> {
     let mut s = InStep::new(step);
     while let Some(i) = s.next() {
         match next(i, &s)? {
-            None => s.ended[i] = true,
-            Some((at, p)) => {
+            (i, None) => s.ended[i] = true,
+            (i, Some((at, p))) => {
                 if let Some((n, pair)) = s.put(i, at, p) {
                     if !f(n, pair)? {
                         break;
@@ -635,13 +638,18 @@ fn pairs(clip: &Clip, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) 
             looks.push(mf::look(&r, s)?);
         }
         let next = &mut |i: usize, s: &InStep<(Vec<u8>, bool)>| -> Result<_> {
-            while let Some((at, sample)) = mf::next(&r, lenses[i])? {
+            // Whichever is ready is quicker, as both lenses are then decoded at once. But none may
+            // get far ahead.
+            let any = !s.ended.contains(&true) && s.wait[0].len().max(s.wait[1].len()) < 4;
+            loop {
+                let (from, got) = mf::next(&r, if any { MF_SOURCE_READER_ANY_STREAM.0 as u32 } else { lenses[i] })?;
+                let i = lenses.iter().position(|l| *l == from).unwrap_or(i);
+                let Some((at, sample)) = got else { return Ok((i, None)) };
                 let at = at.as_secs_f64();
                 if s.number(at) % every == 0 {
-                    return Ok(Some((at, looks[i].pixels(&sample)?)));
+                    return Ok((i, Some((at, looks[i].pixels(&sample)?))));
                 }
             }
-            Ok(None)
         };
         in_step(clip.step_s, next, &mut |n, [a, b]| f(n, Fish { w: looks[0].w, h: looks[0].h, bgra: a.1, px: [a.0, b.0] }))
     }
@@ -663,7 +671,7 @@ fn pairs(clip: &Clip, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) 
         return in_turns(clip, [s[0], s[1]], every, f);
     };
     let mut read = [a, b];
-    let next = &mut |i: usize, s: &InStep<crate::ndk::Picture>| -> Result<_> { Ok(read[i].next(&|_, at| s.number(at.as_secs_f64()) % every == 0)?.map(|p| (p.at.as_secs_f64(), p))) };
+    let next = &mut |i: usize, s: &InStep<crate::ndk::Picture>| -> Result<_> { Ok((i, read[i].next(&|_, at| s.number(at.as_secs_f64()) % every == 0)?.map(|p| (p.at.as_secs_f64(), p)))) };
     in_step(clip.step_s, next, &mut |n, [x, y]| f(n, Fish { w: x.w as u32, h: x.h as u32, bgra: false, px: [x.rgba, y.rgba] }))
 }
 
@@ -725,7 +733,7 @@ const TURN: usize = 10;
 #[cfg(target_os = "linux")]
 fn pairs(clip: &Clip, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) -> Result<()> {
     let ((w, h), mut read) = crate::ffmpeg::lenses(&clip.path, every.max(1), clip.step_s)?;
-    in_step(clip.step_s, &mut |i, _| read[i].next(), &mut |n, px| f(n, Fish { w, h, bgra: false, px }))
+    in_step(clip.step_s, &mut |i, _| Ok((i, read[i].next()?)), &mut |n, px| f(n, Fish { w, h, bgra: false, px }))
 }
 
 #[cfg(target_os = "macos")]
@@ -736,10 +744,10 @@ fn pairs(clip: &Clip, every: u64, f: &mut dyn FnMut(u64, Fish) -> Result<bool>) 
     let next = &mut |i: usize, s: &InStep<(Vec<u8>, bool)>| -> Result<_> {
         while let Some(at) = read[i].next()?.map(|t| t.as_secs_f64()) {
             if s.number(at) % every == 0 {
-                return Ok(Some((at, read[i].pixels()?)));
+                return Ok((i, Some((at, read[i].pixels()?))));
             }
         }
-        Ok(None)
+        Ok((i, None))
     };
     in_step(clip.step_s, next, &mut |n, [a, b]| f(n, Fish { w, h, bgra: a.1, px: [a.0, b.0] }))
 }
@@ -1121,12 +1129,12 @@ mod tests {
             let next = &mut |i: usize, s: &InStep<u64>| -> Result<_> {
                 most = most.max(s.wait[0].len() + s.wait[1].len());
                 loop {
-                    let Some(&n) = has[i].get(at[i]) else { return Ok(None) };
+                    let Some(&n) = has[i].get(at[i]) else { return Ok((i, None)) };
                     at[i] += 1;
                     // Later than it should be by a little, as some players count.
                     let t = 0.0667 + n as f64 * step + i as f64 * 0.001;
                     if s.number(t) % every == 0 {
-                        return Ok(Some((t, n)));
+                        return Ok((i, Some((t, n))));
                     }
                 }
             };
@@ -1148,7 +1156,7 @@ mod tests {
         let mut n = 0;
         let next = &mut |i: usize, _: &InStep<()>| -> Result<_> {
             read[i] += 1;
-            Ok((i == 0 || read[1] <= 5).then_some((read[i] as f64, ())))
+            Ok((i, (i == 0 || read[1] <= 5).then_some((read[i] as f64, ()))))
         };
         in_step(1.0, next, &mut |_, _| {
             n += 1;

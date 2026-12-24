@@ -397,16 +397,17 @@ pub(crate) mod mf {
         }
     }
 
-    /// The next picture of a stream and when it is shown.
-    pub fn next(r: &IMFSourceReader, stream: u32) -> Result<Option<(Duration, IMFSample)>> {
+    /// The next picture of a stream, or of any: which one it was, when the picture is shown, and the
+    /// picture. Nothing at its end.
+    pub fn next(r: &IMFSourceReader, stream: u32) -> Result<(u32, Option<(Duration, IMFSample)>)> {
         loop {
-            let (mut flags, mut at, mut sample) = (0u32, 0i64, None);
-            unsafe { r.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))? };
+            let (mut from, mut flags, mut at, mut sample) = (0u32, 0u32, 0i64, None);
+            unsafe { r.ReadSample(stream, 0, Some(&mut from), Some(&mut flags), Some(&mut at), Some(&mut sample))? };
             if let Some(s) = sample {
-                return Ok(Some((Duration::from_nanos(at.max(0) as u64 * 100), s)));
+                return Ok((from, Some((Duration::from_nanos(at.max(0) as u64 * 100), s))));
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                return Ok(None);
+                return Ok((from, None));
             }
         }
     }
@@ -448,7 +449,7 @@ pub fn info(video: &Path) -> Result<Info> {
 fn frames(video: &Path, every: u64, f: &mut dyn FnMut(u64, u64, Duration, Rgb) -> Result<()>) -> Result<()> {
     let m = mf::open(video)?;
     let mut n = 0;
-    while let Some((at, s)) = mf::next(&m.r, mf::STREAM)? {
+    while let (_, Some((at, s))) = mf::next(&m.r, mf::STREAM)? {
         if n % every == 0 {
             let (px, bgra) = m.look.pixels(&s)?;
             f(n, m.info.frames.max(n + 1), at, upright(m.look.w as usize, m.look.h as usize, &px, bgra, m.look.turn))?;

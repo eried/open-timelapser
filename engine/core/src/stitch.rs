@@ -343,7 +343,8 @@ fn scaled(r: &Rig, by: f32) -> Rig {
 }
 
 /// What is left between two pictures. With `even`, once each colour of the first has been given the
-/// brightness and contrast it has in the second.
+/// brightness and contrast it has in the second: a clip may be in the flat colours meant for
+/// grading, and its cover not. Then only the shapes in them can be compared.
 fn unlike(got: &Rgb, want: &Rgb, even: bool) -> Vec<f32> {
     if !even {
         return got.px.iter().zip(&want.px).map(|(a, b)| *a as f32 - *b as f32).collect();
@@ -362,20 +363,26 @@ fn unlike(got: &Rgb, want: &Rgb, even: bool) -> Vec<f32> {
     got.px.iter().zip(&want.px).enumerate().map(|(i, (a, b))| *a as f32 * to[i % 3].0 + to[i % 3].1 - *b as f32).collect()
 }
 
-/// How far our stitch is from the camera's pictures, on average per value.
-fn score(work: &Work, r: &Rig, level: usize, even: bool) -> f64 {
-    work.iter()
-        .map(|(f, p)| {
-            let d = unlike(&stitch_cpu(r, [&f[0], &f[1]], p[level].w, p[level].h), &p[level], even);
-            d.iter().map(|v| v.abs() as f64).sum::<f64>() / d.len() as f64
-        })
-        .sum()
+/// How far our stitch is from the camera's pictures, on average per value, each way.
+fn scores<const N: usize>(work: &Work, r: &Rig, level: usize, even: [bool; N]) -> [f64; N] {
+    let mut sum = [0.0; N];
+    for (f, p) in work {
+        let got = stitch_cpu(r, [&f[0], &f[1]], p[level].w, p[level].h);
+        for (s, even) in sum.iter_mut().zip(even) {
+            *s += unlike(&got, &p[level], even).iter().map(|v| v.abs() as f64).sum::<f64>() / got.px.len() as f64;
+        }
+    }
+    sum
 }
+/// As they are, and evened.
+const BOTH: [bool; 2] = [false, true];
+/// Evened, the colours of a clip have to come this much closer to be taken for flat ones.
+const FLATTER: f64 = 0.5;
 
 /// How far the stitch with these lens values is from the camera's own pictures.
 pub fn off(r: &Rig, frames: &[([Rgb; 2], Rgb)]) -> f64 {
     let (k, work) = prepare(frames);
-    score(&work, &scaled(r, k), 1, true)
+    scores(&work, &scaled(r, k), 1, [true])[0]
 }
 
 /// Whether the lit circles lie where these lens values have them, as with the same camera. Each
@@ -453,25 +460,32 @@ pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Ri
         return borrowed;
     }
     let (k, work) = prepare(frames);
-    let score = |work: &Work, r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(work, r, level, true) };
+    let score = |r: &Rig, even: bool| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(&work, r, 1, [even])[0] };
+    let rough = |r: &Rig| if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, r, 0, BOTH) };
     let base = scaled(&borrowed, k);
     let at = |w: &crate::rot::M3| turned(&base, w);
     // Every way round, 45 degrees apart; another stance only when it is clearly better.
     let still = view(0.0, 0.0, 0.0);
-    let mut best = (score(&work, &at(&still), 0), still);
-    let keep = best.0 * 0.9;
+    let mut best = rough(&at(&still)).map(|s| (s, still));
+    let keep = best.map(|b| b.0 * 0.9);
     for pitch in [-90.0, -45.0, 0.0, 45.0, 90.0] {
         for yaw in (0..8).map(|i| i as f32 * 45.0) {
             for roll in (0..8).map(|i| i as f32 * 45.0) {
                 let w = view(yaw, pitch, roll);
-                let s = score(&work, &at(&w), 0);
-                if s < best.0.min(keep) {
-                    best = (s, w);
+                let s = rough(&at(&w));
+                for i in 0..2 {
+                    if s[i] < best[i].0.min(keep[i]) {
+                        best[i] = (s[i], w);
+                    }
                 }
             }
         }
     }
-    let (_, w) = settle(&base, best.1, false, &|r| score(&work, r, 1));
+    let [plain, flat] = BOTH.map(|even| {
+        let (r, w) = settle(&base, best[even as usize].1, false, &|r| score(r, even));
+        (score(&r, even), w)
+    });
+    let w = if flat.0 < plain.0 * FLATTER { flat.1 } else { plain.1 };
     let mut r = turned(&borrowed, &w);
     for l in &mut r.lenses {
         l.turn = l.turn.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0);
@@ -487,11 +501,10 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
     }
     // Fisheyes about 960 px across; lens values are scaled to match and back at the end.
     let (k, work) = prepare(frames);
-    let score = |r: &Rig, level: usize, even: bool| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(&work, r, level, even) };
-    let mut best = scaled(&seed, k);
+    let score = |r: &Rig, even: bool| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(&work, r, 1, [even])[0] };
+    let start = scaled(&seed, k);
     // Which way lens 1's picture is turned against lens 0's, and how the camera stood: upright
     // first, then lying down or facing up or down.
-    let start = best;
     let mut rough = Vec::new();
     for pitch in [0.0, 45.0, -45.0, 90.0, -90.0] {
         for (yaw, roll) in (0..64).map(|i| ((i / 8) as f32 * 45.0, (i % 8) as f32 * 45.0)) {
@@ -500,23 +513,30 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
                 r.lenses[0].turn = [0.0; 3];
                 r.lenses[1].turn = [180.0, 0.0, apart];
                 let r = turned(&r, &view(yaw, pitch, roll));
-                rough.push((score(&r, 0, true), r));
+                rough.push((if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, &r, 0, BOTH) }, r));
             }
         }
     }
     // The likeliest few, each with the whole camera turned to where it matches best and
     // its focal length with it.
-    rough.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut low = f64::INFINITY;
-    for (_, r) in rough.into_iter().take(6) {
-        let (r, _) = settle(&r, view(0.0, 0.0, 0.0), true, &|r| score(r, 1, true));
-        let s = score(&r, 1, true);
-        if s < low {
-            (low, best) = (s, r);
+    let settled = |even: bool, few: usize| {
+        let mut all: Vec<(f64, Rig)> = rough.iter().map(|(s, r)| (s[even as usize], *r)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut low, mut best) = (f64::INFINITY, start);
+        for (_, r) in all.into_iter().take(few) {
+            let (r, _) = settle(&r, view(0.0, 0.0, 0.0), true, &|r| score(r, even));
+            let s = score(&r, even);
+            if s < low {
+                (low, best) = (s, r);
+            }
         }
+        (low, best)
+    };
+    let (low, mut best) = settled(false, 6);
+    let even = settled(true, 2).0 < low * FLATTER;
+    if even {
+        best = settled(true, 6).1;
     }
-    // A clip may be in the flat colours meant for grading, its cover not.
-    let even = score(&best, 1, true) < score(&best, 1, false) * 0.5;
     // Then each value in turn, in ever smaller steps.
     let first_steps = [8.0, 8.0, 0.02, 0.02, 1.0, 1.0, 1.0, 0.1];
     let nudge = |r: &mut Rig, i: usize, by: f32| {
@@ -535,7 +555,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
             _ => l.gain *= 1.0 + by,
         }
     };
-    let mut now = score(&best, 1, even);
+    let mut now = score(&best, even);
     for halving in 0..7 {
         let scale = 0.5f32.powi(halving);
         for _ in 0..8 {
@@ -545,7 +565,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
                 for by in [step, -step] {
                     let mut r = best;
                     nudge(&mut r, i, by);
-                    let s = score(&r, 1, even);
+                    let s = score(&r, even);
                     if s < now {
                         (now, best, better) = (s, r, true);
                         break;
@@ -655,9 +675,13 @@ pub(crate) mod tests {
         for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
             *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
         }
-        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)], &AtomicBool::new(false));
-        for (g, t) in got.lenses.iter().zip(t.lenses) {
-            assert!(apart(g, &t) < 0.3, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
+        let seen = [(fish, preview)];
+        let got = fit(seed([&seen[0].0[0], &seen[0].0[1]]), &seen, &AtomicBool::new(false));
+        let levelled = level(tilted(t, [20.0, -30.0, 10.0]), &seen, &AtomicBool::new(false));
+        for (r, most) in [(got, 0.3), (levelled, 0.5)] {
+            for (g, t) in r.lenses.iter().zip(t.lenses) {
+                assert!(apart(g, &t) < most, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
+            }
         }
     }
 
