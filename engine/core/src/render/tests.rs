@@ -909,11 +909,11 @@ fn a_flat_photo_taken_with_a_crooked_tripod_is_straightened() {
         })
         .collect();
     let picture = |is_360: bool, lean: f32, yaw: f32, before: bool| {
-        let files = (0..3).map(|i| crate::catalog::FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i * 1000, width: w, height: if is_360 { w / 2 } else { h } }).collect();
-        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 1.0, is_360, fov: if is_360 { 0.0 } else { 65.0 } };
+        let (p, a) = star_set(3);
+        let mut set = (*p.set).clone();
+        (set.is_360, set.fov) = (is_360, if is_360 { 0.0 } else { 65.0 });
+        set.files.iter_mut().for_each(|f| (f.width, f.height) = (w, if is_360 { w / 2 } else { h }));
         let mut p = crate::project::Project::new(set);
-        let (_, mut a) = star_set(3);
-        a.stats.truncate(3);
         (p.view.aspect, p.view.yaw, p.view.pitch, p.view.fov, p.view.level_roll) = (16.0 / 9.0, yaw, 0.0, 60.0, lean);
         let tl = Timeline::build(&p, &a).unwrap();
         let s = shot(&p, &tl, &a, 0.0, None, if before { Compare::Before { at: 0.0, down: false } } else { Compare::Off });

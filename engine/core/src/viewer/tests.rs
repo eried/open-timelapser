@@ -127,7 +127,7 @@ fn what_is_asked_for_shows_in_the_status_at_once() {
     assert!(!now.looking && now.cam.fov == 80.0, "{now:?}");
     // Another photo has another view, where a move says so.
     let mut n = n;
-    n.project.keys = vec![crate::project::Key { f: 0.0, yaw: 0.0, pitch: 0.0, roll: 0.0, zoom: 0.0, warmth: 0.0, ease: None }, crate::project::Key { f: 10.0, yaw: 50.0, pitch: 0.0, roll: 0.0, zoom: 0.0, warmth: 0.0, ease: None }];
+    n.project.keys = serde_json::from_str(r#"[{"f": 0.0}, {"f": 10.0, "yaw": 50.0}]"#).unwrap();
     s.show(&n, false);
     s.viewer.seek_photo(10.0);
     assert!((s.viewer.status().cam.yaw - 50.0).abs() < 0.01, "{:?}", s.viewer.status());
@@ -136,7 +136,8 @@ fn what_is_asked_for_shows_in_the_status_at_once() {
 #[test]
 fn a_preview_short_of_memory_comes_to_rest() {
     let (s, mut n) = (Stage::new(), Night::grey(20));
-    (n.project.fx.denoise, n.project.fx.remove_passing) = (4, true);
+    // Made of more photos than are kept then.
+    n.project.fx.denoise = 4;
     s.open(&n, 320, 180);
     s.viewer.seek_photo(10.0);
     s.still();
