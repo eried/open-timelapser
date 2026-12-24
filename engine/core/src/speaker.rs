@@ -25,6 +25,7 @@ struct Now {
     when: Instant,
     /// The picture stands still until the sound can start.
     held: bool,
+    volume: f32,
 }
 
 #[derive(Default)]
@@ -32,6 +33,8 @@ struct State {
     path: Option<String>,
     /// Perhaps still being read.
     song: Option<Arc<Song>>,
+    /// Read for playing only, not for its beats as well.
+    own: bool,
     /// The song can't be read, or nothing here plays sound. The picture goes on without.
     mute: bool,
     /// The speakers are running.
@@ -53,23 +56,28 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    /// Which song belongs to the picture. It is read in the background.
-    pub fn song(&mut self, path: Option<&str>) {
+    /// Which song belongs to the picture, and from where to where in it the video goes, in
+    /// seconds. It is read in the background.
+    pub fn song(&mut self, song: Option<(&str, f64, f64)>) {
         let mut s = self.link.0.lock().unwrap();
-        if s.path.as_deref() == path {
+        let there = song.is_none_or(|(_, from, to)| s.mute || s.song.as_ref().is_some_and(|g| g.covers(from, to)));
+        if there && s.path.as_deref() == song.map(|g| g.0) {
             return;
         }
-        s.path = path.map(Into::into);
-        (s.song, s.mute) = (None, false);
+        s.change(song.map(|g| g.0), None);
         drop(s);
-        let Some(path) = path.map(String::from) else { return };
+        let Some((path, from, to)) = song else { return };
+        let path = path.to_string();
         self.begin();
-        let song = Arc::new(Song::default());
-        self.link.0.lock().unwrap().song = Some(song.clone());
+        let song = Arc::new(Song::around(from, to));
+        {
+            let mut s = self.link.0.lock().unwrap();
+            (s.song, s.own) = (Some(song.clone()), true);
+        }
         let l = self.link.clone();
         std::thread::spawn(move || {
-            // A song that is gone is told about on export. The preview is just quiet.
-            if song.read(std::path::Path::new(&path), &mut || l.1.notify_all()).is_err() {
+            // The project tells of a song that is gone. The preview is just quiet.
+            if song.read(std::path::Path::new(&path), &mut || l.1.notify_all(), &mut |_| {}).is_err() {
                 let mut s = l.0.lock().unwrap();
                 if s.path.as_ref() == Some(&path) {
                     s.mute = true;
@@ -80,9 +88,7 @@ impl Speaker {
 
     /// A song that is being read for its beats need not be read twice.
     pub fn give(&mut self, path: &str, song: Arc<Song>) {
-        let mut s = self.link.0.lock().unwrap();
-        (s.path, s.song, s.mute) = (Some(path.into()), Some(song), false);
-        drop(s);
+        self.link.0.lock().unwrap().change(Some(path), Some(song));
         self.begin();
     }
 
@@ -102,8 +108,8 @@ impl Speaker {
 
     /// The picture is at `song` seconds into the song, with `left` seconds of video to go.
     /// While `held` it stands there, and waits for [`Speaker::ready`].
-    pub fn at(&self, song: f64, left: f64, rate: f64, when: Instant, held: bool) {
-        self.link.0.lock().unwrap().now = Some(Now { song, left, rate, when, held });
+    pub fn at(&self, song: f64, left: f64, rate: f64, when: Instant, held: bool, volume: f32) {
+        self.link.0.lock().unwrap().now = Some(Now { song, left, rate, when, held, volume });
         self.link.1.notify_all();
     }
 
@@ -114,8 +120,21 @@ impl Speaker {
 
 impl Drop for Speaker {
     fn drop(&mut self) {
-        self.link.0.lock().unwrap().quit = true;
+        let mut s = self.link.0.lock().unwrap();
+        s.change(None, None);
+        s.quit = true;
+        drop(s);
         self.link.1.notify_all();
+    }
+}
+
+impl State {
+    /// Takes another song, or none. The one before is not read on if it was only for playing.
+    fn change(&mut self, path: Option<&str>, song: Option<Arc<Song>>) {
+        if let Some(old) = self.song.take().filter(|_| self.own) {
+            old.stop();
+        }
+        (self.path, self.song, self.own, self.mute) = (path.map(Into::into), song, false, false);
     }
 }
 
@@ -158,6 +177,7 @@ fn run(l: &Link) {
             };
             let Some((song, n)) = w else {
                 v.fade(&mut b);
+                v.level(None, &mut b);
                 let _ = out.write(&b);
                 std::thread::sleep(Duration::from_secs_f64(out.ahead().min(0.2)));
                 break;
@@ -171,6 +191,7 @@ fn run(l: &Link) {
             }
             let on = (n.when.elapsed().as_secs_f64() + out.ahead()) * n.rate;
             v.fill(&song.heard(), n.song + on, n.left - on, n.rate, &mut b);
+            v.level(Some(n.volume), &mut b);
             if out.write(&b).is_err() {
                 break;
             }
@@ -189,6 +210,7 @@ struct Voice {
     /// In sound pairs.
     pos: Option<f64>,
     last: [f32; 2],
+    volume: Option<f32>,
 }
 
 impl Voice {
@@ -221,6 +243,18 @@ impl Voice {
             p += step;
         }
         self.pos = Some(p);
+    }
+
+    /// Makes a piece as loud as in the finished video, or as the one before. A change goes over
+    /// the whole piece, so moving the slider does not crackle.
+    fn level(&mut self, to: Option<f32>, piece: &mut [i16]) {
+        let from = self.volume.or(to).unwrap_or(1.0);
+        let to = to.unwrap_or(from);
+        self.volume = Some(to);
+        let len = piece.len() as f32 / 2.0;
+        if (from, to) != (1.0, 1.0) {
+            piece.as_chunks_mut::<2>().0.iter_mut().enumerate().for_each(|(i, o)| *o = o.map(|v| (v as f32 * (from + (to - from) * i as f32 / len)) as i16));
+        }
     }
 
     /// Goes quiet without a click.
@@ -492,6 +526,25 @@ pub mod tests {
         v.fill(&song, 15.0, 9.0, 1.0, &mut b);
         v.fill(&song, 15.01, 9.0, 1.0, &mut b);
         assert!((b[0] - 1501).abs() < 2);
+    }
+
+    #[test]
+    fn the_volume_is_heard_at_once_and_without_a_click() {
+        let song = Heard::from(vec![10_000i16; RATE as usize * 2 * 4]);
+        let mut v = Voice::default();
+        let mut b = [0i16; PIECE * 2];
+        let mut next = |k: usize, volume: Option<f32>| {
+            v.fill(&song, 1.0 + k as f64 * 0.01, 5.0, 1.0, &mut b);
+            v.level(volume, &mut b);
+            b
+        };
+        next(0, Some(1.0));
+        assert!(next(1, Some(1.0)).iter().all(|x| (*x - 10_000).abs() < 3));
+        let b = next(2, Some(0.5));
+        assert!(b[0] > 9_900 && b[PIECE * 2 - 1] < 5_100 && b.windows(2).all(|w| (w[0] - w[1]).abs() < 20), "{b:?}");
+        assert!(next(3, Some(0.5)).iter().all(|x| (*x - 5_000).abs() < 3));
+        // The last piece before the end stays at it.
+        assert!(next(4, None).iter().all(|x| (*x - 5_000).abs() < 3));
     }
 
     #[test]

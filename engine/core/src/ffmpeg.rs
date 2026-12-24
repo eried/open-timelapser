@@ -354,6 +354,8 @@ pub struct Opus {
     ogg: Vec<u8>,
     page: u32,
     at: u64,
+    /// The program once it decodes, and what comes out of it.
+    going: Option<(Child, ChildStdout)>,
 }
 
 fn crc(b: &[u8]) -> u32 {
@@ -362,7 +364,7 @@ fn crc(b: &[u8]) -> u32 {
 
 impl Opus {
     pub fn new(head: &[u8]) -> Opus {
-        let mut me = Opus { ogg: vec![], page: 0, at: 0 };
+        let mut me = Opus { ogg: vec![], page: 0, at: 0, going: None };
         // Nothing is skipped at the start, as with the other systems' decoders.
         let mut head = head.to_vec();
         if head.len() >= 12 {
@@ -399,23 +401,39 @@ impl Opus {
         }
     }
 
-    pub fn finish(&mut self, channels: usize, out: &mut Vec<f32>) -> Result<()> {
-        let mut c = tool("ffmpeg")?;
-        c.args(["-f", "ogg", "-i", "pipe:0", "-f", "f32le", "-ar", &RATE.to_string(), "-ac", &channels.to_string(), "pipe:1"]);
-        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("FFmpeg could not start.")?;
-        let (mut to, ogg) = (c.stdin.take().unwrap(), std::mem::take(&mut self.ogg));
-        let feeding = std::thread::spawn(move || {
-            let _ = to.write_all(&ogg);
-        });
-        let mut b = vec![];
-        c.stdout.take().unwrap().read_to_end(&mut b)?;
-        let _ = feeding.join();
-        let _ = c.wait();
-        if b.is_empty() {
+    /// Gives the next few seconds of the decoded song, and says whether there may be more. All of a
+    /// long one at once would fill the memory.
+    pub fn next(&mut self, channels: usize, out: &mut Vec<f32>) -> Result<bool> {
+        let first = self.going.is_none();
+        if first {
+            let mut c = tool("ffmpeg")?;
+            c.args(["-f", "ogg", "-i", "pipe:0", "-f", "f32le", "-ar", &RATE.to_string(), "-ac", &channels.to_string(), "pipe:1"]);
+            let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("FFmpeg could not start.")?;
+            let (mut to, from, ogg) = (c.stdin.take().unwrap(), c.stdout.take().unwrap(), std::mem::take(&mut self.ogg));
+            self.going = Some((c, from));
+            // Ends by itself when the program does.
+            std::thread::spawn(move || {
+                let _ = to.write_all(&ogg);
+            });
+        }
+        let Some((_, from)) = &mut self.going else { return Ok(false) };
+        let room = 1 << 20;
+        let mut b = Vec::with_capacity(room);
+        from.take(room as u64).read_to_end(&mut b)?;
+        if first && b.is_empty() {
             bail!("The song could not be read.");
         }
         out.extend(b.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v)));
-        Ok(())
+        Ok(b.len() == room)
+    }
+}
+
+impl Drop for Opus {
+    fn drop(&mut self) {
+        if let Some((c, _)) = &mut self.going {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use crate::encode::{self, Codec, Spec};
 use crate::flow::{self, Flow};
 use crate::ingest::{self, Analysis};
 use crate::jpeg;
-use crate::project::{Project, Projection};
+use crate::project::{Music, Project, Projection};
 use crate::render::{shot, Compare, Gpu, Image, Pool, Renderer, Shot, Upload, Uploads};
 use crate::timeline::Timeline;
 use crate::{mp4tags, overlay};
@@ -216,7 +216,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
     let total = ((tl.duration() * FPS as f64).round() as u64).max(1);
     let at = |n: u64| n as f64 / FPS as f64;
     let song = match &p.music.path {
-        Some(f) if !p.music.mute => Some(audio::load(Path::new(f))?),
+        Some(f) if !p.music.mute => Some(audio::load(Path::new(f), p.music.offset, total as f64 / FPS as f64 + 1.0)?),
         _ => None,
     };
     spec.sound = song.is_some();
@@ -284,7 +284,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
         free.push((y, uv));
         // The first picture brings the sound of the lead too.
         let from = if n == 0 { 0 } else { n + LEAD };
-        let s = (from..=n + LEAD).filter(|k| *k < total).flat_map(|k| sound_for(song.as_ref(), p.music.offset, k, total)).collect();
+        let s = (from..=n + LEAD).filter(|k| *k < total).flat_map(|k| sound_for(song.as_ref(), &p.music, k, total)).collect();
         Ok(timed(&mut w.encoder, || tx.send((v, s))).is_ok())
     };
 
@@ -380,16 +380,17 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
 /// that goes beside them, and some more.
 const LEAD: u64 = if cfg!(target_os = "macos") { 2 * FPS as u64 } else { 0 };
 
-/// The piece of the song that belongs to picture `n`, fading out over the last second.
-fn sound_for(s: Option<&audio::Sound>, offset: f32, n: u64, total: u64) -> Vec<i16> {
+/// The piece of the song that belongs to picture `n`, fading out over the last second. A song
+/// that begins in its middle would click, so it takes 20 ms to be there.
+fn sound_for(s: Option<&audio::Sound>, m: &Music, n: u64, total: u64) -> Vec<i16> {
     let Some(s) = s else { return vec![] };
     let per = (RATE / FPS) as u64;
-    let from = (offset.max(0.0) as f64 * RATE as f64) as u64;
     let end = total * per;
     (n * per..(n + 1) * per)
         .flat_map(|i| {
-            let k = ((end - i) as f32 / RATE as f32).min(1.0);
-            let j = ((from + i) * 2) as usize;
+            let begins = if m.offset > 0.0 { i as f32 / (RATE as f32 * 0.02) } else { 1.0 };
+            let k = ((end - i) as f32 / RATE as f32).min(1.0) * begins.min(1.0) * m.volume;
+            let j = (i * 2) as usize;
             [0, 1].map(|c| (s.pcm.get(j + c).copied().unwrap_or(0.0).clamp(-1.0, 1.0) * k * 32767.0) as i16)
         })
         .collect()
@@ -625,6 +626,104 @@ pub(crate) mod tests {
         let s = probe(&r.path, "stream=codec_name,duration");
         assert!(s.contains("codec_name=aac") && s.contains("codec_name=h264"), "{s}");
         assert!(s.lines().filter_map(|l| l.strip_prefix("duration=")?.parse::<f64>().ok()).all(|d| (d - 5.0).abs() < 0.1), "{s}");
+    }
+
+    /// Seven seconds of next to nothing, with a click at 1.5 s.
+    fn click(p: &Path) {
+        let at = |i: usize| i as f32 / RATE as f32 - 1.5;
+        let pcm: Vec<u8> = (0..RATE as usize * 7).flat_map(|i| if (0.0..0.005).contains(&at(i)) { ((at(i) * 2000.0 * std::f32::consts::TAU).sin() * 20_000.0) as i16 } else { 0 }.to_le_bytes()).collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + pcm.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        for v in [16u32, 1 | 1 << 16, RATE, RATE * 2, 2 | 16 << 16] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(b"data");
+        b.extend((pcm.len() as u32).to_le_bytes());
+        b.extend(pcm);
+        std::fs::write(p, b).unwrap();
+    }
+
+    /// How much of the sound's beginning a video tells players to pass over, in seconds. Every
+    /// encoder needs a moment to get going, and says so there.
+    fn passed_over(p: &Path) -> f64 {
+        fn inside<'a>(b: &'a [u8], kind: &[u8; 4]) -> Vec<&'a [u8]> {
+            let (mut v, mut p) = (vec![], 0);
+            while p + 16 <= b.len() {
+                let n = |at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+                let (head, size) = match n(p) { 1 => (16, n(p + 8) << 32 | n(p + 12)), 0 => (8, b.len() - p), s => (8, s) };
+                if &b[p + 4..p + 8] == kind {
+                    v.push(&b[p + head..(p + size).min(b.len())]);
+                }
+                p += size.max(8);
+            }
+            v
+        }
+        let four = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        // Newer boxes have longer times in front of it.
+        let scale = |b: &[u8]| four(b, if b[0] == 1 { 20 } else { 12 }) as f64;
+        let file = std::fs::read(p).unwrap();
+        let moov = inside(&file, b"moov")[0];
+        let all = scale(inside(moov, b"mvhd")[0]);
+        for t in inside(moov, b"trak") {
+            let mdia = inside(t, b"mdia")[0];
+            if &inside(mdia, b"hdlr")[0][8..12] != b"soun" {
+                continue;
+            }
+            let own = scale(inside(mdia, b"mdhd")[0]);
+            let Some(l) = inside(t, b"edts").first().and_then(|e| inside(e, b"elst").first().copied()) else { return 0.0 };
+            let mut sum = 0.0;
+            for k in 0..four(l, 4) as usize {
+                let (long, from) = if l[0] == 1 {
+                    let e = &l[8 + k * 20..];
+                    ((four(e, 0) as f64) * 4294967296.0 + four(e, 4) as f64, ((four(e, 8) as u64) << 32 | four(e, 12) as u64) as i64)
+                } else {
+                    (four(l, 8 + k * 12) as f64, four(l, 12 + k * 12) as i32 as i64)
+                };
+                // An edit without sound is a pause before it.
+                if from >= 0 {
+                    return sum + from as f64 / own;
+                }
+                sum -= long / all;
+            }
+        }
+        0.0
+    }
+
+    /// The first loud moment, in seconds.
+    fn loud_at(mono: &[f32]) -> f64 {
+        let top = mono.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(top > 0.05, "nothing is heard");
+        mono.iter().position(|v| v.abs() > top * 0.3).unwrap() as f64 / RATE as f64
+    }
+
+    #[test]
+    fn the_song_is_in_step_with_the_picture() {
+        let mut f = fixture(4);
+        f.project.pace = Pace::Length(5.0);
+        let wav = f.dir.path().join("click.wav");
+        click(&wav);
+        (f.project.music.path, f.project.music.offset) = (Some(wav.to_string_lossy().into()), 0.5);
+        let r = f.go(Preset::Planet, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        // With our own reader, which passes over nothing by itself, so a phone can be checked as well.
+        let own = loud_at(&audio::load(&r.path, 0.0, 60.0).unwrap().pcm.as_chunks::<2>().0.iter().map(|c| c[0]).collect::<Vec<_>>()) - passed_over(&r.path);
+        assert!((own - 1.0).abs() < 0.01, "the click at 1.000 s is heard at {own:.3} s");
+        #[cfg(not(target_os = "android"))]
+        {
+            let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&r.path).args(["-vn", "-f", "f32le", "-ar", "48000", "-ac", "1", "-"]).output().unwrap();
+            let at = loud_at(&o.stdout.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v)).collect::<Vec<_>>());
+            assert!((at - 1.0).abs() < 0.01, "the click at 1.000 s is heard at {at:.3} s, or {own:.3} s with our reader");
+        }
+    }
+
+    #[test]
+    fn a_song_begun_in_its_middle_eases_in() {
+        let loud = audio::Sound { pcm: vec![0.5; RATE as usize * 2 * 20] };
+        let first = |offset: f32, volume: f32| sound_for(Some(&loud), &Music { offset, volume, ..Default::default() }, 0, 90);
+        assert!(first(0.0, 1.0)[0] > 16_000, "its own beginning stays as it is");
+        assert!(first(0.0, 0.5).iter().zip(first(0.0, 1.0)).all(|(a, b)| (a * 2 - b).abs() < 3), "half as loud");
+        let v = first(5.0, 1.0);
+        assert!(v[..2] == [0, 0] && (7_500..8_900).contains(&v[960]) && v[v.len() - 1] > 16_000, "{} {} {}", v[0], v[960], v[v.len() - 1]);
     }
 
     #[test]

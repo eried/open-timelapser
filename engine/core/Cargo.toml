@@ -18,7 +18,7 @@ wgpu = "31"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "1.0.3"
 ab_glyph = "0.2.33"
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "pcm", "ogg", "vorbis"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "aiff", "pcm", "ogg", "vorbis"] }
 tungstenite = "0.30.0"
 qrcodegen = "1.8.0"
 getrandom = "0.4.4"

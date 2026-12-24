@@ -530,9 +530,10 @@ impl Painter {
                     self.speaker.give(&path, song);
                 }
                 // An export needs the memory, and reads the song itself.
-                self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
+                let from = music.offset.max(0.0) as f64;
+                self.speaker.song(music.path.as_deref().filter(|_| !s.lean).map(|p| (p, from, from + end)));
                 // Picture and sound start together. Once running, nothing holds the picture up.
-                s.now.waiting = s.now.playing && !moving && !self.speaker.ready(music.offset.max(0.0) as f64 + s.now.t);
+                s.now.waiting = s.now.playing && !moving && !self.speaker.ready(from + s.now.t);
                 // The first picture after pressing play belongs to the old position.
                 if s.now.playing && !s.now.waiting && std::mem::replace(&mut moving, true) {
                     s.now.t += begun.duration_since(last).as_secs_f64().min(0.1) * s.now.rate as f64;
@@ -564,7 +565,7 @@ impl Painter {
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
                 if s.now.playing {
-                    self.speaker.at(music.offset.max(0.0) as f64 + s.now.t, end - s.now.t, s.now.rate as f64, begun, s.now.waiting);
+                    self.speaker.at(from + s.now.t, end - s.now.t, s.now.rate as f64, begun, s.now.waiting, music.volume);
                 } else {
                     self.speaker.stop();
                 }

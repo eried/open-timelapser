@@ -90,7 +90,7 @@ class FakeEngine extends Engine {
       'info': <String>[], 'info_at': 'top_left', 'info_xy': null, 'info_size': 1.0, 'spot': null, 'spot_zone': 0.0, //
     },
     'music': {
-      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'mute': false, 'follow': false, //
+      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'mute': false, 'volume': 1.0, 'follow': false, //
       'find': <String, dynamic>{
         'hits': true,
         'range': [30.0, 16000.0],

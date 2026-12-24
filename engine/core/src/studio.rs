@@ -1104,8 +1104,7 @@ impl Inner {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let song = crate::audio::Song::default();
-            let r = song.read(Path::new(&path), &mut || {}).map(|()| Arc::new(crate::audio::Rises::of(&song.heard())));
+            let r = crate::audio::listen(Path::new(&path)).map(Arc::new);
             me.listening.store(false, Ordering::Relaxed);
             match r {
                 Ok(r) => {
@@ -1566,9 +1565,11 @@ impl Inner {
                         let f: String = arg(&v, "path")?;
                         // Heard once its first second is read. The rest, and its beats, follow.
                         me.listening.store(true, Ordering::Relaxed);
-                        let song = Arc::new(crate::audio::Song::default());
+                        let from = p.music.offset as f64;
+                        let song = Arc::new(crate::audio::Song::around(from, from + tl.duration()));
+                        let mut ear = crate::audio::Ear::default();
                         let mut taken = Ok(());
-                        let read = song.read(Path::new(&f), &mut || {
+                        let begun = &mut || {
                             me.viewer.song(f.clone(), song.clone());
                             taken = me.edit("song", |p| {
                                 let m = &mut p.music;
@@ -1576,10 +1577,11 @@ impl Inner {
                                 [&mut m.beats, &mut m.loud, &mut m.wave, &mut m.rise].into_iter().for_each(|v| v.clear());
                                 Ok(())
                             });
-                        });
+                        };
+                        let read = song.read(Path::new(&f), begun, &mut |b| ear.hear(b));
                         let done = read.and(taken).and_then(|()| {
                             me.emit(json!({"event": "edited", "frames": false}));
-                            let r = Arc::new(crate::audio::Rises::of(&song.heard()));
+                            let r = Arc::new(ear.done());
                             *me.song.lock().unwrap() = Some((f.clone(), r.clone()));
                             me.edit("song", |p| {
                                 if p.music.path.as_ref() == Some(&f) {

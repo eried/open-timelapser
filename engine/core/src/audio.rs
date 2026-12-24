@@ -2,6 +2,10 @@
 
 use crate::project::Find;
 use anyhow::{bail, Context, Result};
+use std::cell::Cell;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -23,41 +27,87 @@ impl Sound {
     }
 }
 
-/// The whole song at once, for the sound track.
-pub fn load(path: &Path) -> Result<Sound> {
+/// The part of a song that a video uses, for its sound track: `seconds` of it, `from` seconds in.
+/// All of an hour of music would fill the memory.
+pub fn load(path: &Path, from: f32, seconds: f64) -> Result<Sound> {
+    let pairs = |s: f64| (s.clamp(0.0, 1e9) * RATE as f64) as usize * 2;
+    let (mut before, room) = (pairs(from as f64), pairs(seconds));
     let mut pcm = vec![];
-    stream(path, &mut |b| pcm.extend_from_slice(b))?;
+    stream(path, &mut |b| {
+        let skip = before.min(b.len());
+        before -= skip;
+        let b = &b[skip..];
+        pcm.extend_from_slice(&b[..b.len().min(room - pcm.len())]);
+        pcm.len() < room
+    })?;
     Ok(Sound { pcm })
 }
 
 /// A song as it is being read: whoever plays it can begin long before the end is there.
-#[derive(Default)]
 pub struct Song {
-    /// A second each.
+    /// A second each. Those that are not kept are empty.
     blocks: RwLock<Vec<Arc<Vec<i16>>>>,
+    /// The seconds that are kept.
+    keep: Range<usize>,
     done: AtomicBool,
+    /// Nobody needs the rest.
+    stop: AtomicBool,
 }
 
 const BLOCK: usize = RATE as usize * 2;
+/// Seconds kept on both sides of what is played. The start in the song can be moved this far
+/// before it is read again.
+const NEAR: f64 = 300.0;
+
+impl Default for Song {
+    fn default() -> Self {
+        Song { blocks: Default::default(), keep: 0..usize::MAX, done: Default::default(), stop: Default::default() }
+    }
+}
 
 impl Song {
-    /// Reads the file. `begun` is called once, when the first second is there.
-    pub fn read(&self, path: &Path, begun: &mut dyn FnMut()) -> Result<()> {
+    /// One of which only what is around this part is kept.
+    pub fn around(from: f64, to: f64) -> Song {
+        Song { keep: (from - NEAR).max(0.0) as usize..(to + NEAR).max(0.0) as usize + 1, ..Default::default() }
+    }
+
+    /// Whether this part can be played, now or once it is read.
+    pub fn covers(&self, from: f64, to: f64) -> bool {
+        // Past the end of the song there is nothing to keep.
+        let whole = || self.done.load(Ordering::Acquire) && self.keep.end >= self.blocks.read().unwrap().len();
+        self.keep.start as f64 <= from.max(0.0) && (to <= self.keep.end as f64 || whole())
+    }
+
+    /// Ends the reading. What is there stays.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Reads the file. `begun` is called once, when the first second is there, and `all` with
+    /// every second, also those that are not kept.
+    pub fn read(&self, path: &Path, begun: &mut dyn FnMut(), all: &mut dyn FnMut(&[i16])) -> Result<()> {
+        let mut put = |part: Vec<i16>| {
+            all(&part);
+            let mut b = self.blocks.write().unwrap();
+            let keep = self.keep.contains(&b.len());
+            b.push(Arc::new(if keep { part } else { vec![] }));
+        };
         let mut part: Vec<i16> = Vec::with_capacity(BLOCK);
         let mut first = true;
         let r = stream(path, &mut |b| {
             for v in b {
                 part.push((v.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if part.len() == BLOCK {
-                    self.blocks.write().unwrap().push(Arc::new(std::mem::replace(&mut part, Vec::with_capacity(BLOCK))));
+                    put(std::mem::replace(&mut part, Vec::with_capacity(BLOCK)));
                     if std::mem::take(&mut first) {
                         begun();
                     }
                 }
             }
+            !self.stop.load(Ordering::Relaxed)
         });
         if !part.is_empty() {
-            self.blocks.write().unwrap().push(Arc::new(part));
+            put(part);
         }
         self.done.store(true, Ordering::Release);
         if first && r.is_ok() {
@@ -107,30 +157,48 @@ impl Heard {
             _ => [0.0; 2],
         }
     }
-
-    /// Both together, from -1 to 1.
-    #[inline]
-    fn mono(&self, i: usize) -> f32 {
-        let [a, b] = self.pair(i);
-        (a + b) / 65536.0
-    }
 }
 
-/// Hands on the song piece by piece, as stereo at 48 kHz.
-fn stream(path: &Path, out: &mut dyn FnMut(&[f32])) -> Result<()> {
-    let f = std::fs::File::open(path).with_context(|| format!("The song {} could not be opened.", path.display()))?;
+/// Where a song begins behind the tags in front of it. With a picture in them they can be longer
+/// than the first megabyte, and a song is not looked for past that.
+fn behind_tags(f: &mut File) -> std::io::Result<u64> {
+    let (mut at, len) = (0, f.metadata()?.len());
+    loop {
+        f.seek(SeekFrom::Start(at))?;
+        let mut h = [0u8; 10];
+        if f.read_exact(&mut h).is_err() || !h.starts_with(b"ID3") || h[6..].iter().any(|v| *v > 127) {
+            break;
+        }
+        // Its length without this head, and without the one some repeat at their end.
+        at += h[6..].iter().fold(0, |n, v| n << 7 | *v as u64) + if h[5] & 16 != 0 { 20 } else { 10 };
+    }
+    f.rewind()?;
+    // A broken one must not hide the song.
+    Ok(if at < len { at } else { 0 })
+}
+
+/// Hands on the song piece by piece, as stereo at 48 kHz, until `take` says it was enough.
+fn stream(path: &Path, take: &mut dyn FnMut(&[f32]) -> bool) -> Result<()> {
+    let mut f = File::open(path).with_context(|| format!("The song {} could not be opened.", path.display()))?;
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(e);
     }
+    let from = behind_tags(&mut f).unwrap_or(0);
+    let mut f = MediaSourceStream::new(Box::new(f), Default::default());
+    if from > 0 {
+        f.seek(SeekFrom::Start(from))?;
+    }
     let mut format = symphonia::default::get_probe()
-        .probe(&hint, MediaSourceStream::new(Box::new(f), Default::default()), Default::default(), Default::default())
-        .map_err(|_| anyhow::anyhow!("This sound file type is not supported. MP3, M4A, FLAC, OGG, Opus and WAV work."))?;
+        .probe(&hint, f, Default::default(), Default::default())
+        .map_err(|_| anyhow::anyhow!("This sound file type is not supported. MP3, M4A, FLAC, OGG, Opus, WAV and AIFF work."))?;
     let track = format.default_track(TrackType::Audio).context("This file has no sound.")?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).context("This file has no sound.")?;
     let mut even = Even::default();
     let mut raw = vec![];
+    let more = Cell::new(true);
+    let out: &mut dyn FnMut(&[f32]) = &mut |b| more.set(more.get() && take(b));
     if params.codec == CODEC_ID_OPUS {
         let mut dec = crate::opus::Decoder::new(params.extra_data.as_deref().unwrap_or(&[]))?;
         while let Ok(Some(p)) = format.next_packet() {
@@ -138,15 +206,24 @@ fn stream(path: &Path, out: &mut dyn FnMut(&[f32])) -> Result<()> {
                 dec.feed(&p.data, &mut raw)?;
                 even.push(&raw, dec.channels, RATE, out);
                 raw.clear();
+                if !more.get() {
+                    return Ok(());
+                }
             }
         }
-        dec.finish(&mut raw)?;
+        while dec.finish(&mut raw)? {
+            even.push(&raw, dec.channels, RATE, out);
+            raw.clear();
+            if !more.get() {
+                return Ok(());
+            }
+        }
         even.push(&raw, dec.channels, RATE, out);
         return even.finish(out);
     }
     let mut dec = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, M4A, FLAC, OGG, Opus and WAV work."))?;
+        .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, AAC, FLAC, OGG, Opus, WAV and AIFF work."))?;
     loop {
         let p = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -161,6 +238,9 @@ fn stream(path: &Path, out: &mut dyn FnMut(&[f32])) -> Result<()> {
             Ok(b) => {
                 b.copy_to_vec_interleaved(&mut raw);
                 even.push(&raw, b.spec().channels().count(), b.spec().rate(), out);
+                if !more.get() {
+                    return Ok(());
+                }
             }
             Err(Error::IoError(_) | Error::DecodeError(_)) => {}
             Err(e) => bail!("The song could not be read: {e}"),
@@ -169,56 +249,131 @@ fn stream(path: &Path, out: &mut dyn FnMut(&[f32])) -> Result<()> {
     even.finish(out)
 }
 
-/// Brings any sound to stereo at 48 kHz, piece by piece.
+/// Brings any sound to stereo at 48 kHz, piece by piece. Every new sample is made from many
+/// around it. A straight line between two of them would lose treble and add tones of its own.
 #[derive(Default)]
 struct Even {
+    rate: u32,
+    /// A new sample is `step / parts` of an old one further on.
+    step: usize,
+    parts: usize,
+    /// How many old ones make a new one, and how much each counts, for every place between two of
+    /// them where a new one can lie.
+    wide: usize,
+    weights: Vec<f32>,
     /// Pairs not used up yet.
     held: Vec<[f32; 2]>,
-    /// Where between them the next one is taken.
-    at: f64,
+    /// The first of them for the next one, and its place in parts.
+    at: usize,
+    part: usize,
     any: bool,
     made: Vec<f32>,
 }
+
+/// Half the number of old samples that make a new one.
+const REACH: usize = 24;
+/// Tones pass up to this part of the highest one that both rates can hold.
+const PASS: f64 = 0.92;
 
 impl Even {
     fn push(&mut self, raw: &[f32], ch: usize, rate: u32, out: &mut dyn FnMut(&[f32])) {
         if ch == 0 || rate == 0 || raw.len() < ch {
             return;
         }
+        if rate != self.rate {
+            self.flush(out);
+            self.begin(rate);
+        }
         self.any = true;
         self.held.extend(raw.chunks_exact(ch).map(|c| [c[0], c[1.min(ch - 1)]]));
-        self.made.clear();
-        while self.at + 1.0 < self.held.len() as f64 {
-            let (k, t) = (self.at as usize, self.at.fract() as f32);
-            let (a, b) = (self.held[k], self.held[k + 1]);
-            self.made.extend([a[0] * (1.0 - t) + b[0] * t, a[1] * (1.0 - t) + b[1] * t]);
-            self.at += rate as f64 / RATE as f64;
+        self.make(out);
+    }
+
+    fn begin(&mut self, rate: u32) {
+        let gcd = |mut a: u32, mut b: u32| { while b > 0 { (a, b) = (b, a % b); } a };
+        let g = gcd(rate, RATE);
+        (self.rate, self.step, self.parts) = (rate, (rate / g) as usize, (RATE / g) as usize);
+        (self.at, self.part) = (0, 0);
+        if rate == RATE {
+            return;
         }
-        let used = (self.at as usize).min(self.held.len() - 1);
+        // From a higher rate it takes more of them for the same stretch of time.
+        let more = (rate as f64 / RATE as f64).clamp(1.0, 16.0);
+        let half = (REACH as f64 * more / 4.0).ceil() as usize * 4;
+        self.wide = half * 2;
+        let pi = std::f64::consts::PI;
+        let cut = PASS / more;
+        // Kaiser's window: what does not belong stays 80 dB below.
+        let bessel = |x: f64| (1..30).scan(1.0, |t, k| { *t *= (x / 2.0 / k as f64).powi(2); Some(*t) }).sum::<f64>() + 1.0;
+        let sets = self.parts.min(4096);
+        self.weights = (0..sets)
+            .flat_map(|k| {
+                let w: Vec<f64> = (0..self.wide)
+                    .map(|i| {
+                        let x = i as f64 - (half - 1) as f64 - k as f64 / sets as f64;
+                        let edge = (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt();
+                        let sinc = if x.abs() < 1e-9 { cut } else { (pi * cut * x).sin() / (pi * x) };
+                        sinc * bessel(8.0 * edge)
+                    })
+                    .collect();
+                let sum: f64 = w.iter().sum();
+                w.into_iter().map(move |v| (v / sum) as f32)
+            })
+            .collect();
+        // Before the song there is silence, so its first sample is where it was.
+        self.held.resize(half - 1, [0.0; 2]);
+    }
+
+    /// Makes as many as the held ones allow.
+    fn make(&mut self, out: &mut dyn FnMut(&[f32])) {
+        if self.rate == RATE {
+            out(self.held.as_flattened());
+            return self.held.clear();
+        }
+        self.made.clear();
+        let sets = self.weights.len() / self.wide;
+        while let Some(old) = self.held.get(self.at..self.at + self.wide) {
+            let set = self.part * sets / self.parts;
+            // Eight sums side by side are quicker than two.
+            let mut sum = [0.0f32; 8];
+            for (o, w) in old.as_chunks::<4>().0.iter().zip(self.weights[set * self.wide..][..self.wide].as_chunks::<4>().0) {
+                for k in 0..4 {
+                    sum[k * 2] += o[k][0] * w[k];
+                    sum[k * 2 + 1] += o[k][1] * w[k];
+                }
+            }
+            self.made.extend([sum[0] + sum[2] + sum[4] + sum[6], sum[1] + sum[3] + sum[5] + sum[7]]);
+            self.part += self.step;
+            self.at += self.part / self.parts;
+            self.part %= self.parts;
+        }
+        let used = self.at.min(self.held.len());
         self.held.drain(..used);
-        self.at -= used as f64;
+        self.at -= used;
         out(&self.made);
     }
 
-    fn finish(self, out: &mut dyn FnMut(&[f32])) -> Result<()> {
+    /// Gives out what waited for more.
+    fn flush(&mut self, out: &mut dyn FnMut(&[f32])) {
+        if self.rate != 0 && self.rate != RATE {
+            self.held.resize(self.held.len() + self.wide / 2, [0.0; 2]);
+            self.make(out);
+            self.held.clear();
+        }
+    }
+
+    fn finish(mut self, out: &mut dyn FnMut(&[f32])) -> Result<()> {
         if !self.any {
             bail!("This file has no sound.");
         }
-        out(self.held.last().unwrap());
+        self.flush(out);
         Ok(())
     }
 }
 
 /// How loud the song is 10 times a second, from 0 for its quiet parts to 1 for its loud ones.
-fn loudness(s: &Heard) -> Vec<f32> {
-    let (step, n) = ((RATE / 10) as usize, s.len());
-    let db: Vec<f32> = (0..n.div_ceil(step))
-        .map(|k| {
-            let c = k * step..((k + 1) * step).min(n);
-            let len = c.len() as f32;
-            10.0 * (1e-9 + c.map(|i| s.pair(i).iter().map(|v| (v / 32768.0).powi(2)).sum::<f32>() / 2.0).sum::<f32>() / len).log10()
-        })
-        .collect();
+fn loudness(strength: &[f32]) -> Vec<f32> {
+    let db: Vec<f32> = strength.iter().map(|v| 10.0 * (1e-9 + v).log10()).collect();
     if db.is_empty() {
         return vec![];
     }
@@ -301,21 +456,75 @@ impl Spectrum {
     }
 }
 
-impl Rises {
-    pub fn of(s: &Heard) -> Rises {
+/// Listens to a song second by second while it is read, so it never has to be there as a whole.
+pub struct Ear {
+    look: Spectrum,
+    /// Both channels as one, from `gone` on. What was before is not needed any more.
+    mono: Vec<f32>,
+    gone: usize,
+    heard: Vec<[f32; BANDS]>,
+    wave: Vec<f32>,
+    /// How strong the sound is, 10 times a second.
+    strength: Vec<f32>,
+}
+
+impl Default for Ear {
+    fn default() -> Self {
+        Ear { look: Spectrum::new(), mono: vec![], gone: 0, heard: vec![], wave: vec![], strength: vec![] }
+    }
+}
+
+impl Ear {
+    pub fn hear(&mut self, second: &[i16]) {
+        let pairs = second.as_chunks::<2>().0;
+        let mono = |p: &[i16; 2]| (p[0] as f32 + p[1] as f32) / 65536.0;
+        self.mono.extend(pairs.iter().map(mono));
+        // Both fit into a second a whole number of times.
+        self.wave.extend(pairs.chunks(RATE as usize / DRAWN).map(|c| c.iter().fold(0.0f32, |a, p| a.max(mono(p).abs()))));
+        self.strength.extend(pairs.chunks(RATE as usize / 10).map(|c| c.iter().map(|p| p.iter().map(|v| (*v as f32 / 32768.0).powi(2)).sum::<f32>() / 2.0).sum::<f32>() / c.len() as f32));
+        let there = (self.gone + self.mono.len()).checked_sub(WINDOW / 2);
+        self.listen(there.map_or(0, |n| n / HOP + 1));
+    }
+
+    /// Hears the moments up to this one. Outside the song there is silence.
+    fn listen(&mut self, to: usize) {
         use rayon::prelude::*;
-        let n = s.len();
-        let look = Spectrum::new();
-        let mut heard: Vec<[f32; BANDS]> = (0..n / HOP + 1)
+        let (look, mono, gone) = (&self.look, &self.mono, self.gone);
+        let new: Vec<_> = (self.heard.len()..to)
             .into_par_iter()
-            .map(|f| {
-                let from = (f * HOP) as isize - WINDOW as isize / 2;
-                look.of(|i| {
-                    let k = from + i as isize;
-                    if k < 0 { 0.0 } else { s.mono(k as usize) }
-                })
-            })
+            .map(|f| look.of(|i| (f * HOP + i).checked_sub(WINDOW / 2 + gone).and_then(|k| mono.get(k)).copied().unwrap_or(0.0)))
             .collect();
+        self.heard.extend(new);
+        let used = (self.heard.len() * HOP).saturating_sub(WINDOW / 2 + gone).min(mono.len());
+        self.mono.drain(..used);
+        self.gone += used;
+    }
+
+    /// That was the whole song.
+    pub fn done(mut self) -> Rises {
+        let n = self.gone + self.mono.len();
+        self.listen(n / HOP + 1);
+        Rises::from(self.heard, self.wave, loudness(&self.strength), n)
+    }
+}
+
+/// Listens to a whole song for its beats.
+pub fn listen(path: &Path) -> Result<Rises> {
+    let (mut ear, none) = (Ear::default(), Song { keep: 0..0, ..Default::default() });
+    none.read(path, &mut || {}, &mut |b| ear.hear(b))?;
+    Ok(ear.done())
+}
+
+impl Rises {
+    #[cfg(test)]
+    pub fn of(s: &Heard) -> Rises {
+        let mut e = Ear::default();
+        s.blocks.iter().for_each(|b| e.hear(b));
+        e.done()
+    }
+
+    fn from(mut heard: Vec<[f32; BANDS]>, mut wave: Vec<f32>, loud: Vec<f32>, n: usize) -> Rises {
+        use rayon::prelude::*;
         // Measured against the loudest parts of this song, and on a scale more like the ear's:
         // what is nearly silent there stays nearly nothing.
         let mut tops: Vec<f32> = heard.par_iter().map(|b| b.iter().fold(0.0, |a: f32, v| a.max(*v))).collect();
@@ -334,13 +543,9 @@ impl Rises {
                 })
             })
             .collect();
-        let mut wave: Vec<f32> = {
-            let step = RATE as usize / DRAWN;
-            (0..n.div_ceil(step)).into_par_iter().map(|k| (k * step..(k + 1) * step).fold(0.0f32, |a, i| a.max(s.mono(i).abs()))).collect()
-        };
         let high = wave.iter().fold(1e-4f32, |a, v| a.max(*v));
         wave.iter_mut().for_each(|v| *v = short(*v / high));
-        Rises { rise, loud: loudness(s), wave }
+        Rises { rise, loud, wave }
     }
 
     /// How much begins at each moment within a range of frequencies: 1 for the strongest hits
@@ -479,6 +684,10 @@ fn steady(x: &[f32], floor: f32, tempo: [f32; 2]) -> Vec<usize> {
 pub(crate) mod tests {
     use super::*;
 
+    fn whole(p: &Path) -> Result<Sound> {
+        load(p, 0.0, f64::INFINITY)
+    }
+
     #[test]
     fn loud_parts_are_found() {
         // Quiet for 4 seconds, then loud for 4.
@@ -487,7 +696,7 @@ pub(crate) mod tests {
             let v = a * (i as f32 * 0.05).sin();
             [v, v]
         }).collect();
-        let l = loudness(&Heard::of(&Sound { pcm }));
+        let l = Rises::of(&Heard::of(&Sound { pcm })).loud;
         assert_eq!(l.len(), 80);
         assert!(l[..30].iter().all(|v| *v < 0.1) && l[50..].iter().all(|v| *v > 0.9), "{l:?}");
     }
@@ -512,7 +721,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("tone.oga");
         std::fs::write(&p, include_bytes!("../testdata/tone.opus")).unwrap();
-        let s = load(&p).unwrap();
+        let s = whole(&p).unwrap();
         assert!((s.seconds() - 2.0).abs() < 0.1, "{} s", s.seconds());
         let ups = s.pcm[RATE as usize..RATE as usize * 3].as_chunks::<2>().0.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
         assert!((438..=442).contains(&ups), "{ups}");
@@ -533,10 +742,10 @@ pub(crate) mod tests {
                 return eprintln!("no ffmpeg here");
             }
             if layout == "5.1" {
-                assert!(load(&p).err().unwrap().to_string().contains("two channels"));
+                assert!(whole(&p).err().unwrap().to_string().contains("two channels"));
                 continue;
             }
-            let s = load(&p).unwrap();
+            let s = whole(&p).unwrap();
             assert!((s.seconds() - 3.0).abs() < 0.1, "{name}: {} s", s.seconds());
             // A clean 440 Hz tone goes up through zero 440 times a second.
             let mid = &s.pcm[RATE as usize * 2..RATE as usize * 4];
@@ -544,6 +753,114 @@ pub(crate) mod tests {
             assert!((438..=442).contains(&ups), "{name}: {ups}");
             assert!(mid.iter().fold(0.0f32, |a, v| a.max(v.abs())) > 0.2, "{name} is too quiet");
         }
+    }
+
+    /// Whether ffmpeg made this file. Not every computer that runs the tests has it.
+    #[cfg(not(target_os = "android"))]
+    fn ffmpeg(args: &[&str], to: &Path) -> bool {
+        let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "sine=440:duration=3", "-af", "volume=4"]).args(args).arg(to).status().is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("no ffmpeg here");
+        }
+        made
+    }
+
+    /// Three seconds of a clean tone, which goes up through zero 440 times a second.
+    #[cfg(not(target_os = "android"))]
+    fn is_the_tone(s: &Sound) {
+        assert!((s.seconds() - 3.0).abs() < 0.1, "{} s", s.seconds());
+        let ups = s.pcm[RATE as usize * 2..RATE as usize * 4].as_chunks::<2>().0.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
+        assert!((438..=442).contains(&ups), "{ups}");
+    }
+
+    /// Shops and tidy collections put the cover in front of the song, often larger than the song.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_large_cover_in_front_of_a_song_is_passed_over() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("song.mp3");
+        if !ffmpeg(&["-c:a", "libmp3lame"], &p) {
+            return;
+        }
+        let song = std::fs::read(&p).unwrap();
+        // Any bytes can be in a picture, also those a piece of song begins with.
+        let mut x = 1u32;
+        let picture: Vec<u8> = (0..1_500_000).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 24) as u8 }).collect();
+        let mut frame = b"\0image/jpeg\0\x03\0".to_vec();
+        frame.extend(picture);
+        let mut tag = b"APIC".to_vec();
+        tag.extend((frame.len() as u32).to_be_bytes());
+        tag.extend([0, 0]);
+        tag.extend(frame);
+        let n = tag.len();
+        let mut all = b"ID3\x03\0\0".to_vec();
+        all.extend([21, 14, 7, 0].map(|k| (n >> k & 127) as u8));
+        all.extend(tag);
+        all.extend(song);
+        std::fs::write(&p, all).unwrap();
+        is_the_tone(&whole(&p).unwrap());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn songs_from_a_macs_music_programs_work_or_say_why_not() {
+        let d = tempfile::tempdir().unwrap();
+        for (coder, name) in [("pcm_s16be", "a.aiff"), ("pcm_s24be", "b.aif")] {
+            let p = d.path().join(name);
+            if !ffmpeg(&["-c:a", coder], &p) {
+                return;
+            }
+            is_the_tone(&whole(&p).unwrap());
+        }
+        // Apple Lossless lies in the same kind of file as AAC does.
+        let p = d.path().join("c.m4a");
+        assert!(ffmpeg(&["-c:a", "alac"], &p));
+        let why = whole(&p).err().unwrap().to_string();
+        assert!(why.contains("AAC") && !why.contains("M4A"), "{why}");
+    }
+
+    /// One channel in whole numbers of 16 bits.
+    fn wav(p: &Path, rate: u32, v: impl Iterator<Item = i16>) {
+        let data: Vec<u8> = v.flat_map(|v| v.to_le_bytes()).collect();
+        let mut w = b"RIFF".to_vec();
+        w.extend((36 + data.len() as u32).to_le_bytes());
+        w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        w.extend(rate.to_le_bytes());
+        w.extend((rate * 2).to_le_bytes());
+        w.extend(b"\x02\0\x10\0data");
+        w.extend((data.len() as u32).to_le_bytes());
+        w.extend(data);
+        std::fs::write(p, w).unwrap();
+    }
+
+    /// A second of a tone at another rate, as it is after it was brought to ours: how strong the
+    /// tone is, and how strong everything else, in decibels.
+    fn brought_over(rate: u32, hz: f64) -> (f64, f64) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("tone.wav");
+        let tau = std::f64::consts::TAU;
+        wav(&p, rate, (0..rate * 2).map(|i| ((i as f64 * hz / rate as f64 * tau).sin() * 16_000.0).round() as i16));
+        let s = whole(&p).unwrap();
+        assert!((s.seconds() - 2.0).abs() < 0.01, "{rate}: {} s", s.seconds());
+        let x: Vec<f64> = s.pcm[RATE as usize..RATE as usize * 3].as_chunks::<2>().0.iter().map(|c| c[0] as f64 * 32768.0 / 16_000.0).collect();
+        let wave = |i: usize| (i as f64 * hz / RATE as f64 * tau).sin_cos();
+        let (a, b) = x.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, v)| (a + v * wave(i).0 * 2.0 / RATE as f64, b + v * wave(i).1 * 2.0 / RATE as f64));
+        let rest = x.iter().enumerate().map(|(i, v)| (v - a * wave(i).0 - b * wave(i).1).powi(2)).sum::<f64>() * 2.0 / RATE as f64;
+        (10.0 * (a * a + b * b).log10(), 10.0 * (rest + 1e-12).log10())
+    }
+
+    #[test]
+    fn songs_at_other_rates_keep_their_treble() {
+        for (rate, hz) in [(44_100, 1_000.0), (44_100, 10_000.0), (44_100, 15_000.0), (22_050, 7_000.0), (96_000, 15_000.0), (88_200, 10_000.0)] {
+            let (tone, rest) = brought_over(rate, hz);
+            assert!(tone.abs() < 0.2 && rest < -60.0, "{hz} Hz at {rate}: {tone:.2} dB, everything else {rest:.1} dB");
+        }
+        // What we can't hold is left out, instead of coming back as another tone.
+        let (_, rest) = brought_over(96_000, 30_000.0);
+        assert!(rest < -60.0, "{rest:.1} dB");
+        // At our own rate nothing is touched.
+        let (tone, rest) = brought_over(RATE, 20_000.0);
+        assert!(tone.abs() < 0.01 && rest < -80.0, "{tone:.2} dB, everything else {rest:.1} dB");
     }
 
     fn sound(seconds: f32, f: impl Fn(f32) -> f32) -> Sound {
@@ -644,16 +961,74 @@ pub(crate) mod tests {
         let s = Song::default();
         assert!(!s.reaches(0.0) && s.heard().len() == 0);
         let mut begun = 0;
-        s.read(&p, &mut || {
+        let mut seconds = 0;
+        let first = &mut || {
             begun += 1;
             assert!((RATE as usize..RATE as usize + 100).contains(&s.heard().len()), "after a second");
-        })
-        .unwrap();
+        };
+        s.read(&p, first, &mut |_| seconds += 1).unwrap();
+        assert!((2..=3).contains(&seconds), "{seconds}");
         // Piece by piece it is the same song as at once.
-        let all = load(&p).unwrap();
+        let all = whole(&p).unwrap();
         assert_eq!((begun, s.reaches(1e6), s.heard().len()), (1, true, all.pcm.len() / 2));
         assert!(all.pcm.as_chunks::<2>().0.iter().enumerate().all(|(i, c)| (s.heard().pair(i)[1] / 32767.0 - c[1]).abs() < 1e-3));
         assert_eq!(s.heard().pair(1 << 40), [0.0; 2]);
+    }
+
+    /// A minute of a sound that is different at every moment.
+    fn sweep(d: &Path) -> std::path::PathBuf {
+        let p = d.join("sweep.wav");
+        let mut x = 0.0f64;
+        let v = (0..8_000 * 60).map(|i| { x += (200.0 + i as f64 / 200.0) / 8_000.0; ((x * std::f64::consts::TAU).sin() * 9_000.0) as i16 });
+        wav(&p, 8_000, v);
+        p
+    }
+
+    #[test]
+    fn only_the_part_under_the_video_is_loaded() {
+        let d = tempfile::tempdir().unwrap();
+        let p = sweep(d.path());
+        let all = whole(&p).unwrap();
+        assert!((all.seconds() - 60.0).abs() < 0.01);
+        let part = load(&p, 50.0, 5.0).unwrap();
+        let from = RATE as usize * 2 * 50;
+        assert!(part.pcm.len() == RATE as usize * 2 * 5 && part.pcm[..] == all.pcm[from..from + part.pcm.len()]);
+        assert!(part.pcm.capacity() < part.pcm.len() * 2, "{}", part.pcm.capacity());
+        // Its end comes before the video's.
+        assert!((load(&p, 58.0, 5.0).unwrap().seconds() - 2.0).abs() < 0.01);
+        assert_eq!(load(&p, 90.0, 5.0).unwrap().pcm.len(), 0);
+    }
+
+    #[test]
+    fn a_long_song_is_kept_only_around_the_video() {
+        let d = tempfile::tempdir().unwrap();
+        let p = sweep(d.path());
+        let (all, near) = (Song::default(), Song { keep: 20..31, ..Default::default() });
+        let mut ear = Ear::default();
+        all.read(&p, &mut || {}, &mut |_| {}).unwrap();
+        near.read(&p, &mut || {}, &mut |b| ear.hear(b)).unwrap();
+        let (a, b) = (all.heard(), near.heard());
+        let at = |s: f64| (s * RATE as f64) as usize;
+        assert!((at(20.0)..at(31.0)).step_by(77).all(|i| a.pair(i) == b.pair(i)));
+        assert!(a.pair(at(5.3)) != [0.0; 2] && b.pair(at(5.3)) == [0.0; 2] && b.pair(at(40.3)) == [0.0; 2]);
+        assert_eq!(b.blocks.iter().map(|b| b.len()).sum::<usize>(), 11 * BLOCK);
+        assert!(near.covers(20.0, 31.0) && !near.covers(19.0, 25.0) && !near.covers(25.0, 32.0));
+        // What the whole of it sounds like was heard all the same.
+        let (r, s) = (ear.done(), Rises::of(&a));
+        assert!(r.wave == s.wave && r.loud == s.loud && beats(&r, &Find::default()) == beats(&s, &Find::default()));
+        assert_eq!(listen(&p).unwrap().wave, s.wave);
+        // Moving the start a little needs nothing new, and past the end there is nothing to need.
+        let s = Song::around(400.0, 430.0);
+        assert!(s.covers(400.0, 430.0) && s.covers(120.0, 150.0) && !s.covers(80.0, 110.0) && !s.covers(700.0, 740.0));
+        assert!(Song::around(0.0, 30.0).covers(-1.0, 30.0) && all.covers(0.0, 1e9));
+    }
+
+    #[test]
+    fn reading_ends_when_nobody_needs_it() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Song::default();
+        s.read(&sweep(d.path()), &mut || s.stop(), &mut |_| {}).unwrap();
+        assert!(s.heard().len() < RATE as usize * 5, "{}", s.heard().len());
     }
 
     #[test]
@@ -692,9 +1067,9 @@ pub(crate) mod tests {
         w.extend((data.len() as u32).to_le_bytes());
         w.extend(data);
         std::fs::write(&p, w).unwrap();
-        assert!((load(&p).unwrap().seconds() - 1.0).abs() < 0.01);
+        assert!((whole(&p).unwrap().seconds() - 1.0).abs() < 0.01);
         std::fs::write(&p, b"not a song").unwrap();
-        assert!(load(&p).is_err());
-        assert!(load(&d.path().join("none.mp3")).is_err());
+        assert!(whole(&p).is_err());
+        assert!(whole(&d.path().join("none.mp3")).is_err());
     }
 }

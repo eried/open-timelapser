@@ -119,9 +119,10 @@ mod system {
             }
         }
 
-        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        /// Gives the rest, piece by piece, and says whether there is more.
+        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<bool> {
             unsafe { self.part.as_ref().unwrap().ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)? };
-            self.empty(out)
+            self.empty(out).map(|()| false)
         }
     }
 
@@ -151,8 +152,8 @@ mod system {
         pub fn feed(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<()> {
             self.part.feed(packet, out)
         }
-        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
-            self.part.finish(out)
+        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<bool> {
+            self.part.finish(out).map(|()| false)
         }
     }
 }
@@ -170,13 +171,13 @@ mod system {
             let channels = super::channels(head)?;
             Ok(Decoder { part: crate::ffmpeg::Opus::new(head), channels })
         }
-        /// Everything is decoded in one go at the end.
+        /// Decoding begins once everything is there.
         pub fn feed(&mut self, packet: &[u8], _: &mut Vec<f32>) -> Result<()> {
             self.part.feed(packet);
             Ok(())
         }
-        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
-            self.part.finish(self.channels, out)
+        pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<bool> {
+            self.part.next(self.channels, out)
         }
     }
 }
@@ -197,8 +198,8 @@ mod system {
         pub fn feed(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<()> {
             self.part.feed(packet, out)
         }
-        pub fn finish(&mut self, _: &mut Vec<f32>) -> Result<()> {
-            Ok(())
+        pub fn finish(&mut self, _: &mut Vec<f32>) -> Result<bool> {
+            Ok(false)
         }
     }
 }
