@@ -265,7 +265,7 @@ void main() {
     expect(find.text('http://192.168.1.20:5000/$key'), findsOneWidget);
     await t.tap(find.byTooltip('The network your phone is on'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Ethernet').last);
+    await t.tap(find.text('Ethernet, 10.0.0.7'));
     await t.pumpAndSettle();
     expect(find.text('http://10.0.0.7:5000/$key'), findsOneWidget);
     expect(find.text('http://192.168.1.20:5000/$key'), findsNothing);

@@ -92,7 +92,7 @@ class _PhoneSheetState extends State<PhoneSheet> {
                           tip: 'The network your phone is on',
                           label: Text(_ways[_way]['name'] as String, style: digitsAt13),
                           lines: [
-                            for (final (i, w) in _ways.indexed) (value: i, child: Text(w['name'] as String), on: i == _way),
+                            for (final (i, w) in _ways.indexed) (value: i, child: Text('${w['name']}, ${Uri.parse(w['url'] as String).host}'), on: i == _way),
                           ],
                           onPicked: (i) => setState(() => _way = i),
                         ),
