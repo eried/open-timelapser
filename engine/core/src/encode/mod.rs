@@ -84,7 +84,7 @@ fn fitting(tries: &[Spec], path: &Path, open: Opener, quit: &AtomicBool) -> Resu
 }
 
 pub fn open(s: &Spec, path: &Path) -> Result<Box<dyn Encoder>> {
-    // On these, that pictures are too large may only show once there are some.
+    // These may only find out with the first pictures that they are too large for them.
     if cfg!(any(target_os = "macos", target_os = "android")) && s.w.max(s.h) > 4096 {
         let mut e = begin(&Spec { sound: false, ..*s }, path)?;
         let grey = vec![128; s.w as usize * s.h as usize * 3 / 2];

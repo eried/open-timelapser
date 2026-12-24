@@ -14,6 +14,8 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITH
 
 /// An encoder that takes longer than this to begin has hung.
 const HUNG: Duration = Duration::from_secs(20);
+/// Bytes of pictures that may wait to be coded.
+const WAITING: usize = 300_000_000;
 
 /// Intel's driver crashes when encoders open or close at the same moment. So: one at a time, but
 /// one that hangs in there doesn't keep the others out for ever.
@@ -67,6 +69,8 @@ unsafe impl Send for Made {}
 
 pub struct Writer {
     made: Option<Made>,
+    /// What may wait besides [`WAITING`], for an encoder that has to see many pictures first.
+    more: usize,
     fps: u64,
     sent: u64,
     com: Option<Com>,
@@ -130,7 +134,7 @@ impl Writer {
                 unsafe { Self::begin(s, path, false) }
             };
             match made {
-                Ok(m) => return Ok(Writer { made: Some(m), fps: s.fps as u64, sent: 0, com: Some(com) }),
+                Ok(m) => return Ok(Writer { made: Some(m), more: 0, fps: s.fps as u64, sent: 0, com: Some(com) }),
                 Err(e) => {
                     why.get_or_insert(e);
                 }
@@ -142,9 +146,11 @@ impl Writer {
 
     unsafe fn begin(s: &Spec, path: &Path, hardware: bool) -> Result<Made> {
         let mut a = None;
-        MFCreateAttributes(&mut a, 2)?;
+        MFCreateAttributes(&mut a, 3)?;
         let a = a.context("no attributes")?;
         a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware as u32)?;
+        // Windows would let two seconds of pictures wait, which can be gigabytes. See `pace`.
+        a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
         let w = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &a).with_context(|| format!("The video could not be created at {}.", path.display()))?;
         let name = if s.codec == Codec::Hevc { "HEVC" } else { "H.264" };
@@ -192,6 +198,36 @@ impl Writer {
         Ok(Made { w, video, audio })
     }
 
+    fn state(&self) -> MF_SINK_WRITER_STATISTICS {
+        let mut s = MF_SINK_WRITER_STATISTICS { cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+        let m = self.made.as_ref().unwrap();
+        // Without an answer there are zeros, and nothing waits.
+        let _ = unsafe { m.w.GetStatistics(m.video, &mut s) };
+        s
+    }
+
+    /// Waits while the encoder has enough to do, or a slow one would fill the memory. When nothing
+    /// comes out for a second it seems to want more pictures before it gives the first.
+    fn pace(&mut self, size: usize) -> Result<()> {
+        // A few are always needed, however large.
+        let enough = WAITING.max(size * 12);
+        let (mut since, mut coded) = (Instant::now(), 0);
+        loop {
+            let s = self.state();
+            if (s.dwByteCountQueued as usize) < enough + self.more {
+                return Ok(());
+            }
+            if s.qwNumSamplesEncoded != coded {
+                (since, coded) = (Instant::now(), s.qwNumSamplesEncoded);
+            } else if since.elapsed() > HUNG * 3 {
+                bail!("The video encoder stopped answering.");
+            } else if since.elapsed() > Duration::from_secs(1) && self.more < enough * 3 {
+                self.more += size * 4;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     unsafe fn write(&self, sound: bool, bytes: &[u8], at: i64, len: i64) -> Result<()> {
         let m = self.made.as_ref().unwrap();
         let b = MFCreateMemoryBuffer(bytes.len() as u32)?;
@@ -210,6 +246,7 @@ impl Writer {
 
 impl Encoder for Writer {
     fn picture(&mut self, nv12: &[u8], n: u64) -> Result<()> {
+        self.pace(nv12.len())?;
         let t = |n: u64| (n * 10_000_000 / self.fps) as i64;
         unsafe { self.write(false, nv12, t(n), t(n + 1) - t(n)) }
     }
@@ -235,17 +272,6 @@ impl Drop for Writer {
 }
 
 #[cfg(test)]
-impl Writer {
-    /// Bytes of pictures handed over and not coded yet.
-    fn queued(&self) -> u32 {
-        let mut s = MF_SINK_WRITER_STATISTICS { cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
-        let m = self.made.as_ref().unwrap();
-        unsafe { m.w.GetStatistics(m.video, &mut s).unwrap() };
-        s.dwByteCountQueued
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -262,13 +288,14 @@ mod tests {
         let mut k = 1u32;
         let nv12: Vec<u8> = (0..2560 * 1440 * 3 / 2).map(|_| { k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (k >> 24) as u8 }).collect();
         let mut most = 0;
-        for n in 0..90 {
+        for n in 0..120 {
             e.picture(&nv12, n).unwrap();
             e.sound(&[0i16; 3200]).unwrap();
-            most = most.max(e.queued());
+            most = most.max(e.state().dwByteCountQueued as usize);
         }
         Box::new(e).finish().unwrap();
-        assert!(most < 250_000_000, "{most} bytes of {}", nv12.len() * 90);
+        // Nothing at all would mean that nobody counts. A little more is allowed when it begins late.
+        assert!(most > nv12.len() && most < WAITING + nv12.len() * 24, "{most} bytes of {}", nv12.len() * 120);
     }
 
     #[test]

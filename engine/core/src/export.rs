@@ -172,9 +172,10 @@ pub fn still(gpu: &Arc<Gpu>, p: &Project, a: &Analysis, cache: &Path, f: f32, si
     for &i in &ids {
         r.photos.put(gpu, i as u64, &preview_image(cache, i, store)?.px, &[]);
     }
-    let pic = drawn(&mut r, &s, &tl, cache, size)?;
+    let pic = drawn(&mut r, &s, &tl, cache, size);
+    // What the card refused says more than that the picture did not come.
     watch.look()?;
-    Ok(pic)
+    pic
 }
 
 /// Draws a shot whose photos are in the store, and reads it back.
@@ -184,7 +185,12 @@ fn drawn(r: &mut Renderer, s: &Shot, tl: &Timeline, cache: &Path, size: (u32, u3
     }
     let t = r.target(size.0, size.1);
     ensure!(r.draw(s, &t), "A photo of this picture is missing.");
-    r.read_rgb(&t)
+    r.read_rgb(&t).map_err(|e| stopped(&r.gpu, e))
+}
+
+/// Why the graphics card did not give a picture back.
+fn stopped(gpu: &Gpu, e: anyhow::Error) -> anyhow::Error {
+    gpu.trouble().map_or_else(|| e.context("The graphics card stopped. Start the app again to go on."), |t| anyhow!(t))
 }
 
 /// The finished picture at second `t`, from the whole photos, as it is in a video, and the numbers of
@@ -220,9 +226,9 @@ pub fn picture(gpu: &Arc<Gpu>, p: &Project, a: &Analysis, cache: &Path, ai: bool
                 r.draw_trail(t, &mut small, &|ids: &[usize]| previews(cache, ids));
             }
             text_on(&mut r, &p, a, tl.duration(), s.at, (w, h));
-            let pic = drawn(&mut r, &s, &tl, cache, (w, h))?;
+            let pic = drawn(&mut r, &s, &tl, cache, (w, h));
             watch.look()?;
-            Ok((pic, poor))
+            Ok((pic?, poor))
         };
         match one() {
             Err(e) if e.is::<NoRoom>() => {}
@@ -465,18 +471,23 @@ impl<'a> Watch<'a> {
     pub fn look(&mut self) -> Result<()> {
         let seen = self.end();
         self.begin();
-        if seen.iter().any(|e| matches!(e, wgpu::Error::OutOfMemory { .. })) {
-            return Err(NoRoom.into());
-        }
-        match seen.first() {
-            None => Ok(()),
-            Some(e) => bail!("The graphics card could not do this. ({})", e.to_string().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")),
-        }
+        refused(&seen)
     }
 }
 impl Drop for Watch<'_> {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+/// Too little memory comes first, as what fails after it only follows from it.
+fn refused(seen: &[wgpu::Error]) -> Result<()> {
+    if seen.iter().any(|e| matches!(e, wgpu::Error::OutOfMemory { .. })) {
+        return Err(NoRoom.into());
+    }
+    match seen.first() {
+        None => Ok(()),
+        Some(e) => bail!("The graphics card could not do this. ({})", e.to_string().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")),
     }
 }
 
@@ -592,9 +603,8 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, song: Option<&audio::Sound>, le
             let mut v = gpu.map(&y, row, spec.w, spec.h, i.clone())?;
             v.extend(gpu.map(&uv, row, spec.w, spec.h / 2, i)?);
             Ok(v)
-        });
-        // When the card has stopped altogether, that is what to tell.
-        let v = v.map_err(|e| gpu.trouble().map_or(e, |t| anyhow!(t)))?;
+        })
+        .map_err(|e| stopped(gpu, e))?;
         free.push((y, uv));
         // The first picture brings the sound of the lead too.
         let from = if n == 0 { 0 } else { n + lead };
@@ -1017,15 +1027,24 @@ pub(crate) mod tests {
 
     #[test]
     fn an_encoder_that_hangs_does_not_hold_up_a_cancel() {
+        static OPEN: AtomicBool = AtomicBool::new(false);
         let f = fixture(12);
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let raised = std::thread::spawn(move || {
+            while !OPEN.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // By now everything is drawn that can wait to be coded.
             std::thread::sleep(Duration::from_millis(1500));
             s.store(true, Ordering::Relaxed);
             Instant::now()
         });
-        let e = f.with(Preset::Planet, None, FPS, |_, p| late(p, 7, 0), &stop, &mut |_, _| {}).unwrap_err();
+        let hang = |_: &Spec, p: &Path| {
+            OPEN.store(true, Ordering::Relaxed);
+            late(p, 7, 0)
+        };
+        let e = f.with(Preset::Planet, None, FPS, hang, &stop, &mut |_, _| {}).unwrap_err();
         let took = raised.join().unwrap().elapsed();
         assert_eq!(e.to_string(), "cancelled");
         assert!(took < Duration::from_secs(5), "{took:?}");
@@ -1191,12 +1210,14 @@ pub(crate) mod tests {
         let mut w = Watch::new(&g);
         g.texture(64, 64, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
         w.look().unwrap();
-        // A quarter of a terabyte.
-        let _ = Pool::new(&g, (16384, 16384), 256, wgpu::TextureFormat::Rgba8UnormSrgb, false);
-        assert!(w.look().unwrap_err().is::<NoRoom>());
-        w.look().unwrap();
         g.texture(1 << 20, 64, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        assert!(w.look().unwrap_err().to_string().contains("graphics card"));
+        let e = w.look().unwrap_err();
+        assert!(e.to_string().starts_with("The graphics card could not do this.") && !e.is::<NoRoom>(), "{e:#}");
+        // Told once. What the preview does on the same card is not seen here.
+        w.look().unwrap();
+        // Asking for too much would take the memory of everybody else, so that is made up.
+        let (short, other) = (wgpu::Error::OutOfMemory { source: "made up".into() }, wgpu::Error::Internal { source: "made up".into(), description: "x".into() });
+        assert!(refused(&[other, short]).unwrap_err().is::<NoRoom>());
     }
 
     #[test]

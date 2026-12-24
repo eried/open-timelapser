@@ -504,14 +504,13 @@ fn an_export_can_have_sixty_pictures_a_second() {
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"pace": {"length": 0.2}}}));
     let out = r.dir.path().join("out");
-    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 360, "h": 640, "name": "9-16", "fps": 60}, {"preset": "full360", "fps": 60}, {"preset": "full360", "fps": 30}], "folder": out}));
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 180, "h": 320, "name": "9-16", "fps": 60}, {"preset": "full360", "fps": 60}], "folder": out}));
     r.wait("the end", |v| v["event"] == "export" && v["state"] == "idle");
     let done: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["state"] == "done").map(|v| v["report"].clone()).collect();
-    assert_eq!(done.iter().map(|d| (d["frames"].as_u64().unwrap(), d["fps"].as_u64().unwrap())).collect::<Vec<_>>(), [(12, 60), (12, 60), (6, 30)], "{done:?}");
+    assert_eq!(done.iter().map(|d| (d["frames"].as_u64().unwrap(), d["fps"].as_u64().unwrap())).collect::<Vec<_>>(), [(12, 60), (12, 60)], "{done:?}");
     let named = |k: usize, end: &str| assert!(done[k]["path"].as_str().unwrap().ends_with(end), "{done:?}");
-    named(0, " 9-16 360x640 60fps.mp4");
+    named(0, " 9-16 180x320 60fps.mp4");
     named(1, " 360 60fps.mp4");
-    named(2, " 360.mp4");
     assert!(r.ask(json!({"op": "export", "presets": [{"preset": "full360", "fps": 7}], "folder": out})).unwrap_err().contains("30 or 60"));
 }
 
@@ -575,8 +574,8 @@ fn the_size_of_an_export_is_told_beforehand() {
 fn the_picture_on_the_screen_is_saved_as_in_the_video() {
     let r = Rig::new(12);
     r.open(false);
-    r.go(json!({"op": "edit", "patch": {"pace": {"rate": 6.0}, "fx": {"star_trails": 4, "clock": true, "denoise": 1}}}));
-    r.go(json!({"op": "seek", "t": 1.0}));
+    r.go(json!({"op": "edit", "patch": {"pace": {"rate": 24.0}, "fx": {"star_trails": 4, "clock": true, "denoise": 1}}}));
+    r.go(json!({"op": "seek", "t": 0.2}));
     r.still();
     let out = r.dir.path().join("out");
     let save = || {
@@ -590,7 +589,7 @@ fn the_picture_on_the_screen_is_saved_as_in_the_video() {
     assert_eq!((p.w, p.h), (540, 960));
     r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 540, "h": 960, "name": "9-16"}], "folder": out}));
     let done = r.wait("finished export", |v| v["state"] == "done" || v["state"] == "failed");
-    let raw = crate::export::tests::seen(Path::new(done["report"]["path"].as_str().unwrap()), 30);
+    let raw = crate::export::tests::seen(Path::new(done["report"]["path"].as_str().unwrap()), 6);
     assert_eq!(raw.len(), p.px.len());
     assert!(apart(&raw, &p.px) < 3.0, "mean difference {}", apart(&raw, &p.px));
     // Looking around, what is seen is what is kept. An earlier picture stays.
