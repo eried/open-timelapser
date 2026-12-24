@@ -1610,7 +1610,9 @@ impl Inner {
                 let song = Arc::new(crate::audio::Song::default());
                 let mut taken = Ok(true);
                 let read = song.read(Path::new(&f), &mut || {
-                    self.viewer.song(f.clone(), song.clone());
+                    if self.mine(&began.open, |_| ()).is_some() {
+                        self.viewer.song(f.clone(), song.clone());
+                    }
                     taken = self.edit_later(&began.open, "", |p| {
                         let m = &mut p.music;
                         if m.path.as_ref() != Some(&f) {
