@@ -385,6 +385,10 @@ void main() {
     await t.pump();
     await t.ensureVisible(find.text('Stop'));
     await t.tap(find.text('Stop'));
+    // One more photo while it stops: the dropped clip is not counted any more.
+    e.emit({'event': 'import_video', 'state': 'running', 'done': 31, 'total': 1000});
+    await t.pump();
+    expect(find.text('Joining the two lenses, 31 of 1000'), findsOneWidget);
     e.emit({'event': 'import_video', 'state': 'cancelled'});
     await t.pump();
     expect(e.made('import_video'), hasLength(1));

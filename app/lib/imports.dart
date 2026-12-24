@@ -60,7 +60,10 @@ class Imports {
   /// Stops the one being read, and forgets those that wait behind it.
   void stop() {
     _stopping = true;
-    if (_list.length > 1) _list.removeRange(1, _list.length);
+    while (_list.length > 1) {
+      _list.removeLast();
+      _asked--;
+    }
     s.run('import_video_stop');
   }
 
