@@ -156,7 +156,10 @@ class _HomeState extends State<Home> {
 
   Widget _header(BuildContext context) => Row(
     children: [
-      const Expanded(child: Wordmark()),
+      // Smaller rather than on two lines, on a narrow phone.
+      const Expanded(
+        child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Wordmark()),
+      ),
       const PaletteButton(),
       IconButton(
         tooltip: 'About',
@@ -207,6 +210,9 @@ class _HomeState extends State<Home> {
   /// What the first ticked clip says about its photos and the room for them.
   Json? _room;
 
+  /// The clips the ticks belong to. Another look begins without any.
+  List<Json>? _tickedOf;
+
   void _tick(Json clip, bool on) => setState(() {
     final path = clip['path'] as String;
     on ? _ticked!.add(path) : _ticked!.remove(path);
@@ -233,6 +239,8 @@ class _HomeState extends State<Home> {
 
   /// The camera's clips, each with its own button, or with a tick to take several at once.
   List<Widget> _clips() {
+    if (!identical(_tickedOf, s.clips)) _ticked = _room = null;
+    _tickedOf = s.clips;
     final chosen = [for (final c in s.clips) if (_ticked?.contains(c['path']) ?? false) c];
     final n = chosen.fold(0, (a, c) => a + _photosOf(c));
     final each = num_(_room?['bytes_per_photo']);
@@ -700,7 +708,7 @@ class ImportLine extends StatelessWidget {
                       Expanded(
                         child: Text(running ? importSays(v) : said!, style: digits.copyWith(fontSize: 13, color: v['state'] == 'failed' ? Tone.brake : null)),
                       ),
-                      if (running) TextButton(onPressed: () => s.run('import_video_stop'), child: const Text('Stop')) else ListIcon(Icons.close, 'Close this message', s.imports.seen),
+                      if (running) TextButton(onPressed: s.imports.stop, child: const Text('Stop')) else ListIcon(Icons.close, 'Close this message', s.imports.seen),
                     ],
                   ),
                 ),
@@ -980,7 +988,7 @@ class _VideoImportState extends State<VideoImport> {
       actions: [
         if (_said != null) FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done')),
         if (_running) ...[
-          TextButton(onPressed: () => s.run('import_video_stop'), child: const Text('Stop')),
+          TextButton(onPressed: s.imports.stop, child: const Text('Stop')),
           FilledButton.tonal(onPressed: () => Navigator.of(context).pop(), child: const Text('Hide')),
         ],
         if (options) ...[

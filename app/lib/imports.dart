@@ -36,6 +36,7 @@ class Imports {
   Json? _last;
   int _asked = 0, _made = 0;
   final _said = <String>[];
+  bool _stopping = false;
 
   /// When the first news of this one came, and how many photos there were.
   (DateTime, double)? _since;
@@ -54,6 +55,13 @@ class Imports {
     _asked += fresh.length;
     if (idle) _next();
     s.refreshScreens();
+  }
+
+  /// Stops the one being read, and forgets those that wait behind it.
+  void stop() {
+    _stopping = true;
+    if (_list.length > 1) _list.removeRange(1, _list.length);
+    s.run('import_video_stop');
   }
 
   /// What the last ones had to say was read.
@@ -95,11 +103,20 @@ class Imports {
         if (made != null && wanted != null && made < wanted - 2) _say('Only ${thousands(made)} of ${thousands(wanted)} photos could be read. The clip may be damaged, or the card came loose.');
         if (e['dim'] == true) _say('This clip is too dark to line up its two lenses well. Import a daylight clip from the same camera once, then this one again.');
       default:
-        // Stopped. The rest is not wanted either.
-        _list.clear();
-        s.video.value = e;
-        return;
+        if (_stopping || _asked < 2) {
+          // What was asked for since then still gets its turn.
+          _stopping = false;
+          if (_list.isNotEmpty) _list.removeAt(0);
+          _asked = _list.length;
+          _made = 0;
+          _said.clear();
+          _list.isEmpty ? s.video.value = e : _next();
+          return;
+        }
+        // It ended by itself. The others need not.
+        _say('It could not be finished.');
     }
+    _stopping = false;
     _last = _list.isEmpty ? null : _list.removeAt(0);
     _list.isEmpty ? _end() : _next();
   }

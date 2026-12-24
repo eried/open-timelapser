@@ -10,6 +10,7 @@ import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/home.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/session.dart' show Session;
+import 'package:opentimelapser/style.dart' show Wordmark;
 
 import 'fake.dart';
 
@@ -162,6 +163,7 @@ void main() {
       expect(t.getSize(when).height, lessThan(25), reason: '$size');
       // As wide as its words, not as the screen.
       expect(t.getSize(find.widgetWithText(OutlinedButton, 'Import and convert')).width, lessThan(200), reason: '$size');
+      expect(t.getSize(find.byType(Wordmark)).height, lessThan(45), reason: 'the name on one line at $size');
       // Written like every other date.
       expect(find.text('24 September 2026, 22:01'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
@@ -370,6 +372,36 @@ void main() {
     await t.pump();
     expect(e.made('import_video'), hasLength(1));
     expect(find.text('Stop'), findsNothing);
+  });
+
+  testWidgets('a clip asked for right after Stop still gets its turn', (t) async {
+    final s = await start(t);
+    s.imports.add([{'path': 'E:/c/a.OSV', 'every': 1}, {'path': 'E:/c/b.OSV', 'every': 1}]);
+    await t.pump();
+    await t.tap(find.text('Stop'));
+    s.imports.add([{'path': 'E:/c/c.OSV', 'every': 1}]);
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pump();
+    expect([for (final i in e.made('import_video')) i['path']], ['E:/c/a.OSV', 'E:/c/c.OSV']);
+    e.emit({'event': 'import_video', 'state': 'done', 'folder': 'C:/lib/c'});
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('The photos are ready, under Recent.'), findsOneWidget);
+    await t.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('one of several that ends by itself does not end the others', (t) async {
+    final s = await start(t);
+    s.imports.add([{'path': 'E:/c/a.OSV', 'every': 1}, {'path': 'E:/c/b.OSV', 'every': 1}]);
+    await t.pump();
+    // The engine says this when its work crashed.
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pump();
+    expect(e.made('import_video'), hasLength(2));
+    e.emit({'event': 'import_video', 'state': 'done', 'folder': 'C:/lib/b'});
+    await t.pump();
+    expect(find.textContaining('1 of 2 clips are ready'), findsOneWidget);
+    expect(find.textContaining('a.OSV: It could not be finished.'), findsOneWidget);
   });
 
   testWidgets('removing a project says where its photos stay and how much that is', (t) async {
