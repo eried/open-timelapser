@@ -255,6 +255,11 @@ impl Timeline {
         self.ai.iter().copied().filter(|i| !self.made.contains(i)).collect()
     }
 
+    /// The same for a video of `fps` pictures a second, which shows more of them.
+    pub fn wanted_ai_at(&self, fps: u32) -> Vec<usize> {
+        self.ai_shown(fps).into_iter().filter(|i| !self.made.contains(i)).collect()
+    }
+
     /// Whether AI pictures may show from slot `i` on.
     fn ai_from(&self, i: usize) -> bool {
         match (self.slots[i], self.slots.get(i + 1)) {
@@ -1406,9 +1411,10 @@ pub(crate) mod tests {
         assert_eq!(want(&p), 0);
         p.pace = Pace::Rate(5.0);
         assert_eq!(want(&p), 30);
-        // Every second picture falls half way.
+        // Every second picture falls half way, and with twice as many pictures all are seen.
         p.pace = Pace::Rate(15.0);
         assert_eq!(want(&p), 10);
+        assert_eq!(Timeline::build_with(&p, &a, &|_| false, true).unwrap().wanted_ai_at(60).len(), 30);
     }
 
     #[test]
