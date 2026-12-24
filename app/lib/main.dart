@@ -174,6 +174,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
 
   /// Asks before work or changes would be lost.
   Future<bool> _mayClose() async {
+    _session.sendStep();
     String? why = _session.lost;
     if (why == null) {
       try {

@@ -41,6 +41,22 @@ class TimelineView extends StatefulWidget {
   State<TimelineView> createState() => TimelineViewState();
 }
 
+/// Directions without the leap where a turn passes straight behind: each goes on from the one before.
+List<double> unturned(List<double> d) {
+  final out = <double>[];
+  var turn = 0.0;
+  for (final x in d) {
+    while (out.isNotEmpty && x + turn - out.last > 180) {
+      turn -= 360;
+    }
+    while (out.isNotEmpty && x + turn - out.last < -180) {
+      turn += 360;
+    }
+    out.add(x + turn);
+  }
+  return out;
+}
+
 class TimelineViewState extends State<TimelineView> {
   /// Photos in view. Both ends may be fractions.
   final range = ValueNotifier<(double, double)>((0, 1));
@@ -53,14 +69,57 @@ class TimelineViewState extends State<TimelineView> {
   Offset _pressed = Offset.zero;
   bool _still = false;
 
-  /// While changing a take: the take, and the photo the pointer went down on.
+  /// The project as it was then. Each step of a drag starts from it, because news of the step
+  /// before may still be on its way.
+  Model? _held;
+
+  /// While changing a take: the take as it was then, and the photo the pointer went down on.
   Take? _take;
   double _grabbedAt = 0;
+
+  /// What the drag asked for last, and how to put things back as they were.
+  Object? _asked;
+  VoidCallback? _back;
 
   /// The fewest photos across when zoomed in all the way.
   static final closest = 2.0;
 
   Session get s => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _was = s.status.value.photo;
+    s.status.addListener(_follow);
+  }
+
+  @override
+  void dispose() {
+    s.status.removeListener(_follow);
+    super.dispose();
+  }
+
+  /// Where the playhead was when last looked at, and whether it was running.
+  double _was = 0;
+  bool _ran = false;
+
+  /// Zoomed in, the playhead stays in sight: page by page while it runs, otherwise by as little as
+  /// it takes. Who slid the lanes elsewhere while it runs is left alone.
+  void _follow() {
+    final st = s.status.value;
+    final (a, b) = range.value;
+    bool seen(double f) => f >= a && f <= b;
+    final (from, starts) = (_was, st.playing && !_ran);
+    _was = st.photo;
+    _ran = st.playing;
+    if (_span >= _count - 0.01 || _fingers.isNotEmpty || seen(st.photo) || st.photo == from && !starts) return;
+    if (st.playing) {
+      if (seen(from) || starts) pan(st.photo - 0.05 * _span - a);
+      return;
+    }
+    final more = math.max(0.5, 0.03 * _span);
+    pan(st.photo > b ? st.photo + more - b : st.photo - more - a);
+  }
 
   double get camera => widget.camera ? _camera : 0;
   double get speed => widget.speed ? _speed : 0;
@@ -222,16 +281,19 @@ class TimelineViewState extends State<TimelineView> {
   }
 
   void _down(PointerDownEvent e) {
-    final m = s.model;
+    final m = s.newest;
     if (m == null) return;
     final p = e.localPosition;
     _fingers[e.pointer] = p;
-    _pressed = p;
     if (_fingers.length > 1) {
-      _up(e);
-      _fingers[e.pointer] = p;
+      // This is about zooming, so what the first finger began does not count.
+      _drop();
       return;
     }
+    _pressed = p;
+    _still = true;
+    _held = m;
+    _asked = _back = null;
     if (e.buttons == kMiddleMouseButton) {
       _grab = _Grab.pan;
       return;
@@ -245,13 +307,13 @@ class TimelineViewState extends State<TimelineView> {
     if (k >= 0 && !s.status.value.recording) {
       _grab = _Grab.key;
       _point = k;
-      _still = true;
+      _asked = num_(m.keys[k]['f']);
       return;
     }
     if (i >= 0) {
       _grab = _Grab.point;
       _point = i;
-      _still = true;
+      _asked = num_(_points[i]['f']);
       return;
     }
     if (compareWith case final w? when p.dy < _ruler && (p.dx - xOf(w.toDouble())).abs() < 10 * _reach) {
@@ -278,35 +340,45 @@ class TimelineViewState extends State<TimelineView> {
         }
       }
     }
-    if (p.dy < _ruler + _photos) {
+    // Only where the handles are drawn: on the ruler above them it is the playhead that is pulled.
+    if (p.dy >= _ruler && p.dy < _ruler + _photos) {
       final (a, b) = (xOf(m.from - 0.5), xOf(m.to - 0.5));
       if ((p.dx - a).abs() < 8 * _reach || (p.dx - b).abs() < 8 * _reach) {
         _grab = (p.dx - a).abs() < (p.dx - b).abs() ? _Grab.from : _Grab.to;
+        _asked = (m.from, m.to);
         return;
       }
     }
+    _grab = _Grab.seek;
+    // A finger may be the first of two that zoom, so it counts once it moves or is lifted.
+    if (!onPhone) _goTo(p);
+  }
+
+  /// The playhead goes to the place pressed, and a move that lies there is chosen.
+  void _goTo(Offset p) {
+    final f = photoAt(p.dx);
     if (p.dy > _ruler + _photos && p.dy < _speedY) {
-      final f = photoAt(p.dx);
-      final hit = m.takes.where((t) => t.from <= f && f <= t.to).lastOrNull;
+      final hit = s.model?.takes.where((t) => t.from <= f && f <= t.to).lastOrNull;
       if (hit != null && hit.id != s.selectedTake) {
         setState(() => s.selectedTake = hit.id);
         s.poke();
       }
     }
-    _grab = _Grab.seek;
-    s.seekPhoto(photoAt(p.dx));
+    s.seekPhoto(f);
   }
 
   void _move(PointerMoveEvent e) {
-    final m = s.model;
-    if (m == null) return;
     if (_fingers.length > 1) {
       _pinch(e);
       return;
     }
-    // A finger is never quite still.
-    if (_still && (_grab == _Grab.point || _grab == _Grab.key)) {
-      if ((e.localPosition - _pressed).distance < (onPhone ? 8 : 3)) return;
+    final m = _held;
+    if (m == null || s.model == null) return;
+    _fingers[e.pointer] = e.localPosition;
+    // A finger is never quite still, and a click is no drag. The playhead follows a mouse at once.
+    if (_still) {
+      final at = _grab == _Grab.seek && !onPhone || _grab == _Grab.pan ? 0 : (onPhone ? 8 : 3);
+      if ((e.localPosition - _pressed).distance < at) return;
       _still = false;
     }
     final x = e.localPosition.dx;
@@ -323,32 +395,35 @@ class TimelineViewState extends State<TimelineView> {
       case _Grab.trimFrom || _Grab.trimTo || _Grab.slide:
         _changeTake(f);
       case _Grab.from:
-        final v = (f + 0.5).round().clamp(0, m.to - 1);
-        if (v != m.from) _section(v, m.to);
+        _section((f + 0.5).round().clamp(0, m.to - 1), m.to);
       case _Grab.to:
-        final v = (f + 0.5).round().clamp(m.from + 1, _count);
-        if (v != m.to) _section(m.from, v);
+        _section(m.from, (f + 0.5).round().clamp(m.from + 1, _count));
       case _Grab.key:
-        final ks = _keys;
-        if (_point >= ks.length) return;
+        final ks = [for (final k in m.keys) Json.of(k)];
         // Whole photos, and never past a neighbour.
         final lo = _point > 0 ? num_(ks[_point - 1]['f']) + 1 : 0.0;
         final hi = _point + 1 < ks.length ? num_(ks[_point + 1]['f']) - 1 : _count - 1.0;
         final to = f.roundToDouble().clamp(lo, math.max(lo, hi));
-        if (to == num_(ks[_point]['f'])) return;
+        if (to == _asked) return;
+        _asked = to;
+        _back = () => _saveKeys(m.keys);
         ks[_point]['f'] = to;
         _saveKeys(ks);
       case _Grab.point:
-        final pts = _points;
-        if (_point >= pts.length) return;
+        final was = List<Json>.from(m.speed['points'] as List);
+        final pts = [...was];
         final lo = _point > 0 ? num_(pts[_point - 1]['f']) + 0.5 : 0.0;
         final hi = _point + 1 < pts.length ? num_(pts[_point + 1]['f']) - 0.5 : _count - 1.0;
         var v = speedOf(_speed, e.localPosition.dy - _speedY);
         if ((v - 1).abs() < 0.08) v = 1;
-        pts[_point] = {'f': f.clamp(lo, math.max(lo, hi)), 'speed': v};
-        s.edit({
-          'speed': {'points': pts},
+        final to = f.clamp(lo, math.max(lo, hi)).toDouble();
+        _asked = to;
+        pts[_point] = {...pts[_point], 'f': to, 'speed': v};
+        void save(List<Json> l) => s.edit({
+          'speed': {'points': l},
         }, label: 'speed point');
+        _back = () => save(was);
+        save(pts);
     }
   }
 
@@ -365,6 +440,7 @@ class TimelineViewState extends State<TimelineView> {
   /// Trims or slides the grabbed take. The recording itself never changes.
   void _changeTake(double f) {
     final t = _take!;
+    void save(Json adjust) => s.tune(t.id, {'adjust': adjust});
     final (trim, shift) = (t.trim, t.shift);
     final (rawFrom, rawTo) = (t.from - trim[0] - shift, t.to + trim[1] - shift);
     Json adjust;
@@ -381,33 +457,50 @@ class TimelineViewState extends State<TimelineView> {
         final by = f - _grabbedAt;
         adjust = {'shift': (shift + by).clamp(-rawFrom - trim[0], _count - 1 - rawTo + trim[1])};
     }
-    s.run('take', {'id': t.id, 'adjust': adjust});
-    _take = s.model?.takes.where((x) => x.id == t.id).firstOrNull ?? t;
-    _grabbedAt = f;
+    _back = () => save({'trim': trim, 'shift': shift});
+    save(adjust);
   }
 
-  void _section(int a, int b) => s.edit({
-    'section': [a, b],
-  }, label: 'section');
+  void _section(int a, int b) {
+    if (_asked == (a, b)) return;
+    final m = _held!;
+    void save(int a, int b) => s.edit({
+      'section': [a, b],
+    }, label: 'section');
+    _asked = (a, b);
+    _back = () => save(m.from, m.to);
+    save(a, b);
+  }
 
-  void _up(PointerEvent e) {
+  void _up(PointerUpEvent e) {
+    _fingers.remove(e.pointer);
+    if (_still && (_grab == _Grab.seek && onPhone || _grab == _Grab.from || _grab == _Grab.to)) _goTo(e.localPosition);
     // Pressed without moving it: go there. On a phone the playhead also goes along with a move,
     // so its settings are the ones in the panel.
-    if (e is PointerUpEvent && (_still || onPhone) && (_grab == _Grab.point || _grab == _Grab.key)) {
-      final isKey = _grab == _Grab.key;
-      final list = isKey ? _keys : _points;
-      if (_point < list.length) _pick(isKey ? 'keyframe' : 'point', num_(list[_point]['f']));
-    }
-    if (_grab case _Grab.point || _Grab.key || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
-    _take = null;
-    _grab = _Grab.none;
-    _fingers.remove(e.pointer);
+    if ((_still || onPhone) && (_grab == _Grab.point || _grab == _Grab.key)) _pick(_grab == _Grab.key ? 'keyframe' : 'point', num_(_asked));
+    _back = null;
+    _drop();
   }
 
-  /// Holding a keyframe or a point shows what a right-click does.
+  /// The system took the finger for something of its own, such as Back.
+  void _cancel(PointerCancelEvent e) {
+    _fingers.remove(e.pointer);
+    _drop();
+  }
+
+  /// Ends what the pointer held. What a drag had changed until then is put back, unless it was let go.
+  void _drop() {
+    _back?.call();
+    if (_grab case _Grab.point || _Grab.key || _Grab.from || _Grab.to || _Grab.trimFrom || _Grab.trimTo || _Grab.slide) s.settle();
+    _back = _take = _held = _asked = null;
+    _grab = _Grab.none;
+    _still = false;
+  }
+
+  /// Holding a keyframe or a point shows what a right-click does, unless it is being moved.
   void _hold(LongPressStartDetails d) {
     final (i, k) = (_pointAt(d.localPosition), _keyAt(d.localPosition));
-    if (i < 0 && k < 0) return;
+    if (i < 0 && k < 0 || !_still) return;
     _grab = _Grab.none;
     HapticFeedback.mediumImpact();
     _options(d.globalPosition, key: k, point: i);
@@ -460,6 +553,24 @@ class TimelineViewState extends State<TimelineView> {
     });
   }
 
+  /// Two fingers on a trackpad: how far apart they were while they pinch, and whether they go
+  /// along the night.
+  double? _apart;
+  bool? _along;
+  void _touch(PointerPanZoomStartEvent _) => _apart = _along = null;
+
+  /// Pinching zooms. Sideways slides the night, and up or down zooms like a wheel.
+  void _swipe(PointerPanZoomUpdateEvent e) {
+    if (_apart != null || (e.scale - 1).abs() > 0.01) {
+      zoom((_apart ?? 1) / e.scale, e.localPosition.dx);
+      _apart = e.scale;
+      return;
+    }
+    if (_along == null && e.pan.distance < 4) return;
+    _along ??= e.pan.dx.abs() >= e.pan.dy.abs();
+    _along! ? pan(-e.panDelta.dx / _width * _span) : zoom(math.pow(1.0018, -e.panDelta.dy).toDouble(), e.localPosition.dx);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -484,8 +595,10 @@ class TimelineViewState extends State<TimelineView> {
                       onPointerDown: _down,
                       onPointerMove: _move,
                       onPointerUp: _up,
-                      onPointerCancel: _up,
+                      onPointerCancel: _cancel,
                       onPointerSignal: _signal,
+                      onPointerPanZoomStart: _touch,
+                      onPointerPanZoomUpdate: _swipe,
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onDoubleTapDown: _doubleTap,
@@ -816,7 +929,7 @@ class _Lanes extends CustomPainter {
       _write(canvas, 'Still view. Press Record and drag the picture to film a move.', Offset(10, _camera / 2 - 7));
       return;
     }
-    _curve(canvas, w, m, c.yaw, _camera, Tone.twilight);
+    _curve(canvas, w, m, unturned(c.yaw), _camera, Tone.twilight);
     for (final (i, k) in m.keys.indexed) {
       final o = Offset(v.xOf(num_(k['f'])), TimelineViewState.keyTop(_camera));
       v.crowded(m.keys) ? paintDot(canvas, o) : paintMark(canvas, o, k['ease'] as String?, last: i == m.keys.length - 1);
@@ -824,7 +937,7 @@ class _Lanes extends CustomPainter {
   }
 
   /// Draws evenly sampled values over the whole night, scaled to fit.
-  void _curve(Canvas canvas, double w, Model m, Float32List d, double h, Color c) {
+  void _curve(Canvas canvas, double w, Model m, List<double> d, double h, Color c) {
     var (lo, hi) = (double.infinity, -double.infinity);
     for (final x in d) {
       lo = math.min(lo, x);

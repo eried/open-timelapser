@@ -32,7 +32,10 @@ class _PreviewState extends State<Preview> {
   /// Where the view is heading while a finger or the mouse is down.
   double _yaw = 0, _pitch = 0, _fov = 80;
   double _startFov = 80, _pinch = 1;
-  double _split = 0.5;
+
+  /// Whether the view turned since the press, and how far the pointer went before it did.
+  bool _turned = false;
+  Offset _pull = Offset.zero;
 
   Session get s => widget.session;
 
@@ -88,6 +91,8 @@ class _PreviewState extends State<Preview> {
     _take();
     _startFov = _fov;
     _pinch = 1;
+    _turned = false;
+    _pull = Offset.zero;
   }
 
   void _update(ScaleUpdateDetails d, Size box, Model m) {
@@ -97,14 +102,20 @@ class _PreviewState extends State<Preview> {
       _pinch = d.scale;
       return;
     }
+    // A hand is never quite still, and a click is no change.
+    _pull += d.focalPointDelta;
+    if (!_turned && d.pointerCount < 2 && _pull.distance < (onPhone ? 8 : 3)) return;
+    _turned = true;
+    final by = _pull;
+    _pull = Offset.zero;
     // The picked spot stays under the finger.
     final per = _fov / box.longestSide;
     final c = math.cos(_pitch * math.pi / 180);
     // Upside down, sideways is the other way around.
-    _yaw -= d.focalPointDelta.dx * per / (c < 0 ? math.min(-0.25, c) : math.max(0.25, c));
+    _yaw -= by.dx * per / (c < 0 ? math.min(-0.25, c) : math.max(0.25, c));
     // A 360 view goes on over the top and comes down the other side.
     final far = m.is360 ? 720.0 : 90.0;
-    _pitch = (_pitch + d.focalPointDelta.dy * per).clamp(-far, far);
+    _pitch = (_pitch + by.dy * per).clamp(-far, far);
     if (d.scale != 1) _fov = (_startFov / d.scale).clamp(2, 170);
     s.look(_yaw, _pitch, _fov);
   }
@@ -153,7 +164,7 @@ class _PreviewState extends State<Preview> {
                       onScaleStart: _start,
                       onScaleUpdate: (d) => _update(d, box, m),
                       onScaleEnd: (_) {
-                        if (!s.following.value) s.lookEnded();
+                        if (_turned && !s.following.value) s.lookEnded();
                       },
                       child: ColoredBox(
                         color: Colors.black,
@@ -226,8 +237,9 @@ class _PreviewState extends State<Preview> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onPanUpdate: (d) {
-          _split = (at + (down ? d.delta.dy / box.height : d.delta.dx / box.width)).clamp(0.02, 0.98);
-          s.setCompare({...s.compare, 'at': _split});
+          // From where it is by now: several moves can come before it is drawn again.
+          final now = num_(s.compare['at'], 0.5);
+          s.setCompare({...s.compare, 'at': (now + (down ? d.delta.dy / box.height : d.delta.dx / box.width)).clamp(0.02, 0.98)});
         },
         child: Center(
           child: Container(

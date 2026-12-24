@@ -703,7 +703,7 @@ class _TakeCard extends StatelessWidget {
     'add': 'Adds its turning to the moves below, from nothing at its start.',
   };
 
-  void _set(Json v) => s.run('take', {'id': t.id, ...v});
+  void _set(Json v) => s.tune(t.id, v);
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1515,7 +1515,7 @@ class _Look extends StatelessWidget {
           ColourHistogram(s, l),
           const SizedBox(height: 8),
           // Auto is worked out from the photos; the others are fixed looks.
-          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look')),
+          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]})),
           const SizedBox(height: 4),
           dial('Exposure', 'exposure', 3),
           dial('Contrast', 'contrast', 1),
@@ -2162,7 +2162,7 @@ class _Mount extends StatelessWidget {
         runSpacing: 6,
         children: [
           SmallButton(drawn ? 'Change the outline' : 'Draw the outline', () => s.startOutline(), icon: Icons.draw_outlined),
-          if (corners > 0) SmallButton('Remove the outline', () => set({'mount_outline': <Object>[]}, 'outline')),
+          if (corners > 0) SmallButton('Remove the outline', () => set({'mount_outline': <Object>[]})),
         ],
       ),
       const SizedBox(height: 6),

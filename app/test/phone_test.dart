@@ -10,6 +10,7 @@ import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
 import 'package:opentimelapser/point_card.dart';
 import 'package:opentimelapser/preview.dart';
+import 'package:opentimelapser/session.dart' show num_;
 import 'package:opentimelapser/timeline.dart';
 
 import 'fake.dart';
@@ -280,6 +281,74 @@ void main() {
     await a.up();
     await b.up();
     await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('two fingers leave the playhead where it is, one brings it along', (t) async {
+    await start(t);
+    final a = await t.startGesture(inLanes(t, 20, 40));
+    final b = await t.startGesture(inLanes(t, 40, 40), pointer: 9);
+    await b.moveBy(const Offset(60, 0));
+    await a.up();
+    await b.up();
+    await t.pump();
+    expect(e.made('seek_photo'), isEmpty);
+    await t.tapAt(inLanes(t, 30, 40));
+    expect(num_(e.made('seek_photo').single['f']), closeTo(30, 0.6));
+    final c = await t.startGesture(inLanes(t, 30, 5));
+    await c.moveBy(const Offset(3, 0));
+    expect(e.made('seek_photo'), hasLength(1));
+    await c.moveBy(const Offset(40, 0));
+    expect(e.made('seek_photo'), hasLength(2));
+    await c.up();
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('a swipe back from the edge of the screen does not cut off the end', (t) async {
+    await start(t);
+    final edge = Offset(t.getRect(find.byType(TimelineView)).right - 4, inLanes(t, 0, 40).dy);
+    // The system takes the finger away once it is sure of the swipe.
+    var g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-6, 0));
+    await g.cancel();
+    expect(e.made('edit'), isEmpty);
+    g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-60, 0));
+    await t.pump(const Duration(milliseconds: 20));
+    expect((e.edit['section'] as List).last, lessThan(90));
+    await g.cancel();
+    expect(e.edit['section'], [0, 100]);
+    // Nor does a second finger keep what the first one had begun.
+    g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-60, 0));
+    final h = await t.startGesture(inLanes(t, 40, 40), pointer: 9);
+    expect(e.edit['section'], [0, 100]);
+    await g.up();
+    await h.up();
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('a point moved slowly does not open its menu', (t) async {
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 20.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 1.0},
+      ],
+    };
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    final g = await t.startGesture(inLanes(t, 20, 22 + 54 + 25));
+    await g.moveBy(const Offset(12, 0));
+    await t.pump(const Duration(milliseconds: 700));
+    expect(find.text('Remove'), findsNothing);
+    // It is still held.
+    await g.moveBy(const Offset(40, 0));
+    await g.up();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(num_(((e.edit['speed'] as Map)['points'] as List).first['f']), closeTo(lanesOf(t).photoAt(lanesOf(t).xOf(20) + 52), 0.6));
+    expect(e.made('settle'), hasLength(1));
   });
 
   testWidgets('Back closes the photo manager, then the project', (t) async {
