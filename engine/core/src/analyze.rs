@@ -91,15 +91,23 @@ fn median(v: &mut [f32]) -> f32 {
     *v.select_nth_unstable_by(m, f32::total_cmp).1
 }
 
-/// The eight nearest usable frames, not counting the frame itself. Near the ends the
-/// window slides inwards, so the first and last frames are judged like any other.
-fn neighbours(s: &[FrameStats], i: usize) -> Vec<usize> {
-    let near = |it: &mut dyn Iterator<Item = usize>, n: usize| it.filter(|&j| s[j].ok).take(n).collect::<Vec<_>>();
-    let before = near(&mut (0..i).rev(), 8);
-    let after = near(&mut (i + 1..s.len()), 8);
-    let b = before.len().min(8 - after.len().min(4));
-    let a = after.len().min(8 - b);
-    before[..b].iter().chain(&after[..a]).copied().collect()
+/// How bright the eight nearest usable frames are, not counting the frame itself, and how many
+/// there are. Near the ends the window slides inwards, so the first and last frames are judged like
+/// any other.
+fn neighbours(s: &[FrameStats], i: usize) -> ([f32; 8], usize) {
+    let near = |all: &mut dyn Iterator<Item = usize>| {
+        let (mut v, mut n) = ([0.0; 8], 0);
+        for j in all.filter(|&j| s[j].ok).take(8) {
+            v[n] = s[j].luma;
+            n += 1;
+        }
+        (v, n)
+    };
+    let ((mut v, before), (next, after)) = (near(&mut (0..i).rev()), near(&mut (i + 1..s.len())));
+    let b = before.min(8 - after.min(4));
+    let a = after.min(8 - b);
+    v[b..b + a].copy_from_slice(&next[..a]);
+    (v, b + a)
 }
 
 /// `threshold` is a fraction: 0.15 flags jumps of 15%.
@@ -109,8 +117,9 @@ pub fn judge(s: &[FrameStats], m: &[Option<Match>], threshold: f32) -> Vec<Verdi
             if !s[i].ok {
                 return Verdict::Out { reason: Reason::Unreadable };
             }
-            let mut near: Vec<f32> = neighbours(s, i).iter().map(|&j| s[j].luma).collect();
-            let typical = median(&mut near);
+            let (mut near, n) = neighbours(s, i);
+            let near = &mut near[..n];
+            let typical = median(near);
             if near.len() >= 2 {
                 if s[i].luma < 12.0 && s[i].luma < typical * 0.4 {
                     return Verdict::Out { reason: Reason::Black };
@@ -206,97 +215,195 @@ pub fn gains(s: &[FrameStats], used: &[bool], preset: LightPreset, strength: f32
 
 /// The two steps on their own, as factors per frame: flicker and trend. For showing how it works.
 pub fn light_steps(s: &[FrameStats], used: &[bool], r: &LightRecipe) -> (Vec<f32>, Vec<f32>) {
-    let (g, extra) = steps(s, used, r);
-    (g.iter().map(|g| g[1]).collect(), extra)
+    let l = Light::of(s, used, r);
+    (l.flicker.iter().map(|g| g[1]).collect(), l.trend)
 }
 
 pub fn gains_with(s: &[FrameStats], used: &[bool], r: &LightRecipe, strength: f32) -> Vec<[f32; 3]> {
-    let (g, extra) = steps(s, used, r);
-    let limit = r.limit.clamp(1.0, 8.0);
-    g.iter()
-        .zip(extra)
-        .map(|(g, e)| {
-            let g = if r.colour { *g } else { [g[1]; 3] };
-            g.map(|v| (v * e).clamp(1.0 / limit, limit).powf(strength.clamp(0.0, 1.0)))
-        })
-        .collect()
+    Light::of(s, used, r).gains(r, strength)
 }
 
-fn steps(s: &[FrameStats], used: &[bool], r: &LightRecipe) -> (Vec<[f32; 3]>, Vec<f32>) {
-    let n = s.len();
-    if n == 0 {
-        return (vec![], vec![]);
-    }
+/// Rows of cells a recipe measures.
+fn band(r: &LightRecipe) -> Vec<usize> {
     let (lo, hi) = (r.from.min(r.to), r.from.max(r.to));
-    let mut rows: Vec<usize> = (0..CELLS_Y).filter(|&y| (lo..=hi).contains(&row_lat(y).0)).collect();
-    if rows.is_empty() {
-        // A band thinner than a row still measures the nearest row.
-        let mid = (lo + hi) / 2.0;
-        rows = (0..CELLS_Y).min_by(|&a, &b| (row_lat(a).0 - mid).abs().total_cmp(&(row_lat(b).0 - mid).abs())).into_iter().collect();
+    let rows: Vec<usize> = (0..CELLS_Y).filter(|&y| (lo..=hi).contains(&row_lat(y).0)).collect();
+    if !rows.is_empty() {
+        return rows;
     }
-    let half = r.window.clamp(1, 60) as usize;
-    let cells: Vec<usize> = rows.iter().flat_map(|y| y * CELLS_X..(y + 1) * CELLS_X).collect();
-    let valid = |j: usize| s[j].ok && used[j];
+    // A band thinner than a row still measures the nearest row.
+    let mid = (lo + hi) / 2.0;
+    (0..CELLS_Y).min_by(|&a, &b| (row_lat(a).0 - mid).abs().total_cmp(&(row_lat(b).0 - mid).abs())).into_iter().collect()
+}
 
-    // Step 1: compare each cell with its own recent past and future, then take the middle
-    // opinion of all cells. A headlight on part of the ground is outvoted.
-    let g: Vec<[f32; 3]> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            if !s[i].ok {
-                return [1.0; 3];
+/// The two steps of the light, before its limit and strength. Kept from one edit to the next, only
+/// photos near a change are worked out again: on a long night this is most of what an edit costs.
+#[derive(Clone, Debug, Default)]
+pub struct Light {
+    rows: Vec<usize>,
+    /// Photos compared with on each side.
+    half: usize,
+    aim: (Trend, f32),
+    /// What each photo was: readable, one that may set the level, and its brightness.
+    was: Vec<(bool, bool, f32)>,
+    /// Step 1, a factor for each colour.
+    pub flicker: Vec<[f32; 3]>,
+    /// How bright each photo is after step 1, as a logarithm. NaN until it is asked for.
+    level: Vec<f32>,
+    /// Step 2.
+    pub trend: Vec<f32>,
+}
+
+impl Light {
+    /// `calm` marks the photos that may set the level. The others only follow it.
+    pub fn of(s: &[FrameStats], calm: &[bool], r: &LightRecipe) -> Light {
+        let mut l = Light::default();
+        l.update(s, calm, r);
+        l
+    }
+
+    fn half(r: &LightRecipe) -> usize {
+        r.window.clamp(1, 60) as usize
+    }
+    fn aim(r: &LightRecipe) -> (Trend, f32) {
+        (r.trend, if r.trend == Trend::Follow { r.follow.clamp(1.0, 500.0) } else { 0.0 })
+    }
+    fn now<'a>(s: &'a [FrameStats], calm: &'a [bool]) -> impl Iterator<Item = (bool, bool, f32)> + 'a {
+        s.iter().zip(calm).map(|(s, c)| (s.ok, *c, s.luma))
+    }
+
+    /// Whether nothing would be worked out anew for these photos and this recipe.
+    pub fn fits(&self, s: &[FrameStats], calm: &[bool], r: &LightRecipe) -> bool {
+        self.half == Self::half(r) && self.aim == Self::aim(r) && self.was.len() == s.len() && Self::now(s, calm).eq(self.was.iter().copied()) && self.rows == band(r)
+    }
+
+    pub fn update(&mut self, s: &[FrameStats], calm: &[bool], r: &LightRecipe) {
+        let (rows, half, n) = (band(r), Self::half(r), s.len());
+        if (&self.rows, self.half) != (&rows, half) {
+            *self = Light { rows, half, ..Default::default() };
+        }
+        let cells: Vec<usize> = self.rows.iter().flat_map(|y| y * CELLS_X..(y + 1) * CELLS_X).collect();
+        let now: Vec<(bool, bool, f32)> = Self::now(s, calm).collect();
+        let valid: Vec<bool> = now.iter().map(|w| w.0 && w.1).collect();
+
+        // A photo is stale when one that it is compared with came, went or is another now.
+        let mut stale = vec![false; n];
+        let changed: Vec<usize> = (0..n.max(self.was.len())).filter(|&j| now.get(j) != self.was.get(j)).collect();
+        for &j in &changed {
+            stale[j.saturating_sub(half).min(n)..(j + half + 1).min(n)].fill(true);
+        }
+        self.flicker.resize(n, [1.0; 3]);
+        self.level.resize(n, f32::NAN);
+        // Some at a time, for all cores, and as many as share most of what they are compared with.
+        let mut runs: Vec<std::ops::Range<usize>> = vec![];
+        for i in (0..n).filter(|i| stale[*i]) {
+            match runs.last_mut().filter(|r| r.end == i && r.len() < 64) {
+                Some(r) => r.end += 1,
+                None => runs.push(i..i + 1),
             }
-            let near: Vec<usize> = (i.saturating_sub(half)..(i + half + 1).min(n)).filter(|&j| valid(j)).collect();
-            if near.len() < 3 {
-                return [1.0; 3];
+        }
+        for (run, g) in runs.par_iter().map(|r| (r.clone(), flicker(s, &valid, &cells, half, r.clone()))).collect::<Vec<_>>() {
+            self.level[run.clone()].fill(f32::NAN);
+            self.flicker[run].copy_from_slice(&g);
+        }
+
+        // Step 2: for some scenes also steer the slower trend.
+        let aim = Self::aim(r);
+        if !changed.is_empty() || self.aim != aim {
+            self.trend = vec![1.0; n];
+            if r.trend != Trend::None {
+                let g = &self.flicker;
+                self.level.par_iter_mut().enumerate().filter(|(i, l)| s[*i].ok && l.is_nan()).for_each(|(i, l)| {
+                    let mut v: Vec<f32> = cells.iter().map(|&k| luma(&s[i].cells[k])).collect();
+                    *l = (median(&mut v).max(0.5) * (g[i][0] + 2.0 * g[i][1] + g[i][2]) / 4.0).ln();
+                });
+                self.trend = steer(&self.level, &valid, aim);
             }
-            let mut out = [1.0; 3];
-            for c in 0..3 {
-                let mut r: Vec<f32> = cells
-                    .iter()
-                    .filter_map(|&k| {
-                        let mut t: Vec<f32> = near.iter().map(|&j| s[j].cells[k][c]).collect();
-                        let m = median(&mut t);
-                        (m > 3.0 && s[i].cells[k][c] > 1.5).then(|| m / s[i].cells[k][c])
-                    })
-                    .collect();
-                if r.len() >= 8 {
-                    out[c] = median(&mut r);
+        }
+        (self.was, self.aim) = (now, aim);
+    }
+
+    /// Both steps in one factor per colour, held within the limit and as strong as asked for.
+    pub fn gains(&self, r: &LightRecipe, strength: f32) -> Vec<[f32; 3]> {
+        let (limit, strength) = (r.limit.clamp(1.0, 8.0), strength.clamp(0.0, 1.0));
+        self.flicker
+            .iter()
+            .zip(&self.trend)
+            .map(|(g, e)| {
+                let g = if r.colour { *g } else { [g[1]; 3] };
+                g.map(|v| (v * e).clamp(1.0 / limit, limit)).map(|v| if strength == 1.0 { v } else { v.powf(strength) })
+            })
+            .collect()
+    }
+}
+
+/// Step 1 for the photos of `run`: compare each cell with its own recent past and future, then take
+/// the middle opinion of all cells. A headlight on part of the ground is outvoted.
+fn flicker(s: &[FrameStats], valid: &[bool], cells: &[usize], half: usize, run: std::ops::Range<usize>) -> Vec<[f32; 3]> {
+    let all = run.start.saturating_sub(half)..(run.end + half).min(s.len());
+    let wide = all.len();
+    let mut out = vec![[1.0; 3]; run.len()];
+    let mut votes: Vec<Vec<f32>> = vec![Vec::with_capacity(cells.len()); run.len()];
+    // One colour of each cell over the photos, side by side.
+    let mut lines = vec![0.0; cells.len() * wide];
+    let mut near: Vec<f32> = Vec::with_capacity(2 * half + 1);
+    for c in 0..3 {
+        for j in all.clone().filter(|&j| s[j].ok) {
+            for (line, &k) in lines.chunks_exact_mut(wide).zip(cells) {
+                line[j - all.start] = s[j].cells[k][c];
+            }
+        }
+        for line in lines.chunks_exact(wide) {
+            let at = |j: usize| line[j - all.start];
+            // Those around the photo that may set the level, sorted, moving on photo by photo.
+            near.clear();
+            near.extend((all.start..(run.start + half).min(all.end)).filter(|&j| valid[j]).map(at));
+            near.sort_unstable_by(f32::total_cmp);
+            for i in run.clone() {
+                if let Some(j) = i.checked_sub(half + 1).filter(|&j| j >= all.start && valid[j]) {
+                    near.remove(near.partition_point(|v| *v < at(j)));
                 }
-            }
-            out
-        })
-        .collect();
-
-    // Step 2: for some scenes also steer the slower trend.
-    let level = |i: usize| {
-        let mut v: Vec<f32> = cells.iter().map(|&k| luma(&s[i].cells[k])).collect();
-        median(&mut v).max(0.5) * (g[i][0] + 2.0 * g[i][1] + g[i][2]) / 4.0
-    };
-    let mut extra = vec![1.0; n];
-    if r.trend != Trend::None {
-        let l: Vec<Option<f32>> = (0..n).map(|i| valid(i).then(|| level(i).ln())).collect();
-        let overall = median(&mut l.iter().flatten().copied().collect::<Vec<_>>());
-        let sigma = r.follow.clamp(1.0, 500.0);
-        let reach = (sigma * 2.5).ceil() as usize;
-        let target = |i: usize| match r.trend {
-            Trend::Level => overall,
-            _ => {
-                let (mut a, mut w) = (0.0, 1e-6);
-                for j in i.saturating_sub(reach)..(i + reach + 1).min(n) {
-                    if let Some(v) = l[j] {
-                        let d = (j as f32 - i as f32) / sigma;
-                        let k = (-0.5 * d * d).exp();
-                        a += v * k;
-                        w += k;
+                if i + half < all.end && valid[i + half] {
+                    near.insert(near.partition_point(|v| *v < at(i + half)), at(i + half));
+                }
+                if s[i].ok && near.len() >= 3 {
+                    let m = near[near.len() / 2];
+                    if m > 3.0 && at(i) > 1.5 {
+                        votes[i - run.start].push(m / at(i));
                     }
                 }
-                a / w
             }
-        };
-        extra = (0..n).map(|i| l[i].map_or(1.0, |v| (target(i) - v).exp())).collect();
+        }
+        for (v, o) in votes.iter_mut().zip(&mut out) {
+            if v.len() >= 8 {
+                o[c] = median(v);
+            }
+            v.clear();
+        }
     }
-    (g, extra)
+    out
+}
+
+/// Step 2: the factor that takes each photo from its own level to where the light is going there.
+/// Photos that do not set the trend follow it too, or they would flash between the others.
+fn steer(level: &[f32], valid: &[bool], (trend, sigma): (Trend, f32)) -> Vec<f32> {
+    let n = level.len();
+    let overall = median(&mut (0..n).filter(|i| valid[*i]).map(|i| level[i]).collect::<Vec<_>>());
+    let any = valid.contains(&true);
+    let reach = (sigma * 2.5).ceil() as usize;
+    let share: Vec<f32> = (0..=reach).map(|d| d as f32 / sigma).map(|d| (-0.5 * d * d).exp()).collect();
+    let target = |i: usize| {
+        if trend == Trend::Level {
+            return any.then_some(overall);
+        }
+        let (mut a, mut w) = (0.0, 1e-6);
+        for j in (i.saturating_sub(reach)..(i + reach + 1).min(n)).filter(|j| valid[*j]) {
+            a += level[j] * share[i.abs_diff(j)];
+            w += share[i.abs_diff(j)];
+        }
+        (w > 1e-6).then(|| a / w)
+    };
+    // Where none is near that sets the trend, a photo stays as step 1 left it.
+    (0..n).into_par_iter().map(|i| target(i).filter(|_| !level[i].is_nan()).map_or(1.0, |t| (t - level[i]).exp())).collect()
 }
 
 #[cfg(test)]
@@ -395,11 +502,106 @@ mod tests {
     }
 
     #[test]
+    fn photos_that_do_not_set_the_light_follow_it() {
+        // The light wanders, and photo 30 is under a cloud, so it is not one of those that count.
+        let light = |i: usize| (1.0 + 0.3 * (i as f32 / 9.0).sin()) * if i == 30 { 0.75 } else { 1.0 };
+        let s: Vec<FrameStats> = (0..60).map(|i| shot(light(i), 1.0, vec![])).collect();
+        let mut used = all(60);
+        used[30] = false;
+        for p in [LightPreset::Site, LightPreset::Sunset] {
+            let g = gains(&s, &used, p, 1.0);
+            let l = |i: usize| s[i].ground * g[i][1];
+            assert!((l(30) / ((l(29) + l(31)) / 2.0) - 1.0).abs() < 0.03, "{p:?}: {} {} {}", l(29), l(30), l(31));
+        }
+        // With none to go by, all of them stay as they are.
+        assert!(gains(&s, &vec![false; 60], LightPreset::Sunset, 1.0).iter().all(|g| *g == [1.0; 3]));
+    }
+
+    #[test]
     fn building_site_is_level() {
         let s: Vec<FrameStats> = (0..40).map(|i| shot(0.8 + 0.4 * ((i / 10) % 2) as f32, 1.0, vec![])).collect();
         let g = gains(&s, &all(40), LightPreset::Site, 1.0);
         let l: Vec<f32> = (0..40).map(|i| s[i].luma * g[i][1]).collect();
         assert!(l.iter().all(|v| (v / l[0] - 1.0).abs() < 0.06), "{l:?}");
+    }
+
+    /// Step 1 and 2 said plainly, for one photo after the other.
+    fn plainly(s: &[FrameStats], calm: &[bool], r: &LightRecipe) -> (Vec<[f32; 3]>, Vec<f32>) {
+        let (n, half) = (s.len(), r.window as usize);
+        let cells: Vec<usize> = (0..512).filter(|k| (r.from..=r.to).contains(&row_lat(k / 32).0)).collect();
+        let around = |i: usize, by: usize| (i.saturating_sub(by)..(i + by + 1).min(n)).filter(|&j| s[j].ok && calm[j]).collect::<Vec<_>>();
+        let one = |i: usize, c: usize| {
+            let near = around(i, half);
+            let ratio = |k: &usize| {
+                let m = median(&mut near.iter().map(|&j| s[j].cells[*k][c]).collect::<Vec<_>>());
+                (m > 3.0 && s[i].cells[*k][c] > 1.5).then(|| m / s[i].cells[*k][c])
+            };
+            let mut all: Vec<f32> = if s[i].ok && near.len() >= 3 { cells.iter().filter_map(ratio).collect() } else { vec![] };
+            if all.len() >= 8 { median(&mut all) } else { 1.0 }
+        };
+        let g: Vec<[f32; 3]> = (0..n).map(|i| [0, 1, 2].map(|c| one(i, c))).collect();
+        let level = |i: usize| (median(&mut cells.iter().map(|&k| luma(&s[i].cells[k])).collect::<Vec<_>>()).max(0.5) * (g[i][0] + 2.0 * g[i][1] + g[i][2]) / 4.0).ln();
+        let trend = (0..n).map(|i| {
+            let near = around(i, if r.trend == Trend::Level { n } else { (r.follow * 2.5).ceil() as usize });
+            if r.trend == Trend::None || !s[i].ok || near.is_empty() {
+                return 1.0;
+            }
+            let k = |j: usize| (-0.5 * ((j as f32 - i as f32) / r.follow).powi(2)).exp();
+            let to = match r.trend {
+                Trend::Level => median(&mut near.iter().map(|&j| level(j)).collect::<Vec<_>>()),
+                _ => near.iter().map(|&j| level(j) * k(j)).sum::<f32>() / near.iter().map(|&j| k(j)).sum::<f32>(),
+            };
+            (to - level(i)).exp()
+        });
+        (g.clone(), trend.collect())
+    }
+
+    #[test]
+    fn light_kept_from_edit_to_edit_is_as_from_the_start() {
+        let mut seed = 7u32;
+        let mut dice = move |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % n
+        };
+        let mut photo = |i: usize| FrameStats { ok: dice(15) > 0, luma: i as f32 + dice(1000) as f32 / 1000.0, cells: (0..512).map(|_| [dice(90) as f32, dice(60) as f32 + 0.5, dice(200) as f32]).collect(), ..Default::default() };
+        let mut s: Vec<FrameStats> = (0..90).map(&mut photo).collect();
+        s.iter_mut().filter(|s| !s.ok).for_each(|s| s.cells.clear());
+        let mut calm = all(90);
+        let mut r = LightRecipe::default();
+        let mut kept = Light::default();
+        for (k, step) in ["", "out", "more photos", "trend", "out", "level", "back", "window", "out", "band", "more photos", "follow", "none"].into_iter().enumerate() {
+            match step {
+                "out" => [k * 7, k * 7 + 1, 80 - k].into_iter().for_each(|i| calm[i] = false),
+                "back" => calm.fill(true),
+                "more photos" => {
+                    s.extend((0..80).map(|i| FrameStats { luma: 500.0 + (k * 100 + i) as f32, ..s[i % 40].clone() }).collect::<Vec<_>>());
+                    calm.resize(s.len(), true);
+                }
+                "trend" => (r.trend, r.follow) = (Trend::Follow, 6.0),
+                "level" => r.trend = Trend::Level,
+                "window" => r.window = 17,
+                "band" => (r.from, r.to) = (-90.0, 90.0),
+                "follow" => (r.trend, r.follow) = (Trend::Follow, 40.0),
+                "none" => r.trend = Trend::None,
+                _ => {}
+            }
+            assert!(!kept.fits(&s, &calm, &r), "{step}");
+            kept.update(&s, &calm, &r);
+            assert!(kept.fits(&s, &calm, &r));
+            let (flicker, trend) = plainly(&s, &calm, &r);
+            assert_eq!(kept.flicker, flicker, "{step}");
+            let far = kept.trend.iter().zip(&trend).map(|(a, b)| (a / b - 1.0).abs()).fold(0.0, f32::max);
+            assert!(far < 1e-4, "{step}: {far}");
+            // Only photos near the change were asked for again.
+            if step == "out" {
+                let mut spoilt = kept.clone();
+                spoilt.flicker[60] = [9.0; 3];
+                calm[20] = !calm[20];
+                spoilt.update(&s, &calm, &r);
+                assert_eq!(spoilt.flicker[60], [9.0; 3], "photo 60 has nothing to do with photo 20");
+                calm[20] = !calm[20];
+            }
+        }
     }
 
     #[test]
