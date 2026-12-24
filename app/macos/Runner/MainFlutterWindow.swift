@@ -110,15 +110,19 @@ class PreviewTexture: NSObject, FlutterTexture {
 /// opentimelapser/drop: "over" while some are held above the window, "drop" with their paths.
 class WindowEvents: NSObject, NSWindowDelegate, NSDraggingDestination {
   private let drop: FlutterMethodChannel
+  private var pressed = Date.distantPast
 
   init(_ messenger: FlutterBinaryMessenger) {
     drop = FlutterMethodChannel(name: "opentimelapser/drop", binaryMessenger: messenger)
     super.init()
   }
 
-  /// The app may ask before it ends, and needs its window for that.
+  /// The app may ask before it ends, and needs its window for that. A second request ends it
+  /// unasked, so a double press counts as one.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
-    NSApp.terminate(nil)
+    let last = pressed
+    pressed = Date()
+    if pressed.timeIntervalSince(last) > 2 { NSApp.terminate(nil) }
     return false
   }
 
