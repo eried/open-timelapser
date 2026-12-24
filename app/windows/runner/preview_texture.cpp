@@ -3,6 +3,9 @@
 #include <dxgi.h>
 #include <flutter/standard_method_codec.h>
 
+#include <chrono>
+#include <future>
+
 PreviewTexture::PreviewTexture(flutter::PluginRegistrarWindows* registrar)
     : textures_(registrar->texture_registrar()) {
   library_ = ::LoadLibraryW(L"otl.dll");
@@ -33,7 +36,13 @@ PreviewTexture::PreviewTexture(flutter::PluginRegistrarWindows* registrar)
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
             [this](size_t, size_t) -> const FlutterDesktopGpuSurfaceDescriptor* {
               std::lock_guard<std::mutex> hold(lock_);
-              return surface_.handle ? &surface_ : nullptr;
+              if (!surface_.handle) {
+                return nullptr;
+              }
+              // Read after the lock is let go, while the next picture may
+              // already come, so handle and size are kept together here.
+              shown_ = surface_;
+              return &shown_;
             }));
   } else {
     texture_ =
@@ -79,7 +88,11 @@ PreviewTexture::~PreviewTexture() {
   if (set_screen_) {
     set_screen_(nullptr, nullptr, 0);
   }
-  textures_->UnregisterTexture(id_, nullptr);
+  // Flutter lets go of the texture on the thread that draws, which may ask for
+  // a picture until then.
+  auto gone = std::make_shared<std::promise<void>>();
+  textures_->UnregisterTexture(id_, [gone] { gone->set_value(); });
+  gone->get_future().wait_for(std::chrono::seconds(1));
 }
 
 void PreviewTexture::Picture(void* user, size_t handle, uint32_t w, uint32_t h,
