@@ -8,6 +8,7 @@ pub use pool::{Image, Pool, Upload, Uploads};
 pub use shot::{shot, Compare, Kind, Shot, Trail};
 
 use crate::jpeg::Rgb;
+use crate::overlay::Drawn;
 use crate::project::Projection;
 use crate::rot::{apply, Span, M3, V3};
 use anyhow::{Context, Result};
@@ -445,8 +446,10 @@ pub struct Renderer {
     pub plain: bool,
     /// Trails may be drawn smaller where speed matters more. Set before the first one.
     pub trail_size: (u32, u32),
-    lut: (Option<String>, wgpu::Texture),
-    overlay: (u64, wgpu::Texture),
+    /// Which colour file, its colours, and whether it could be read.
+    lut: (Option<String>, wgpu::Texture, bool),
+    /// What is on it, the picture, and the parts of it that are not clear: left, top, width and height.
+    overlay: (u64, wgpu::Texture, Vec<[u32; 4]>),
     /// The picture of a mount patch: which file, and its width over height (0: none).
     patch: (Option<std::path::PathBuf>, wgpu::Texture, f32),
     empty: wgpu::Texture,
@@ -499,8 +502,8 @@ impl Renderer {
             trail_size: TRAIL_SIZE,
             eager: false,
             plain: false,
-            lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
-            overlay: (0, target(1, 1, F::Rgba8Unorm)),
+            lut: (None, lut_texture(&gpu, 2, &[0.0; 32]), false),
+            overlay: (0, target(1, 1, F::Rgba8Unorm), vec![]),
             patch: (None, target(1, 1, F::Rgba8UnormSrgb), 0.0),
             empty: target(1, 1, F::Rgba8UnormSrgb),
             gpu,
@@ -525,20 +528,23 @@ impl Renderer {
     }
 
     pub fn set_lut(&mut self, path: Option<&str>) -> Result<()> {
-        if self.lut.0.as_deref() != path {
-            let t = match path {
-                None => lut_texture(&self.gpu, 2, &[0.0; 32]),
-                Some(p) => {
-                    let (n, v) = crate::lut::parse(&std::fs::read_to_string(p).with_context(|| format!("The colour file {p} could not be read."))?)?;
-                    lut_texture(&self.gpu, n, &v)
-                }
-            };
-            self.lut = (path.map(str::to_string), t);
+        if self.lut.0.as_deref() == path {
+            return Ok(());
         }
-        Ok(())
+        let read = |p: &str| {
+            let b = std::fs::read(p).with_context(|| format!("The colour file {p} could not be read."))?;
+            // Names in it may have letters from before UTF-8. The numbers don't.
+            crate::lut::parse(&String::from_utf8_lossy(&b))
+        };
+        let (t, r) = match path.map(read) {
+            Some(Ok((n, v))) => (lut_texture(&self.gpu, n, &v), Ok(true)),
+            Some(Err(e)) => (lut_texture(&self.gpu, 2, &[0.0; 32]), Err(e)),
+            None => (lut_texture(&self.gpu, 2, &[0.0; 32]), Ok(false)),
+        };
+        self.lut = (path.map(str::to_string), t, matches!(r, Ok(true)));
+        r.map(|_| ())
     }
 
-    /// Text and other drawings on top, with colour already multiplied by alpha.
     /// Width over height of the patch picture, loading it when it changed. 0 when there is none
     /// or it cannot be read.
     fn patch_aspect(&mut self, p: &shot::Patch) -> f32 {
@@ -554,16 +560,31 @@ impl Renderer {
         self.patch.2
     }
 
-    pub fn set_overlay(&mut self, key: u64, make: impl FnOnce() -> (u32, u32, Vec<u8>)) {
+    /// Text and other drawings on top. `key` names them, so they are made only when they change.
+    pub fn set_overlay<D: Into<Drawn>>(&mut self, key: u64, make: impl FnOnce() -> D) {
         if self.overlay.0 == key {
             return;
         }
-        let (w, h, px) = if key == 0 { (1, 1, vec![0; 4]) } else { make() };
-        if self.overlay.1.width() != w || self.overlay.1.height() != h {
-            self.overlay.1 = self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let d: Drawn = if key == 0 { (1, 1, vec![0; 4]).into() } else { make().into() };
+        if self.overlay.1.width() != d.w || self.overlay.1.height() != d.h {
+            self.overlay.1 = self.gpu.texture(d.w, d.h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            self.overlay.2.clear();
         }
-        self.gpu.queue.write_texture(self.overlay.1.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, self.overlay.1.size());
-        self.overlay.0 = key;
+        let write = |at: [u32; 4], px: &[u8]| {
+            let mut to = self.overlay.1.as_image_copy();
+            to.origin = wgpu::Origin3d { x: at[0], y: at[1], z: 0 };
+            let size = wgpu::Extent3d { width: at[2], height: at[3], depth_or_array_layers: 1 };
+            self.gpu.queue.write_texture(to, px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(at[2] * 4), rows_per_image: None }, size);
+        };
+        let parts: Vec<[u32; 4]> = d.pieces.iter().map(|p| [p.x, p.y, p.w, p.h]).collect();
+        // What was there before goes, unless the same place is drawn on anyway.
+        for old in self.overlay.2.iter().filter(|o| !parts.contains(o)) {
+            write(*old, &vec![0; (old[2] * old[3] * 4) as usize]);
+        }
+        for (at, p) in parts.iter().zip(&d.pieces) {
+            write(*at, &p.px);
+        }
+        (self.overlay.0, self.overlay.2) = (key, parts);
     }
 
     /// Photos this trail still has to be drawn from.
@@ -740,7 +761,7 @@ impl Renderer {
             size: [w as f32, h as f32, ext[0], ext[1]],
             mode: [s.projection as u32, l.len() as u32, s.compare.mode(), 0],
             look0: [s.look.exposure, s.look.contrast, s.look.saturation, s.look.shadows],
-            look1: [s.look.warmth, s.look.tint, if self.lut.0.is_some() { s.look.lut_amount } else { 0.0 }, lut_size],
+            look1: [s.look.warmth, s.look.tint, if self.lut.2 { s.look.lut_amount } else { 0.0 }, lut_size],
             fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing],
             fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
             fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],

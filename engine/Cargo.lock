@@ -988,6 +988,7 @@ dependencies = [
  "serde_json",
  "symphonia",
  "tempfile",
+ "ttf-parser",
  "tungstenite",
  "wgpu",
  "windows",
