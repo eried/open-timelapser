@@ -1,6 +1,7 @@
 //! Renders a project to a video file.
 
 use crate::audio::{self, RATE};
+use crate::catalog::SetInfo;
 use crate::encode::{self, Codec, Making, Opener, Spec};
 use crate::flow::{self, Flow};
 use crate::ingest::{self, Analysis};
@@ -108,8 +109,9 @@ pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
 }
 
 /// The whole photo `i`. A damaged one is shown from its preview, and why comes along.
-fn whole(f: &Path, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Image, Option<anyhow::Error>)> {
-    let read = || rgba(&std::fs::read(f)?, size);
+fn whole(set: &SetInfo, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Image, Option<anyhow::Error>)> {
+    let f = source(set, cache, i, true);
+    let read = || rgba(&std::fs::read(&f)?, size);
     // A damaged photo may also crash what reads it.
     let e = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) {
         Ok(Ok(p)) => return Ok((p, None)),
@@ -130,8 +132,8 @@ fn whole(f: &Path, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Image, O
 }
 
 /// The same, ready to hand to the GPU.
-fn full(g: &Gpu, up: &Arc<Uploads>, f: &Path, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Upload, Option<anyhow::Error>)> {
-    let (p, why) = whole(f, cache, i, size)?;
+fn full(g: &Gpu, up: &Arc<Uploads>, set: &SetInfo, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Upload, Option<anyhow::Error>)> {
+    let (p, why) = whole(set, cache, i, size)?;
     let mut watch = Watch::new(g);
     let u = up.fill(g, &p);
     watch.look()?;
@@ -144,7 +146,7 @@ pub fn preview_image(cache: &Path, i: usize, size: (u32, u32)) -> Result<Image> 
 }
 
 /// The file for a photo or a made picture: full size, or the preview in the cache.
-pub fn source(set: &crate::catalog::SetInfo, cache: &Path, i: usize, full: bool) -> std::path::PathBuf {
+pub fn source(set: &SetInfo, cache: &Path, i: usize, full: bool) -> std::path::PathBuf {
     match (crate::ai::is_made(i), full) {
         (true, _) => crate::ai::file(cache, i, full),
         (false, true) => set.files[i].path.clone(),
@@ -217,7 +219,7 @@ pub fn picture(gpu: &Arc<Gpu>, p: &Project, a: &Analysis, cache: &Path, ai: bool
             // A few at a time, as each takes a lot of memory until it is on the card.
             for few in ids.chunks(4) {
                 use rayon::prelude::*;
-                let load = |&i: &usize| Ok((i, whole(&source(&p.set, cache, i, true), cache, i, store)?));
+                let load = |&i: &usize| Ok((i, whole(&p.set, cache, i, store)?));
                 for (i, (img, why)) in few.par_iter().map(load).collect::<Result<Vec<_>>>()? {
                     r.photos.put(gpu, i as u64, &img.px, &[]);
                     poor.extend((why.is_some() && !crate::ai::is_made(i)).then_some(i as u32 + 1));
@@ -573,8 +575,8 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, less: usize, cancel: &AtomicBoo
     let mut flows: Ahead<(usize, usize), Flow> = Ahead(HashMap::new());
     let limit = ahead(rayon::current_num_threads(), photo);
     let fetch = |photos: &mut Ahead<_, _>, i: usize| {
-        let (f, c, g, u) = (source(&p.set, cache, i, true), cache.to_path_buf(), gpu.clone(), uploads.clone());
-        photos.start(i, move || full(&g, &u, &f, &c, i, size));
+        let (set, c, g, u) = (p.set.clone(), cache.to_path_buf(), gpu.clone(), uploads.clone());
+        photos.start(i, move || full(&g, &u, &set, &c, i, size));
     };
     // The first photos are made ready while the file is being opened.
     for i in (0..total.min(120)).flat_map(|n| make(&tl, n).frames()) {
