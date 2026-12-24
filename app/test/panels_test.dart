@@ -636,8 +636,9 @@ void main() {
     }
     await t.tap(find.descendant(of: manager, matching: find.text('Compare')));
     await t.pumpAndSettle();
-    expect(find.descendant(of: find.byType(GapExplorer), matching: find.text('Blend')), findsOneWidget);
-    expect(find.text('Fade'), findsNothing);
+    // The one in use may be marked.
+    expect(find.descendant(of: find.byType(GapExplorer), matching: find.textContaining(RegExp('^Blend'))), findsOneWidget);
+    expect(find.textContaining('Fade'), findsNothing);
   });
 
   group('Sliders', () {
