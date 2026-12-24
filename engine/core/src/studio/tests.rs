@@ -87,16 +87,11 @@ impl Rig {
     }
     /// Waits until pictures have come and stopped changing.
     fn still(&self) {
-        let until = Instant::now() + Duration::from_secs(30);
-        let mut seen = u64::MAX;
-        loop {
-            std::thread::sleep(Duration::from_millis(400));
-            let n = self.studio.viewer().status().drawn;
-            if n > 0 && n == seen {
-                return;
-            }
-            seen = n;
+        // Long, as some computers draw all this with the processor.
+        let until = Instant::now() + Duration::from_secs(120);
+        while !self.studio.viewer().rested() {
             assert!(Instant::now() < until, "the preview does not settle");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -1254,7 +1249,8 @@ fn closing_the_app_does_not_wait_for_a_gap_being_looked_at() {
         let begun = Instant::now();
         r.studio.hush();
         look.join().unwrap();
-        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+        // The picture that is being drawn is finished first.
+        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
     });
 }
 

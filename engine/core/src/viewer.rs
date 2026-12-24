@@ -336,6 +336,12 @@ impl Viewer {
             r.map(|r| even(&r))
         })
     }
+    /// Everything asked for is in the picture, and nothing is drawn any more.
+    #[cfg(test)]
+    pub fn rested(&self) -> bool {
+        let s = held(&self.link);
+        s.rested && !s.dirty && !s.fresh
+    }
     /// Draws again, for example because a phone wants to see it.
     pub fn redraw(&self) {
         self.with(|s| s.dirty = true)
@@ -349,11 +355,21 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.with(|s| s.quit = true);
-        if let Some(t) = self.thread.take() {
+        let Some(t) = self.thread.take() else { return };
+        // Usually at once. But a driver can take a minute to get a drawing program ready, and the
+        // window would stand frozen as long. Left behind, it can reach nothing any more.
+        let until = Instant::now() + LONGEST;
+        while !t.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if t.is_finished() {
             let _ = t.join();
         }
     }
 }
+
+/// How long the app waits at its end for the last picture to be finished.
+const LONGEST: Duration = Duration::from_secs(4);
 
 enum Done {
     Photo(u64, usize, Result<Upload>),

@@ -80,10 +80,7 @@ impl Stage {
     }
     /// Waits until everything asked for is in the picture and nothing is drawn any more.
     fn still(&self) {
-        self.wait("the preview to rest", || {
-            let s = held(&self.viewer.link);
-            s.rested && !s.dirty && !s.fresh
-        });
+        self.wait("the preview to rest", || self.viewer.rested());
         let n = self.viewer.status().drawn;
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(self.viewer.status().drawn, n, "it goes on drawing");
@@ -309,6 +306,34 @@ fn the_preview_goes_on_after_the_graphics_card_was_lost() {
     s.wait("a picture on the card as it is now", || s.viewer.status().drawn > before && s.middle() > 110);
     s.still();
     assert!(s.said.lock().unwrap().is_empty(), "nothing the user has to do: {:?}", s.said.lock().unwrap());
+}
+
+/// Takes long over its first picture, as when a driver gets something ready.
+struct Slow(std::sync::mpsc::Sender<()>);
+impl Output for Slow {
+    fn on(&mut self, _: Option<&Arc<Gpu>>) {}
+    fn resize(&mut self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn show(&mut self, _: &mut dyn FnMut(&wgpu::Texture)) -> Result<()> {
+        let _ = self.0.send(());
+        std::thread::sleep(Duration::from_secs(20));
+        Ok(())
+    }
+}
+
+#[test]
+fn the_app_closes_while_a_driver_takes_its_time() {
+    let (tx, rx) = channel();
+    let n = Night::grey(3);
+    let mut s = Stage::new();
+    s.viewer = Viewer::new(Graphics::of(s.gpu.clone()), Box::new(Slow(tx)), STORE, 8, |_| {});
+    s.show(&n, true);
+    s.viewer.size(64, 36);
+    rx.recv_timeout(Duration::from_secs(100)).unwrap();
+    let begun = Instant::now();
+    drop(s);
+    assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
 }
 
 /// What a driver that stops does to the app. It takes the card from every test beside it as well,
