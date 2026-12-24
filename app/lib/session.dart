@@ -165,7 +165,7 @@ class ExportState {
   });
   final bool running, cancelled;
 
-  /// What is being done before the video, if anything.
+  /// What is being done before or after the pictures, if anything.
   final String? note;
   final double progress, left;
   final int item, items;
@@ -346,8 +346,8 @@ class Session extends ChangeNotifier {
       note: note,
     );
     export.value = switch (e['state']) {
-      'preparing' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), note: 'Making AI in-betweens, ${e['done']} of ${e['total']}'),
-      'running' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), left: num_(e['left'])),
+      'preparing' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), note: e['note'] as String? ?? 'Making AI in-betweens, ${e['done']} of ${e['total']}'),
+      'running' => next(progress: num_(e['done']) / math.max(1, num_(e['total'])), left: num_(e['left']), note: e['note'] as String?),
       'done' => next(progress: 1, done: [...o.done, e['report'] as Json]),
       'failed' => next(failed: [...o.failed, e['message'] as String]),
       'cancelled' => next(cancelled: true),
