@@ -19,9 +19,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // Tells the installer and the uninstaller that the app is open.
+  ::CreateMutexW(nullptr, FALSE, L"OpenTimelapser");
+
   // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // plugins, with what dropping files on the window needs.
+  ::OleInitialize(nullptr);
 
   flutter::DartProject project(L"data");
 
@@ -31,9 +34,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
   Win32Window::Size size(1480, 940);
-  if (!window.Create(L"Open Timelapser", origin, size)) {
+  if (!window.Create(L"Open Timelapser", size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
@@ -44,6 +46,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  ::OleUninitialize();
   return EXIT_SUCCESS;
 }
