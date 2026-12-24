@@ -666,22 +666,34 @@ pub(crate) mod tests {
         r
     }
 
+    /// A clip in the flat colours of a log profile, dark parts lifted and bright ones held back, with
+    /// its cover in ordinary ones.
+    fn graded(rig: &Rig) -> [([Rgb; 2], Rgb); 1] {
+        let (mut fish, preview) = crate::synth::fisheye_pair(rig, 1024);
+        for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
+            *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
+        }
+        [(fish, preview)]
+    }
+
     #[test]
     fn a_clip_in_flat_colours_is_lined_up_on_a_cover_in_ordinary_ones() {
         let _lock = crate::test_lock::heavy();
         let t = true_rig();
-        let (mut fish, preview) = crate::synth::fisheye_pair(&t, 1024);
-        // Dark parts lifted and bright ones held back, as a log profile does.
-        for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
-            *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
-        }
-        let seen = [(fish, preview)];
+        let seen = graded(&t);
         let got = fit(seed([&seen[0].0[0], &seen[0].0[1]]), &seen, &AtomicBool::new(false));
-        let levelled = level(tilted(t, [20.0, -30.0, 10.0]), &seen, &AtomicBool::new(false));
-        for (r, most) in [(got, 0.3), (levelled, 0.5)] {
-            for (g, t) in r.lenses.iter().zip(t.lenses) {
-                assert!(apart(g, &t) < most, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
-            }
+        for (g, t) in got.lenses.iter().zip(t.lenses) {
+            assert!(apart(g, &t) < 0.3, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
+        }
+    }
+
+    #[test]
+    fn level_finds_how_the_camera_stood_in_flat_colours_too() {
+        let _lock = crate::test_lock::heavy();
+        let t = tilted(true_rig(), [25.0, -35.0, 10.0]);
+        let got = level(true_rig(), &graded(&t), &AtomicBool::new(false));
+        for (g, t) in got.lenses.iter().zip(t.lenses) {
+            assert!(apart(g, &t) < 0.5, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
         }
     }
 
