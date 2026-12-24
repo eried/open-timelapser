@@ -6,7 +6,7 @@ use crate::ingest::{self, Analysis};
 use crate::jpeg::{self, Rgb};
 use crate::project::{BeatMode, Ease, Key, Music, Pace, Project, Sample, SpeedPoint, SpeedTrack};
 use crate::rot::{apply, Span};
-use crate::timeline::{own_speed, short, speed, track_at, Timeline};
+use crate::timeline::{both, key_at, own_speed, short, speed, speed_between, track_at, Timeline};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -400,6 +400,7 @@ pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
         if i == n - 1 { a } else { a + (b - a) * (u - i as f32).max(0.0) }
     };
     let track = |points| SpeedTrack { enabled: true, steps, points };
+    let ease = if steps { Ease::Block } else { Ease::Smooth };
     // Where photos are left out for good, the next one shown stands far from the last.
     let gaps: Vec<usize> = (0..n - 1).filter(|i| tl.slots[i + 1].pos() - tl.slots[*i].pos() > 1.5).collect();
     let point = |f: f32, speed: f32| SpeedPoint { f, speed, ease: None };
@@ -429,15 +430,25 @@ pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
             let want = (at - t) * rate;
             let now = near[near.len() - 1].speed;
             let (mut lo, mut hi) = (u, u + want * now.max(to) * fastest * 1.05 + 1.0);
-            let mut to_there = track([&near[..], &[point(hi, to)]].concat());
-            let end = to_there.points.len() - 1;
+            // This is asked for more often than anything else, so it is worked out in short: all
+            // but the photo `u` lies in are between the last point and the new one.
+            let (from, end) = ((u, now, now.ln()), to.ln());
+            let first = track_at(&track(near.clone()), u.floor());
+            let in_line = |v: f32| {
+                let mut sum = 0.0;
+                for j in u as usize..v.ceil() as usize {
+                    let x = j as f32;
+                    let lane = if x < u { first } else { speed_between(ease, from, (v, end), x) };
+                    sum += ((x + 1.0).min(v) - x.max(u)) / both(lane, own[j.min(n - 1)]);
+                }
+                sum
+            };
             for _ in 0..18 {
                 let mid = (lo + hi) * 0.5;
-                to_there.points[end].f = mid;
-                if shown(&to_there, &|j| j, u, mid) < want { lo = mid } else { hi = mid }
+                if in_line(mid) < want { lo = mid } else { hi = mid }
             }
             let mut v = (lo + hi) * 0.5;
-            to_there.points[end].f = v;
+            let to_there = track([&near[..], &[point(v, to)]].concat());
             // Across stretches that are left out, the speed is held at both of their edges, which
             // changes how long the way takes. So the end is looked for again with them.
             let crossed = |v: f32| gaps.iter().map(|g| *g as f32).filter(move |g| *g >= u && *g < v);
@@ -507,9 +518,21 @@ pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
                     _ => break,
                 }
             }
+            // Halved three times at once, each way it could go on a core of its own.
             while hi - lo > lo * 2e-5 {
-                let mid = (lo + hi) * 0.5;
-                if lasts(mid) > l { lo = mid } else { hi = mid }
+                let mut ways = vec![(lo, hi)];
+                for k in 0..3 {
+                    let (a, b) = ways[k];
+                    let mid = (a + b) * 0.5;
+                    ways.extend([(a, mid), (mid, b)]);
+                }
+                let longer: Vec<bool> = ways.par_iter().map(|(a, b)| lasts((a + b) * 0.5) > l).collect();
+                let mut k = 0;
+                while k < ways.len() && hi - lo > lo * 2e-5 {
+                    let mid = (lo + hi) * 0.5;
+                    if longer[k] { lo = mid } else { hi = mid }
+                    k = k * 2 + if longer[k] { 2 } else { 1 };
+                }
             }
             (lo + hi) * 0.5
         }
@@ -525,15 +548,15 @@ fn apart(a: &Key, b: &Key, fov: f32) -> f32 {
     (turn / fov).max((a.zoom - b.zoom).abs() * 0.35).max((a.warmth - b.warmth).abs() * 0.5)
 }
 
-/// Keyframes that show what move `id` shows once it is switched off, and leave the rest of the
-/// video as it was: they are made from what the camera does with it and without it. As few as keep
-/// within a hundredth of the picture, each gliding through to the next.
-pub fn take_to_keys(p: &Project, a: &Analysis, id: u32) -> Result<Vec<Key>> {
-    p.takes.iter().find(|t| t.id == id).context("no such take")?.span().context("Nothing is left of this move.")?;
+/// Makes move `id` keyframes and switches it off. The rest of the video stays as it was: they are
+/// made from what the camera does with the move and without it.
+pub fn take_to_keys(p: &mut Project, a: &Analysis, id: u32) -> Result<()> {
+    let k = p.takes.iter().position(|t| t.id == id).context("no such take")?;
+    p.takes[k].span().context("Nothing is left of this move.")?;
     let with = |on: bool| {
         let mut q = p.clone();
         q.light.preset = LightPreset::Off;
-        q.takes.iter_mut().filter(|t| t.id == id).for_each(|t| t.enabled = on);
+        q.takes[k].enabled = on;
         Timeline::build(&q, a)
     };
     let (was, rest) = (with(true)?, with(false)?);
@@ -542,25 +565,54 @@ pub fn take_to_keys(p: &Project, a: &Analysis, id: u32) -> Result<Vec<Key>> {
         let (a, b) = (was.asked(f), rest.without_keys(f));
         (Key { f, yaw: a.yaw - b.yaw, pitch: a.pitch - b.pitch, roll: a.roll - b.roll, zoom: (b.fov / a.fov).log2(), warmth: a.warmth, ..Default::default() }, a.fov)
     };
+    let ((mut bends, mut cuts), more) = (was.corners(), rest.corners());
+    bends.extend(more.0);
+    cuts.extend(more.1);
     let last = (p.set.files.len() - 1) as f32;
-    let ((mut at, mut cuts), (bends, more)) = (was.corners(), rest.corners());
-    at.extend(bends);
-    cuts.extend(more);
-    let mut fixed = at.clone();
     // Every picture of the video counts, where photos are shown for longer than one.
     let per = (crate::export::FPS as f32 / was.rate).ceil().clamp(1.0, 8.0);
-    at.extend((0..=(last * per) as usize).map(|k| k as f32 / per));
-    at.extend(p.keys.iter().map(|k| k.f));
-    // Where the view cuts, one keyframe stays until just before and the next is there at once.
-    let mut holds = vec![];
-    for c in cuts {
-        for (a, b) in [(c - 0.01, c), (c, c + 0.01)] {
-            let ((x, fov), (y, _)) = (want(a), want(b));
-            if a > 0.0 && b < last && apart(&Key { yaw: x.yaw + short(y.yaw - x.yaw), ..y }, &x, fov) > 0.01 {
-                holds.push(a);
-                fixed.extend([a, b]);
-                at.extend([a, b]);
-            }
+    let at = (0..=(last * per) as usize).map(|k| k as f32 / per).collect();
+    let keys = follow(&p.keys, at, bends, cuts, &want, 0.01, Ease::Through).context("Nothing of this move is seen, so it was left as it is.")?;
+
+    // Its own speed goes to the Timing lane, unless a song makes that.
+    if p.takes[k].enabled && p.takes[k].use_speed && !p.music.follow {
+        let mut others = p.takes.clone();
+        others[k].enabled = false;
+        let lane = |f: f32| speed(&p.speed, own_speed(&p.takes, f), f) / own_speed(&others, f);
+        let mut cuts = vec![];
+        for t in p.takes.iter().filter(|t| t.enabled && t.use_speed) {
+            cuts.extend(t.span().into_iter().flat_map(|(a, b)| [a, b]));
+            cuts.extend(t.samples.windows(2).filter(|w| w[0].rate != w[1].rate).map(|w| w[1].f + t.adjust.shift));
+        }
+        // As keyframes that zoom by how much faster it goes.
+        let usual = if p.speed.steps { Ease::Block } else { Ease::Smooth };
+        let old: Vec<Key> = if p.speed.enabled { p.speed.points.iter().map(|q| Key { f: q.f, zoom: q.speed.log2(), ease: Some(q.ease.unwrap_or(usual)), ..Default::default() }).collect() } else { vec![] };
+        let want = |f: f32| (Key { f, zoom: lane(f).log2(), ..Default::default() }, 80.0);
+        if let Some(v) = follow(&old, (0..=last as usize).map(|k| k as f32).collect(), vec![], cuts, &want, 0.003, Ease::Linear) {
+            p.speed.points = v.into_iter().map(|k| SpeedPoint { f: k.f, speed: k.zoom.exp2(), ease: k.ease.filter(|e| *e != usual) }).collect();
+            p.speed.enabled = true;
+        }
+    }
+    p.keys = keys;
+    p.takes[k].enabled = false;
+    Ok(())
+}
+
+/// Keyframes `old`, changed so that they give what is `want`ed at all these photos, within `near` of
+/// it, with as few new ones as will do, each going on to the next as `ease` says. The way bends at
+/// `bends` and may jump at `cuts`. None when the old ones do it already.
+fn follow(old: &[Key], mut at: Vec<f32>, bends: Vec<f32>, cuts: Vec<f32>, want: &dyn Fn(f32) -> (Key, f32), near: f32, ease: Ease) -> Option<Vec<Key>> {
+    let last = at.iter().copied().fold(0.0, f32::max);
+    at.extend(old.iter().map(|k| k.f));
+    at.extend(&bends);
+    let (mut fixed, mut holds) = (bends, vec![]);
+    // Where it jumps, one keyframe stays until just before and the next is there at once.
+    for (a, b) in cuts.into_iter().flat_map(|c| [(c - 0.01, c), (c, c + 0.01)]) {
+        let ((x, fov), (y, _)) = (want(a), want(b));
+        if a > 0.0 && b < last && apart(&Key { yaw: x.yaw + short(y.yaw - x.yaw), roll: x.roll + short(y.roll - x.roll), ..y }, &x, fov) > near {
+            holds.push(a);
+            fixed.extend([a, b]);
+            at.extend([a, b]);
         }
     }
     at.retain(|f| (0.0..=last).contains(f));
@@ -574,54 +626,52 @@ pub fn take_to_keys(p: &Project, a: &Analysis, id: u32) -> Result<Vec<Key>> {
         (k.yaw, k.roll) = (yaw, roll);
     }
 
-    // The part that has to change, with the ways between keyframes that it touches.
+    // The part that has to change, with the ways between old keyframes that it touches.
     let other = |w: &(Key, f32)| {
-        let old = crate::timeline::key_at(&p.keys, w.0.f).unwrap_or_default();
-        apart(&Key { yaw: old.yaw + short(w.0.yaw - old.yaw), ..w.0.clone() }, &old, w.1) > 0.001
+        let k = key_at(old, w.0.f).unwrap_or_default();
+        apart(&Key { yaw: k.yaw + short(w.0.yaw - k.yaw), roll: k.roll + short(w.0.roll - k.roll), ..w.0.clone() }, &k, w.1) > near * 0.1
     };
-    let (Some(from), Some(to)) = (want.iter().position(other), want.iter().rposition(other)) else {
-        bail!("Nothing of this move is seen, so it was left as it is.");
-    };
+    let (from, to) = (want.iter().position(other)?, want.iter().rposition(other)?);
     let (from, to) = (from.saturating_sub(1), (to + 1).min(want.len() - 1));
-    let mut before = p.keys.iter().rposition(|k| k.f <= at[from]);
-    let mut after = p.keys.iter().position(|k| k.f >= at[to]);
+    let mut before = old.iter().rposition(|k| k.f <= at[from]);
+    let mut after = old.iter().position(|k| k.f >= at[to]);
     // Ways that glide through a keyframe bend with the ways beside them.
-    let glides = |k: usize| p.keys[k].ease == Some(Ease::Through);
+    let glides = |k: usize| old[k].ease == Some(Ease::Through);
     while let Some(k) = before.filter(|k| *k > 0 && glides(k - 1)) {
         before = Some(k - 1);
     }
-    while let Some(k) = after.filter(|k| k + 1 < p.keys.len() && glides(*k)) {
+    while let Some(k) = after.filter(|k| k + 1 < old.len() && glides(*k)) {
         after = Some(k + 1);
     }
-    let spot = |k: Option<usize>, or: usize| k.and_then(|k| at.iter().position(|f| *f == p.keys[k].f)).unwrap_or(or);
+    let spot = |k: Option<usize>, or: usize| k.and_then(|k| at.iter().position(|f| *f == old[k].f)).unwrap_or(or);
     let (from, to) = (spot(before, from), spot(after, to));
 
-    // Keyframes at these places, and those there were before and after.
+    // Keyframes at these places, and the old ones before and after.
     let hold = |i: usize| holds.contains(&at[i]);
     let keys = |keep: &[usize]| -> Vec<Key> {
-        let mut v: Vec<Key> = p.keys.iter().filter(|k| k.f < at[from]).cloned().collect();
+        let mut v: Vec<Key> = old.iter().filter(|k| k.f < at[from]).cloned().collect();
         for (n, &i) in keep.iter().enumerate() {
             let mut k = want[i].0.clone();
             match keep.get(n + 1) {
                 Some(&j) if !hold(i) => {
                     let way = want[j].0.yaw - k.yaw;
-                    (k.ease, k.turns) = (Some(Ease::Through), ((way - short(way)) / 360.0).round() as i32);
+                    (k.ease, k.turns) = (Some(ease), ((way - short(way)) / 360.0).round() as i32);
                 }
                 Some(_) => k.ease = Some(Ease::Hold),
                 // On from there it goes as it did.
-                None => (k.ease, k.turns) = after.map_or((None, 0), |a| (p.keys[a].ease, p.keys[a].turns)),
+                None => (k.ease, k.turns) = after.map_or((None, 0), |a| (old[a].ease, old[a].turns)),
             }
             v.push(k);
         }
-        v.extend(p.keys.iter().filter(|k| k.f > at[to]).cloned());
+        v.extend(old.iter().filter(|k| k.f > at[to]).cloned());
         v
     };
-    let miss = |keys: &[Key], i: usize| crate::timeline::key_at(keys, want[i].0.f).map_or(1.0, |k| apart(&k, &want[i].0, want[i].1));
+    let miss = |keys: &[Key], i: usize| key_at(keys, want[i].0.f).map_or(1.0, |k| apart(&k, &want[i].0, want[i].1));
     let mut keep: Vec<usize> = (from..=to).filter(|&i| i == from || i == to || fixed.contains(&at[i])).collect();
     // One more wherever it is furthest off, until it fits everywhere.
     loop {
         let all = keys(&keep);
-        let worst = |w: &[usize]| (w[0] + 1..w[1]).map(|i| (miss(&all, i), i)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| m.0 > 0.01).map(|m| m.1);
+        let worst = |w: &[usize]| (w[0] + 1..w[1]).map(|i| (miss(&all, i), i)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| m.0 > near).map(|m| m.1);
         let more: Vec<usize> = keep.windows(2).filter_map(worst).collect();
         if more.is_empty() {
             break;
@@ -635,10 +685,9 @@ pub fn take_to_keys(p: &Project, a: &Analysis, id: u32) -> Result<Vec<Key>> {
         let mut less = keep.clone();
         less.remove(n);
         // Only the ways around it change.
-        let near = &less[n.saturating_sub(4)..(n + 4).min(less.len())];
-        let all = keys(near);
-        let pair = hold(keep[n]) || hold(keep[n - 1]);
-        if !pair && (less[n.saturating_sub(2)]..=less[(n + 1).min(less.len() - 1)]).all(|i| miss(&all, i) <= 0.01) {
+        let all = keys(&less[n.saturating_sub(4)..(n + 4).min(less.len())]);
+        let jumps = hold(keep[n]) || hold(keep[n - 1]);
+        if !jumps && (less[n.saturating_sub(2)]..=less[(n + 1).min(less.len() - 1)]).all(|i| miss(&all, i) <= near) {
             (keep, n) = (less, n.saturating_sub(2).max(1));
         } else {
             n += 1;
@@ -659,7 +708,7 @@ pub fn take_to_keys(p: &Project, a: &Analysis, id: u32) -> Result<Vec<Key>> {
     if let Some(k) = all.last_mut().filter(|_| after.is_none()) {
         (k.ease, k.turns) = (None, 0);
     }
-    Ok(all)
+    Some(all)
 }
 
 #[cfg(test)]

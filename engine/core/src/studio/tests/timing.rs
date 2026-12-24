@@ -27,6 +27,7 @@ impl Rig {
             _lock: None,
             go_on: false,
             anchor: Anchor::Ground,
+            early: false,
         });
         self.studio.0.changed(true).unwrap();
     }
@@ -103,6 +104,37 @@ fn a_move_made_keyframes_changes_nothing_in_the_picture() {
 }
 
 #[test]
+fn a_move_made_keyframes_leaves_its_speed_to_the_lane() {
+    use crate::project::SpeedPoint;
+    let r = Rig::new(0);
+    // Recorded at half speed, and from the middle on at double.
+    let mut fast = crate::timeline::tests::take(2, 100.0, 200.0, |f| f, 0.5);
+    Arc::make_mut(&mut fast.samples).iter_mut().filter(|s| s.f >= 150.0).for_each(|s| s.rate = 2.0);
+    fast.use_speed = true;
+    let slow = Take { use_speed: true, ..crate::timeline::tests::take(1, 0.0, 180.0, |_| 0.0, 0.8) };
+    let point = |f: f32, speed: f32| SpeedPoint { f, speed, ease: None };
+    for (takes, points) in [(vec![fast.clone()], vec![]), (vec![fast.clone()], vec![point(0.0, 2.0), point(250.0, 0.5)]), (vec![slow, fast], vec![])] {
+        r.pretend(300, |p, _| {
+            p.takes = takes.clone();
+            p.speed.enabled = !points.is_empty();
+            p.speed.points = points.clone();
+        });
+        let was: Vec<f32> = r.studio.0.with(|o| Ok((0..300).map(|f| speed_at(&o.history.now, f as f32)).collect())).unwrap();
+        let long = r.timeline().duration();
+        r.go(json!({"op": "take_to_keys", "id": 2}));
+        r.studio.0.with(|o| {
+            for (f, was) in was.iter().enumerate() {
+                let now = speed_at(&o.history.now, f as f32);
+                assert!((now / was - 1.0).abs() < 0.01, "photo {f} went {was}x and goes {now}x: {:?}", o.history.now.speed.points);
+            }
+            assert!(o.history.now.speed.points.len() < 20, "{:?}", o.history.now.speed.points.iter().map(|q| (q.f, q.speed)).collect::<Vec<_>>());
+            Ok(())
+        }).unwrap();
+        assert!((r.timeline().duration() / long - 1.0).abs() < 0.005);
+    }
+}
+
+#[test]
 fn a_recording_shorter_than_a_photo_is_not_kept() {
     let r = Rig::new(0);
     r.pretend(20, |_, _| {});
@@ -112,39 +144,59 @@ fn a_recording_shorter_than_a_photo_is_not_kept() {
     assert_eq!(r.go(json!({"op": "project"}))["edit"]["takes"], json!([]));
 }
 
+impl Rig {
+    /// The last photo that has a point in the Timing lane.
+    fn lane_ends(&self) -> f64 {
+        self.go(json!({"op": "project"}))["edit"]["speed"]["points"].as_array().unwrap().last().map_or(0.0, |p| p["f"].as_f64().unwrap())
+    }
+}
+
 #[test]
 fn a_song_chosen_while_photos_are_read_covers_them_all_in_the_end() {
-    // More than are read at a time, on any computer.
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get()) * 4 + 10;
-    let r = Rig::new(n);
-    let song = r.clicks(60.0);
-    let id = r.find(&r.dir.path().join("shots"));
-    // The last photo is on a card that is still in the camera.
-    let (away, last) = (r.dir.path().join("camera"), {
-        let mut g = r.studio.0.sets.lock().unwrap();
-        let f = &mut g[0].files[n - 1].path;
-        let last = f.clone();
-        *f = r.dir.path().join("camera").join(last.file_name().unwrap());
-        last
+    let r = Rig::new(0);
+    let mut all = Analysis::default();
+    r.pretend(400, |p, a| {
+        all = a.clone();
+        // A part of them is there.
+        a.stats.truncate(150);
+        a.matches.truncate(150);
+        p.music.beats = (0..80).map(|i| 0.2 + i as f32 * 0.5).collect();
     });
-    r.forget();
-    r.go(json!({"op": "open", "set": id, "copy": true}));
-    let read = r.event("card_gone");
-    assert_eq!(read["event"], "card_gone");
-    r.event("progress");
+    r.go(json!({"op": "edit", "patch": {"music": {"follow": true}}}));
+    assert!(r.lane_ends() < 150.0);
+    r.go(json!({"op": "edit", "patch": {"look": {"exposure": 0.5}}}));
+    r.studio.0.with(|o| {
+        o.analysis = Arc::new(all);
+        o.all_read();
+        Ok(())
+    }).unwrap();
+    assert!(r.lane_ends() > 380.0, "{}", r.lane_ends());
+    // The step before is from the time when some were missing.
+    r.go(json!({"op": "undo"}));
+    assert!(r.lane_ends() > 380.0, "{}", r.lane_ends());
+    r.go(json!({"op": "undo"}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["speed"]["enabled"], false);
+}
+
+#[test]
+fn a_song_s_lane_is_made_again_when_all_photos_are_read() {
+    let r = Rig::new(20);
+    let song = r.clicks(12.0);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 8.0}}}));
     r.go(json!({"op": "tool", "name": "song", "path": song}));
     r.event("tool");
-    r.go(json!({"op": "edit", "label": "music", "patch": {"music": {"follow": true}}}));
-    let end = || r.go(json!({"op": "project"}))["edit"]["speed"]["points"].as_array().unwrap().last().unwrap()["f"].as_f64().unwrap();
-    assert!(end() < n as f64 * 0.9, "not all are there yet: {}", end());
-    std::fs::create_dir(&away).unwrap();
-    std::fs::rename(&last, away.join(last.file_name().unwrap())).unwrap();
-    r.event("ready");
-    assert!(end() > n as f64 * 0.9, "the lane ends at {} of {n}", end());
-    // Undo has nothing to do with that: it takes back the switch, and brings the whole lane again.
-    r.go(json!({"op": "undo"}));
-    r.go(json!({"op": "redo"}));
-    assert!(end() > n as f64 * 0.9, "the lane ends at {} of {n}", end());
+    r.go(json!({"op": "edit", "patch": {"music": {"follow": true}}}));
+    let end = r.lane_ends();
+    assert!(end > 15.0, "{end}");
+    let id = r.go(json!({"op": "project"}))["set"]["id"].clone();
+    r.go(json!({"op": "close"}));
+    // As it was saved by a project that knew only the first photos.
+    let mut p = r.saved(&id);
+    p.speed.points.truncate(3);
+    p.save(&r.library().join("projects").join(id.as_str().unwrap()).join("project.json")).unwrap();
+    r.enter(json!({"op": "open", "project": id}));
+    assert_eq!(r.lane_ends(), end);
 }
 
 #[test]
@@ -299,5 +351,13 @@ fn what_an_edit_costs() {
             println!("  for the curves              {}", cost(&|_| { r.go(json!({"op": "curves", "n": 600})); }));
             println!("  for the photos' numbers     {}", cost(&|_| { r.go(json!({"op": "frames"})); }));
         }
+        let modes = ["afternoon", "starlight", "site", "road_trip"];
+        println!("  another light mode          {}", cost(&|k| { r.go(json!({"op": "edit", "patch": {"light": {"preset": modes[k % 4]}}})); }));
+        r.studio.0.with(|o| Ok(o.history.now.music.beats = (0..600).map(|i| 0.2 + i as f32 * 0.5).collect())).unwrap();
+        for pace in [json!({"rate": 30.0}), json!({"length": 60.0})] {
+            r.go(json!({"op": "edit", "patch": {"pace": pace, "music": {"follow": true}}}));
+            println!("  the speed from a song, {pace} {}", cost(&|k| { r.go(json!({"op": "edit", "label": "music", "patch": {"music": {"beat": {"slow": 0.3 + k as f32 * 0.01}}}})); }));
+        }
+        println!("  a move made keyframes       {}", cost(&|k| { r.go(json!({"op": "take_to_keys", "id": k % 2})); r.go(json!({"op": "undo"})); }));
     }
 }

@@ -978,21 +978,14 @@ impl History {
     }
     /// A song was listened to. Every step that has it gets what was heard, as its own settings find it.
     pub fn heard(&mut self, path: &str, r: &crate::audio::Rises) {
-        let mut last: Option<Music> = None;
+        let mut known: Vec<Music> = vec![];
         for m in self.steps().map(|p| &mut p.music).filter(|m| m.path.as_deref() == Some(path)) {
-            match last.as_ref().filter(|l| l.find == m.find) {
-                Some(l) => (m.beats, m.loud, m.wave, m.rise) = (l.beats.clone(), l.loud.clone(), l.wave.clone(), l.rise.clone()),
-                None => m.hear(r),
+            if let Some(k) = known.iter().find(|k| k.find == m.find) {
+                (m.beats, m.loud, m.wave, m.rise) = (k.beats.clone(), k.loud.clone(), k.wave.clone(), k.rise.clone());
+                continue;
             }
-            last = Some(m.clone());
-        }
-    }
-    /// Makes the Timing lane again in every step that leaves it to the song. None keeps the one there is.
-    pub fn song_lanes(&mut self, mut lane: impl FnMut(&Project) -> Option<SpeedTrack>) {
-        for p in self.steps().filter(|p| p.music.follow) {
-            if let Some(t) = lane(p) {
-                p.speed = t;
-            }
+            m.hear(r);
+            known.push(m.clone());
         }
     }
     /// See [`Project::set_width`]. Applies to every step.

@@ -311,11 +311,14 @@ impl Light {
         if !changed.is_empty() || self.aim != aim {
             self.trend = vec![1.0; n];
             if r.trend != Trend::None {
-                let g = &self.flicker;
-                self.level.par_iter_mut().enumerate().filter(|(i, l)| s[*i].ok && l.is_nan()).for_each(|(i, l)| {
-                    let mut v: Vec<f32> = cells.iter().map(|&k| luma(&s[i].cells[k])).collect();
-                    *l = (median(&mut v).max(0.5) * (g[i][0] + 2.0 * g[i][1] + g[i][2]) / 4.0).ln();
-                });
+                let level = |i: usize| {
+                    let (g, mut v) = (self.flicker[i], cells.iter().map(|&k| luma(&s[i].cells[k])).collect::<Vec<f32>>());
+                    (i, (median(&mut v).max(0.5) * (g[0] + 2.0 * g[1] + g[2]) / 4.0).ln())
+                };
+                let new: Vec<usize> = (0..n).filter(|i| s[*i].ok && self.level[*i].is_nan()).collect();
+                // A few are done sooner here than handed out to other cores.
+                let new: Vec<(usize, f32)> = new.into_par_iter().with_min_len(100).map(level).collect();
+                new.into_iter().for_each(|(i, l)| self.level[i] = l);
                 self.trend = steer(&self.level, &valid, aim);
             }
         }
@@ -403,7 +406,7 @@ fn steer(level: &[f32], valid: &[bool], (trend, sigma): (Trend, f32)) -> Vec<f32
         (w > 1e-6).then(|| a / w)
     };
     // Where none is near that sets the trend, a photo stays as step 1 left it.
-    (0..n).into_par_iter().map(|i| target(i).filter(|_| !level[i].is_nan()).map_or(1.0, |t| (t - level[i]).exp())).collect()
+    (0..n).into_par_iter().with_min_len(500_000 / (2 * reach + 1)).map(|i| target(i).filter(|_| !level[i].is_nan()).map_or(1.0, |t| (t - level[i]).exp())).collect()
 }
 
 #[cfg(test)]

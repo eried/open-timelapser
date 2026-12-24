@@ -4,7 +4,7 @@
 use crate::align::WEAK;
 use crate::analyze::{judge, Light, LightPreset, Reason, Verdict};
 use crate::ingest::{Analysis, GapMethod};
-use crate::project::{Adjust, AlignEdit, AlignMode, Blend, Ease, GapChoice, Join, Key, Pace, Project, Sample, Smooth, SpeedTrack, Take};
+use crate::project::{Adjust, AlignEdit, AlignMode, Blend, Ease, GapChoice, Join, Key, Pace, Project, Sample, Smooth, SpeedPoint, SpeedTrack, Take};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -785,12 +785,20 @@ pub fn track_at(t: &SpeedTrack, f: f32) -> f32 {
     if i == 0 || i == t.points.len() {
         return t.points[i.saturating_sub(1)].speed;
     }
-    // Halfway from 1x to 4x is 2x.
-    let way = |i: usize| t.points.get(i).zip(t.points.get(i + 1)).map(|(a, b)| (a.ease.unwrap_or(if t.steps { Ease::Block } else { Ease::Smooth }), b.f - a.f, b.speed.ln() - a.speed.ln()));
-    let (a, b) = (&t.points[i - 1], t.points[i].f);
-    let Some((ease, long, by)) = way(i - 1) else { return a.speed };
-    let more = if ease == Ease::Through { glide(&way, i - 1, (f - a.f) / long.max(1e-6)) } else { by * share(ease, a.f, b, f) };
-    if more == 0.0 { a.speed } else { (a.speed.ln() + more).exp() }
+    let ease = |p: &SpeedPoint| p.ease.unwrap_or(if t.steps { Ease::Block } else { Ease::Smooth });
+    let (a, b) = (&t.points[i - 1], &t.points[i]);
+    if ease(a) == Ease::Through {
+        let way = |i: usize| t.points.get(i).zip(t.points.get(i + 1)).map(|(a, b)| (ease(a), b.f - a.f, b.speed.ln() - a.speed.ln()));
+        return (a.speed.ln() + glide(&way, i - 1, (f - a.f) / (b.f - a.f).max(1e-6))).exp();
+    }
+    speed_between(ease(a), (a.f, a.speed, a.speed.ln()), (b.f, b.speed.ln()), f)
+}
+
+/// The speed at photo `f` between two points, given as photo, speed and its logarithm. Halfway from
+/// 1x to 4x is 2x.
+pub fn speed_between(ease: Ease, a: (f32, f32, f32), b: (f32, f32), f: f32) -> f32 {
+    let k = share(ease, a.0, b.0, f);
+    if k <= 0.0 { a.1 } else { (a.2 + (b.1 - a.2) * k).exp() }
 }
 
 /// The recorded speed at a photo, where a move uses it. A move that is only mixed in or added
@@ -807,7 +815,12 @@ pub fn speed_at(p: &Project, f: f32) -> f32 {
 
 /// The same with another Timing lane, and `own` for the recorded speed there.
 pub fn speed(t: &SpeedTrack, own: f32, f: f32) -> f32 {
-    (track_at(t, f) * own).clamp(0.02, 50.0)
+    both(track_at(t, f), own)
+}
+
+/// The speed of the lane and of a move together.
+pub fn both(lane: f32, own: f32) -> f32 {
+    (lane * own).clamp(0.02, 50.0)
 }
 
 fn covers(t: &Take, f: f32) -> bool {
@@ -1012,6 +1025,7 @@ fn corrections(p: &Project, a: &Analysis, n: usize) -> Vec<Pose> {
     let mats: Vec<crate::rot::M3> = if jumps && raw.iter().any(|v| size(v) > 10.0) { raw.iter().map(Pose::mat).collect() } else { vec![] };
     (0..n)
         .into_par_iter()
+        .with_min_len(256)
         .map(|i| {
             let mut v = raw[i];
             if !mats.is_empty() {

@@ -5,7 +5,7 @@ use crate::align::Anchor;
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
-use crate::project::{History, Key, Project, Sample, SpeedTrack, Take};
+use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
 use crate::timeline::{short, speed_at, Camera, Kept, Timeline};
@@ -41,6 +41,8 @@ struct Open {
     go_on: bool,
     /// The anchor the matches belong to, or are being worked out for.
     anchor: Anchor,
+    /// Steps of the edit may be from before all photos were read or the song was heard.
+    early: bool,
 }
 
 impl Open {
@@ -55,17 +57,17 @@ impl Open {
             .filter(|i| matches!(t.verdicts[*i as usize], analyze::Verdict::Review { .. }) && !p.decisions.contains_key(i))
             .collect()
     }
-    /// Makes the Timing lane again in every step of the edit that leaves it to the song.
-    fn song_lanes(&mut self) {
-        let mut last: Option<(Project, Option<SpeedTrack>)> = None;
-        self.history.song_lanes(|p| {
-            if let Some((_, t)) = last.as_ref().filter(|l| same_song(&l.0, p)) {
-                return t.clone();
-            }
-            let t = tools::song_lane(p, &self.analysis).ok();
-            last = Some((p.clone(), t.clone()));
-            t
-        });
+    /// Reading is over. A song chosen while photos were still coming knew only some of them.
+    fn all_read(&mut self) {
+        (self.busy, self.early) = (false, true);
+        self.song_lane();
+    }
+    /// Makes the Timing lane again when it is left to the song. That is no step of its own.
+    fn song_lane(&mut self) {
+        let p = &mut self.history.now;
+        if let Some(t) = Some(&*p).filter(|p| p.music.follow).and_then(|p| tools::song_lane(p, &self.analysis).ok()) {
+            p.speed = t;
+        }
     }
 }
 
@@ -457,7 +459,14 @@ impl Inner {
                 Ok(())
             })?,
             "undo" | "redo" => {
-                if self.with(|o| Ok(if op == "undo" { o.history.undo() } else { o.history.redo() }))? {
+                let done = self.with(|o| {
+                    let done = if op == "undo" { o.history.undo() } else { o.history.redo() };
+                    if done && o.early {
+                        o.song_lane();
+                    }
+                    Ok(done)
+                })?;
+                if done {
                     self.changed(true)?;
                 }
             }
@@ -759,6 +768,7 @@ impl Inner {
             _lock: lock,
             go_on: false,
             anchor: Anchor::Ground,
+            early: false,
             history: History::new(p),
         });
         self.emit(json!({"event": "opened"}));
@@ -780,12 +790,7 @@ impl Inner {
                 let _ = h.join();
             }
             let r = me.import(&set, &dir, store.as_deref(), &cancel);
-            let done = |o: &mut Open| {
-                o.busy = false;
-                // Chosen while photos were still coming, a song knew only some of them.
-                o.song_lanes();
-            };
-            if me.mine(&cancel, done).is_none() {
+            if me.mine(&cancel, Open::all_read).is_none() {
                 return;
             }
             let read = r.is_ok();
@@ -1131,7 +1136,8 @@ impl Inner {
         *self.song.lock().unwrap() = Some((path.clone(), r.clone()));
         let open = self.with(|o| {
             o.history.heard(&path, &r);
-            o.song_lanes();
+            o.early = true;
+            o.song_lane();
             Ok(())
         });
         // The project may have been closed meanwhile.
@@ -1198,11 +1204,7 @@ impl Inner {
     /// then be changed one by one.
     fn take_to_keys(self: &Arc<Self>, id: u32) -> Result<()> {
         let a = self.with(|o| Ok(o.analysis.clone()))?;
-        self.edit("", |p| {
-            p.keys = tools::take_to_keys(p, &a, id)?;
-            p.takes.iter_mut().filter(|t| t.id == id).for_each(|t| t.enabled = false);
-            Ok(())
-        })
+        self.edit("", |p| tools::take_to_keys(p, &a, id))
     }
 
     /// Keeps the current look as a correction at this moment.
