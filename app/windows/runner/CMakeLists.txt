@@ -13,6 +13,7 @@ set(PLUGIN_REGISTRAR
 set_source_files_properties("${PLUGIN_REGISTRAR}" PROPERTIES GENERATED TRUE)
 
 add_executable(${BINARY_NAME} WIN32
+  "drop_target.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "preview_texture.cpp"

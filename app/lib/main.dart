@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'bench.dart';
 import 'controller.dart';
 import 'device.dart';
+import 'drop.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
@@ -258,7 +259,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           onPopInvokedWithResult: (gone, _) {
             if (!gone) _session.back();
           },
-          child: _session.model == null ? Home(_session) : Editor(_session),
+          child: Drops(_session, child: _session.model == null ? Home(_session) : Editor(_session)),
         ),
       ),
     ),
