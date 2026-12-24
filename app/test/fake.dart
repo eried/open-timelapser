@@ -147,7 +147,7 @@ class FakeEngine extends Engine {
         throw EngineError('No timelapse is open.');
       case 'project':
         return {
-          'edit': edit, 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
+          'id': 'a', 'edit': edit, 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
           'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},

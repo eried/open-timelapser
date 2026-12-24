@@ -261,7 +261,7 @@ class Session extends ChangeNotifier {
       case 'projects':
         projects = List<Json>.from(engine.call('projects') as List);
       case 'opened':
-        final id = (engine.call('project') as Json)['set']?['id'];
+        final id = (engine.call('project') as Json)['id'];
         first = projects.where((p) => p['id'] == id).firstOrNull?['first'] as String?;
         _drawnBefore = engine.status().drawn;
         compare = const {'mode': 'off'};

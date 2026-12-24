@@ -364,11 +364,13 @@ impl Inner {
             }
             "projects" => return Ok(Value::Array(self.projects())),
             "delete_project" => self.delete(&arg::<String>(v, "id")?)?,
+            "duplicate_project" => return Ok(json!(self.duplicate(&arg::<String>(v, "id")?)?)),
             "open" => {
                 let home = self.root.join("projects");
                 let take = v.get("move").and_then(Value::as_bool).unwrap_or(false);
-                let p = if v.get("set").is_some() {
+                let (p, name) = if v.get("set").is_some() {
                     let set = self.set(&arg::<String>(v, "set")?)?;
+                    let name = set.id.clone();
                     let to = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map(PathBuf::from);
                     // Moving or choosing a folder means copying.
                     let copy = v.get("copy").and_then(Value::as_bool).unwrap_or_else(|| take || to.is_some() || self.is_card(&set.files[0].path));
@@ -387,12 +389,13 @@ impl Inner {
                         None => Project::new(set),
                     };
                     p.copying_to = copy.then(|| to.unwrap_or_else(|| self.root.join("photos")));
-                    p
+                    (p, name)
                 } else {
                     // Its photos are used where they are, unless copying them was cut short.
-                    Project::load(&home.join(folder_name(&arg::<String>(v, "project")?)?).join("project.json"))?
+                    let name: String = arg(v, "project")?;
+                    (Project::load(&home.join(folder_name(&name)?).join("project.json"))?, name)
                 };
-                self.open(p, take)?;
+                self.open(p, &name, take)?;
             }
             "close" => self.close(v.get("anyway") == Some(&Value::Bool(true)))?,
             "without_card" => self.with(|o| {
@@ -556,6 +559,8 @@ impl Inner {
                 };
                 let mut m = set_facts(&p.set);
                 m["name"] = p.name.clone().into();
+                // Several projects can share one set of photos.
+                m["set"] = m["id"].take();
                 m["id"] = id.into();
                 m["first"] = first_picture(&e.path()).filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned()).into();
                 let cache = e.path().join("cache");
@@ -638,15 +643,37 @@ impl Inner {
         Project::new(set).save(&dir.join("project.json"))
     }
 
+    /// A second edit of the same photos, beside the first. Gives the name of its folder.
+    fn duplicate(&self, id: &str) -> Result<String> {
+        let home = self.root.join("projects");
+        let from = home.join(folder_name(id)?);
+        if self.lock().as_ref().is_some_and(|o| o.dir == from) {
+            self.save()?;
+        }
+        let mut p = Project::load(&from.join("project.json"))?;
+        let n = (2..).find(|n| !home.join(format!("{}-{n}", p.set.id)).exists()).unwrap();
+        let (name, to) = (format!("{}-{n}", p.set.id), home.join(format!("{}-{n}", p.set.id)));
+        p.name = format!("{} {n}", p.name);
+        share(&from.join("cache"), &to.join("cache"))?;
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        p.save(&to.join("project.json"))?;
+        self.emit(json!({"event": "projects"}));
+        Ok(name)
+    }
+
     /// Projects whose photos are gone from where they were use the ones just found instead: the
     /// same names and sizes, moved to another folder or on a drive with another letter.
     fn find_again(&self, sets: &[SetInfo]) {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let mut any = false;
-        for s in sets {
-            let dir = self.root.join("projects").join(&s.id);
+        let known: Vec<PathBuf> = std::fs::read_dir(self.root.join("projects")).map_or(vec![], |d| d.flatten().map(|e| e.path()).collect());
+        let of = |s: &SetInfo, d: &Path| {
+            let rest = d.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(&s.id));
+            rest.is_some_and(|r| r.is_empty() || r.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok()))
+        };
+        for (s, dir) in sets.iter().flat_map(|s| known.iter().filter(move |d| of(s, d)).map(move |d| (s, d))) {
             let at = dir.join("project.json");
-            let open = self.lock().as_ref().is_some_and(|o| o.dir == dir);
+            let open = self.lock().as_ref().is_some_and(|o| o.dir == *dir);
             let Some(p) = (!open && Project::saved(&at)).then(|| Project::load(&at).ok()).flatten() else { continue };
             if !p.set.files[0].path.exists() {
                 // Copying that was cut short goes on from there.
@@ -692,10 +719,10 @@ impl Inner {
         Ok(())
     }
 
-    /// With `take`, photos leave the place they are copied from.
-    fn open(self: &Arc<Self>, mut p: Project, take: bool) -> Result<()> {
+    /// `name` is the project's folder. With `take`, photos leave the place they are copied from.
+    fn open(self: &Arc<Self>, mut p: Project, name: &str, take: bool) -> Result<()> {
         self.close(false)?;
-        let dir = self.root.join("projects").join(&p.set.id);
+        let dir = self.root.join("projects").join(name);
         std::fs::create_dir_all(&dir)?;
         let lock = only_window(&dir)?;
         let set = p.set.clone();
@@ -1196,7 +1223,7 @@ impl Inner {
             let (undo, redo) = o.history.can();
             let mut v = json!({
                 "edit": e, "set": set_facts(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
-                "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(), "ai": self.maker.lock().unwrap().is_some(),
+                "id": o.dir.file_name().unwrap_or_default().to_string_lossy(), "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(), "ai": self.maker.lock().unwrap().is_some(),
             });
             match &o.timeline {
                 Ok(t) => {
@@ -1775,6 +1802,21 @@ fn folder_name(s: &str) -> Result<&str> {
         bail!("bad project name");
     }
     Ok(s)
+}
+
+/// Puts previews and measurements in a second place. Pictures are never changed once made, so the
+/// disk keeps one of each where it can.
+fn share(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for f in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let at = to.join(f.file_name());
+        if f.path().is_dir() {
+            share(&f.path(), &at)?;
+        } else if f.path().extension().is_none_or(|e| e != "jpg") || std::fs::hard_link(f.path(), &at).is_err() {
+            std::fs::copy(f.path(), &at)?;
+        }
+    }
+    Ok(())
 }
 
 /// Says no when another window of the app has this project open. What it gives is kept while open.

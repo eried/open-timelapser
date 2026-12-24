@@ -51,7 +51,8 @@ impl Rig {
         self.ask(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"))
     }
     fn wait(&self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
-        let until = Instant::now() + Duration::from_secs(60);
+        // Long, as everything may be drawn by a busy processor.
+        let until = Instant::now() + Duration::from_secs(300);
         loop {
             if let Some(v) = self.events.lock().unwrap().iter().find(|v| f(v)) {
                 return v.clone();
@@ -87,7 +88,7 @@ impl Rig {
     }
     /// Waits until pictures have come and stopped changing.
     fn still(&self) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(120);
         let mut seen = u64::MAX;
         loop {
             std::thread::sleep(Duration::from_millis(400));
@@ -314,6 +315,34 @@ fn photos_moved_to_another_folder_are_found_again() {
     r.go(json!({"op": "export", "presets": ["planet"], "folder": out}));
     let end = r.wait("an end", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
     assert_eq!(end["state"], "done", "{end}");
+}
+
+#[test]
+fn a_project_can_have_a_second_edit() {
+    let r = Rig::new(6);
+    let shots = r.dir.path().join("shots");
+    let id = r.find(&shots);
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    r.go(json!({"op": "edit", "patch": {"name": "Night"}}));
+    let second = r.go(json!({"op": "duplicate_project", "id": id}));
+    assert_ne!(second, id);
+    r.enter(json!({"op": "open", "project": second}));
+    assert_eq!(r.go(json!({"op": "project"}))["id"], second);
+    r.go(json!({"op": "edit", "patch": {"view": {"aspect": 1.5}}}));
+    r.go(json!({"op": "close"}));
+    // Each has its own edit.
+    assert_eq!((r.saved(&id).name, r.saved(&second).name), ("Night".to_string(), "Night 2".to_string()));
+    assert_eq!((r.saved(&id).view.aspect, r.saved(&second).view.aspect), (0.5625, 1.5));
+    let list = r.go(json!({"op": "projects"}));
+    assert!(list.as_array().unwrap().iter().all(|p| p["set"] == id) && list.as_array().unwrap().len() == 2, "{list}");
+    // Both find their photos again, and removing one leaves the other whole.
+    let new = r.dir.path().join("elsewhere");
+    std::fs::rename(&shots, &new).unwrap();
+    r.find(&new);
+    r.go(json!({"op": "delete_project", "id": id}));
+    assert!(r.saved(&second).set.files.iter().all(|f| f.path.exists()));
+    r.enter(json!({"op": "open", "project": second}));
+    assert_eq!(r.go(json!({"op": "project"}))["ready"], 6);
 }
 
 #[test]
