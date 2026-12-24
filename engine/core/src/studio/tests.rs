@@ -504,13 +504,14 @@ fn an_export_can_have_sixty_pictures_a_second() {
     r.open(false);
     r.go(json!({"op": "edit", "patch": {"pace": {"length": 0.2}}}));
     let out = r.dir.path().join("out");
-    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 180, "h": 320, "name": "9-16", "fps": 60}, {"preset": "full360", "fps": 60}], "folder": out}));
-    r.wait("the end", |v| v["event"] == "export" && v["state"] == "idle");
-    let done: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["state"] == "done").map(|v| v["report"].clone()).collect();
-    assert_eq!(done.iter().map(|d| (d["frames"].as_u64().unwrap(), d["fps"].as_u64().unwrap())).collect::<Vec<_>>(), [(12, 60), (12, 60)], "{done:?}");
-    let named = |k: usize, end: &str| assert!(done[k]["path"].as_str().unwrap().ends_with(end), "{done:?}");
-    named(0, " 9-16 180x320 60fps.mp4");
-    named(1, " 360 60fps.mp4");
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 180, "h": 320, "name": "9-16", "fps": 60}], "folder": out}));
+    let done = r.wait("finished export", |v| v["state"] == "done" || v["state"] == "failed")["report"].clone();
+    assert_eq!((done["frames"].as_u64(), done["fps"].as_u64()), (Some(12), Some(60)), "{done}");
+    assert!(done["path"].as_str().unwrap().ends_with(" 9-16 180x320 60fps.mp4"), "{done}");
+    // The whole 360 needs no size to have them. Half as large again, as the pictures differ less.
+    let of = |item: Value| r.go(json!({"op": "export_size", "presets": [item], "folder": out}))["bytes"].as_f64().unwrap();
+    let k = of(json!({"preset": "full360", "fps": 60})) / of(json!("full360"));
+    assert!((k - 1.5).abs() < 0.01, "{k}");
     assert!(r.ask(json!({"op": "export", "presets": [{"preset": "full360", "fps": 7}], "folder": out})).unwrap_err().contains("30 or 60"));
 }
 

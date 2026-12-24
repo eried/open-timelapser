@@ -369,13 +369,9 @@ pub fn run(gpu: &Arc<Gpu>, job: &Job, cancel: &AtomicBool, progress: &mut dyn Fn
     // No two halves share a name: an encoder that hung may take its own away long after.
     static HALVES: AtomicU32 = AtomicU32::new(1);
     let half = Half::new(at.with_extension(format!("{}.part.mp4", HALVES.fetch_add(1, Ordering::Relaxed))), job.notes);
-    let song = match &job.project.music.path {
-        Some(f) if !job.project.music.mute => Some(audio::load(Path::new(f))?),
-        _ => None,
-    };
     let mut less = 0;
     let (spec, frames, poor, soft, waits) = loop {
-        match write(gpu, job, &half.path, song.as_ref(), less, cancel, progress) {
+        match write(gpu, job, &half.path, less, cancel, progress) {
             Err(e) if e.is::<NoRoom>() => {
                 if less == 0 {
                     (job.make_room)();
@@ -528,11 +524,11 @@ const FEW: usize = 5;
 type Made = (Spec, u64, Vec<u32>, bool, Waits);
 
 /// `less`: how many stores were too large for the graphics card.
-fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, song: Option<&audio::Sound>, less: usize, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Made> {
+fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, less: usize, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Made> {
     let mut p = job.project.clone();
     job.preset.apply(&mut p);
     let (a, cache) = (job.analysis, job.cache);
-    let want = Spec { sound: song.is_some(), ..asked(&p, job.preset, job.size, job.fps)? };
+    let mut want = asked(&p, job.preset, job.size, job.fps)?;
     // The view of plain photos is kept inside them, for the shape that is really made.
     let plan = |w: u32, h: u32| {
         let mut p = p.clone();
@@ -541,6 +537,12 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, song: Option<&audio::Sound>, le
     };
     let mut tl = plan(want.w, want.h)?;
     let total = ((tl.duration() * want.fps as f64).round() as u64).max(1);
+    let song = match &p.music.path {
+        Some(f) if !p.music.mute => Some(audio::load(Path::new(f))?),
+        _ => None,
+    };
+    want.sound = song.is_some();
+
     let make = |tl: &Timeline, n: u64| shot(&p, tl, a, n as f64 / want.fps as f64, None, Compare::Off);
     let most = {
         // Trails are drawn from small photos.
@@ -611,7 +613,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, song: Option<&audio::Sound>, le
         free.push((y, uv));
         // The first picture brings the sound of the lead too.
         let from = if n == 0 { 0 } else { n + lead };
-        let s = (from..=n + lead).filter(|k| *k < total).flat_map(|k| sound_for(song, p.music.offset, k, total, spec.fps)).collect();
+        let s = (from..=n + lead).filter(|k| *k < total).flat_map(|k| sound_for(song.as_ref(), p.music.offset, k, total, spec.fps)).collect();
         timed(&mut w.encoder, || file.send((v, s)))
     };
 
