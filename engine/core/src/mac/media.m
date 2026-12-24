@@ -47,7 +47,7 @@ static AudioStreamBasicDescription pcm16(int rate) {
   return d;
 }
 
-void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bitrate, int rate, char *why) {
+static void *make_writer(const char *path, int w, int h, int fps, bool hevc, int bitrate, int rate, char *why) {
   @autoreleasepool {
     NSURL *url = [NSURL fileURLWithPath:@(path)];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
@@ -61,7 +61,8 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
     me->path = url;
     me->notes = [NSFileManager.defaultManager URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:url create:YES error:nil];
     if (me->notes) me->w.directoryForTemporaryFiles = me->notes;
-    NSMutableDictionary *coding = [@{AVVideoAverageBitRateKey : @(bitrate), AVVideoExpectedSourceFrameRateKey : @(fps)} mutableCopy];
+    // A picture that stands on its own every two seconds makes the video easy to cut.
+    NSMutableDictionary *coding = [@{AVVideoAverageBitRateKey : @(bitrate), AVVideoExpectedSourceFrameRateKey : @(fps), AVVideoMaxKeyFrameIntervalDurationKey : @2} mutableCopy];
     if (!hevc) coding[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;
     NSDictionary *set = @{
       AVVideoCodecKey : hevc ? AVVideoCodecTypeHEVC : AVVideoCodecTypeH264,
@@ -98,6 +99,15 @@ void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bit
     if (![me->w startWriting]) return say(why, me->w.error, @"could not start"), NULL;
     [me->w startSessionAtSourceTime:kCMTimeZero];
     return (void *)CFBridgingRetain(me);
+  }
+}
+
+void *otl_mac_writer(const char *path, int w, int h, int fps, bool hevc, int bitrate, int rate, char *why) {
+  // A size that no Mac can code may be answered with an exception, which would end the app.
+  @try {
+    return make_writer(path, w, h, fps, hevc, bitrate, rate, why);
+  } @catch (NSException *x) {
+    return say(why, nil, x.reason), NULL;
   }
 }
 
@@ -202,6 +212,22 @@ void otl_mac_writer_free(void *p) {
     OtlWriter *me = CFBridgingRelease(p);
     if (me->w.status == AVAssetWriterStatusWriting) [me->w cancelWriting];
     if (me->w.status != AVAssetWriterStatusCompleted) [NSFileManager.defaultManager removeItemAtURL:me->path error:nil];
+  }
+}
+
+// --- Staying awake ---------------------------------------------------------------------------
+
+// Also keeps macOS from slowing the app down while nobody looks at it.
+void *otl_mac_awake(void) {
+  @autoreleasepool {
+    NSActivityOptions how = NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled;
+    return (void *)CFBridgingRetain([NSProcessInfo.processInfo beginActivityWithOptions:how reason:@"Something long is being made"]);
+  }
+}
+
+void otl_mac_awake_end(void *p) {
+  @autoreleasepool {
+    [NSProcessInfo.processInfo endActivity:CFBridgingRelease(p)];
   }
 }
 

@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const XML: &str = r#"<?xml version="1.0"?><rdf:SphericalVideo xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:GSpherical="http://ns.google.com/videos/1.0/spherical/"><GSpherical:Spherical>true</GSpherical:Spherical><GSpherical:Stitched>true</GSpherical:Stitched><GSpherical:StitchingSoftware>OpenTimelapser</GSpherical:StitchingSoftware><GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType></rdf:SphericalVideo>"#;
 const UUID: [u8; 16] = [0xff, 0xcc, 0x82, 0x63, 0xf8, 0x55, 0x4a, 0x93, 0x88, 0x14, 0x58, 0x7a, 0x02, 0x52, 0x1f, 0xdd];
@@ -115,12 +116,31 @@ fn shift(b: &mut [u8], from: usize, to: usize, by: u64) -> Result<()> {
     Ok(())
 }
 
-/// Marks a finished file in place.
-pub fn mark_360(path: &Path) -> Result<()> {
-    let mut f = File::options().read(true).write(true).open(path)?;
+/// Moves everything from `from` to the end of the file `by` bytes on, the last part first. In pieces,
+/// as a long video may be larger than the computer's memory.
+fn make_way(f: &mut File, from: u64, by: u64, cancel: &AtomicBool) -> Result<()> {
+    let mut b = vec![0; 8 << 20];
+    let mut end = f.seek(SeekFrom::End(0))?;
+    while end > from {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let n = (end - from).min(b.len() as u64) as usize;
+        let b = &mut b[..n];
+        end -= n as u64;
+        f.seek(SeekFrom::Start(end))?;
+        f.read_exact(b)?;
+        f.seek(SeekFrom::Start(end + by))?;
+        f.write_all(b)?;
+    }
+    Ok(())
+}
+
+/// Where the index of a complete file is, how long it is, and whether nothing comes after it.
+fn index(f: &mut File) -> Result<(u64, u64, bool)> {
     let len = f.metadata()?.len();
     let mut p = 0u64;
-    let mut moov = None;
+    let (mut moov, mut pictures) = (None, false);
     let mut last = 0;
     while p + 8 <= len {
         f.seek(SeekFrom::Start(p))?;
@@ -137,24 +157,38 @@ pub fn mark_360(path: &Path) -> Result<()> {
         if &h[4..8] == b"moov" {
             moov = Some((p, n));
         }
+        pictures |= &h[4..8] == b"mdat";
         last = p;
         p += n;
     }
+    if !pictures {
+        bail!("the video file has no pictures");
+    }
     let (at, n) = moov.context("the video file has no index")?;
+    Ok((at, n, at == last))
+}
+
+/// Fails on a file that is not a whole video, as when the disk was full without anybody saying so.
+pub fn check(path: &Path) -> Result<()> {
+    index(&mut File::open(path)?).map(|_| ())
+}
+
+/// Marks a finished file in place.
+pub fn mark_360(path: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut f = File::options().read(true).write(true).open(path)?;
+    let (at, n, ends) = index(&mut f)?;
     f.seek(SeekFrom::Start(at))?;
     let mut b = vec![0; n as usize];
     f.read_exact(&mut b)?;
     let mut b = tag_moov(b)?;
-    let mut rest = vec![];
-    if at != last {
-        f.read_to_end(&mut rest)?;
+    if !ends {
         let by = b.len() as u64 - n;
         let end = b.len();
         shift(&mut b, 8, end, by)?;
+        make_way(&mut f, at + n, by, cancel)?;
     }
     f.seek(SeekFrom::Start(at))?;
     f.write_all(&b)?;
-    f.write_all(&rest)?;
     f.flush()?;
     Ok(())
 }
@@ -186,7 +220,7 @@ mod tests {
         for first in [false, true] {
             let p = d.path().join("v.mp4");
             std::fs::write(&p, video(first)).unwrap();
-            mark_360(&p).unwrap();
+            mark_360(&p, &AtomicBool::new(false)).unwrap();
             let b = std::fs::read(&p).unwrap();
             let find = |n: &[u8]| b.windows(n.len()).position(|w| w == n).unwrap();
             let s = find(b"stco") + 12;
@@ -201,6 +235,29 @@ mod tests {
         }
     }
 
+    /// Longer than two of the pieces it is moved in, and not a round number of them.
+    #[test]
+    fn long_pictures_after_the_index_are_moved_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("v.mp4");
+        let mut b = video(true);
+        let long: Vec<u8> = (0..19_000_003u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let at = b.len() - 8 - 8;
+        b.truncate(at);
+        b.extend(((long.len() + 8 + 8) as u32).to_be_bytes());
+        b.extend(b"mdatPICTURES");
+        b.extend(&long);
+        std::fs::write(&p, &b).unwrap();
+        assert_eq!(mark_360(&p, &AtomicBool::new(true)).unwrap_err().to_string(), "cancelled");
+        std::fs::write(&p, &b).unwrap();
+        mark_360(&p, &AtomicBool::new(false)).unwrap();
+        let b = std::fs::read(&p).unwrap();
+        let s = b.windows(4).position(|w| w == b"stco").unwrap() + 12;
+        let off = u32::from_be_bytes(b[s..s + 4].try_into().unwrap()) as usize;
+        assert!(b[off..].starts_with(b"PICTURES") && b[off + 8..] == long[..]);
+        assert_eq!(boxes(&b, 0, b.len()).unwrap().len(), 3);
+    }
+
     #[test]
     fn damaged_files_are_errors() {
         let d = tempfile::tempdir().unwrap();
@@ -208,7 +265,15 @@ mod tests {
         let v = video(false);
         for cut in [0, 5, 30, v.len() - 9] {
             std::fs::write(&p, &v[..cut]).unwrap();
-            assert!(mark_360(&p).is_err(), "cut at {cut}");
+            assert!(mark_360(&p, &AtomicBool::new(false)).is_err() && check(&p).is_err(), "cut at {cut}");
+        }
+        std::fs::write(&p, &v).unwrap();
+        check(&p).unwrap();
+        // The pictures end early, after an index that is whole.
+        let v = video(true);
+        for cut in 1..12 {
+            std::fs::write(&p, &v[..v.len() - cut]).unwrap();
+            assert!(check(&p).is_err(), "{cut} short");
         }
     }
 }

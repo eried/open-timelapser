@@ -495,6 +495,117 @@ fn exports_at_a_chosen_size() {
     assert!(path.file_name().unwrap().to_string_lossy().ends_with(" 4-5 720x900.mp4"), "{path:?}");
     let (w, h) = crate::mp4tags::size(&path).unwrap();
     assert_eq!((w, h), (720, 900));
+    assert_eq!((&done["report"]["w"], &done["report"]["h"], &done["report"]["fps"], &done["report"]["poor"]), (&json!(720), &json!(900), &json!(30), &json!([])), "{done}");
+}
+
+#[test]
+fn an_export_can_have_sixty_pictures_a_second() {
+    let r = Rig::new(8);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 0.2}}}));
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 360, "h": 640, "name": "9-16", "fps": 60}, {"preset": "full360", "fps": 60}, {"preset": "full360", "fps": 30}], "folder": out}));
+    r.wait("the end", |v| v["event"] == "export" && v["state"] == "idle");
+    let done: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["state"] == "done").map(|v| v["report"].clone()).collect();
+    assert_eq!(done.iter().map(|d| (d["frames"].as_u64().unwrap(), d["fps"].as_u64().unwrap())).collect::<Vec<_>>(), [(12, 60), (12, 60), (6, 30)], "{done:?}");
+    let named = |k: usize, end: &str| assert!(done[k]["path"].as_str().unwrap().ends_with(end), "{done:?}");
+    named(0, " 9-16 360x640 60fps.mp4");
+    named(1, " 360 60fps.mp4");
+    named(2, " 360.mp4");
+    assert!(r.ask(json!({"op": "export", "presets": [{"preset": "full360", "fps": 7}], "folder": out})).unwrap_err().contains("30 or 60"));
+}
+
+#[test]
+fn an_export_waits_until_the_photos_are_lined_up() {
+    let r = Rig::new(24);
+    r.open(false);
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"align": {"anchor": {"kind": "area", "x0": 0.2, "y0": 0.5, "x1": 0.8, "y1": 0.8}}}}));
+    r.go(json!({"op": "export", "presets": ["planet"], "folder": r.dir.path().join("out")}));
+    r.wait("the end", |v| v["event"] == "export" && v["state"] == "idle");
+    let all = r.events.lock().unwrap().clone();
+    assert!(all.iter().any(|v| v["event"] == "export" && v["state"] == "done"), "{all:?}");
+    assert!(all.iter().any(|v| v["event"] == "export" && v["state"] == "preparing" && v["note"] == "Lining up the photos"), "{all:?}");
+    // The screens are told once the new matches are in use.
+    let lined = all.iter().rposition(|v| v["event"] == "edited").unwrap();
+    let begun = all.iter().position(|v| v["event"] == "export" && v["state"] == "running").unwrap();
+    assert!(lined < begun, "{all:?}");
+}
+
+#[test]
+fn what_would_fail_later_is_told_before_anything_is_made() {
+    let r = ai_rig(20, crate::ai::tests::mixer());
+    r.go(json!({"op": "ai_stop"}));
+    let song = r.dir.path().join("song.wav");
+    std::fs::write(&song, wav((0..96_000).map(|_| 0i16))).unwrap();
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false}, "gaps": {"5": "ai"}, "pace": {"length": 1.0}, "music": {"path": song}}}));
+    let failed = |folder: PathBuf| {
+        r.forget();
+        r.go(json!({"op": "export", "presets": ["vertical", "planet"], "folder": folder}));
+        r.wait("the end", |v| v["event"] == "export" && v["state"] == "idle");
+        let all: Vec<Value> = r.events.lock().unwrap().iter().filter(|v| v["event"] == "export").cloned().collect();
+        assert!(all.iter().all(|v| v["state"] != "preparing" && v["state"] != "running"), "{all:?}");
+        let f: Vec<&Value> = all.iter().filter(|v| v["state"] == "failed").collect();
+        assert_eq!(f.len(), 1, "said once: {all:?}");
+        f[0]["message"].as_str().unwrap().to_string()
+    };
+    // A folder below a file.
+    let m = failed(r.dir.path().join("song.wav").join("videos"));
+    assert!(m.starts_with("The video can't be saved in "), "{m}");
+    std::fs::remove_file(&song).unwrap();
+    let m = failed(r.dir.path().join("out"));
+    assert!(m.starts_with("The song "), "{m}");
+    assert!(walk(&r.dir.path().join("out")).is_empty());
+}
+
+#[test]
+fn the_size_of_an_export_is_told_beforehand() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 10.0}}}));
+    let of = |presets: Value| r.go(json!({"op": "export_size", "presets": presets, "folder": r.dir.path().join("not yet")}));
+    let one = of(json!([{"preset": "vertical", "w": 1080, "h": 1920, "name": "9-16"}]));
+    assert!((one["bytes"].as_f64().unwrap() / 1e6 - 30.0).abs() < 1.5, "{one}");
+    assert!(one["free"].as_u64().unwrap() > 0, "{one}");
+    let two = of(json!([{"preset": "vertical", "w": 1080, "h": 1920, "name": "9-16", "fps": 60}, "full360"]));
+    assert!(two["bytes"].as_f64().unwrap() > one["bytes"].as_f64().unwrap() * 1.3 + 140e6 * 10.0 / 8.0, "{two}");
+}
+
+#[test]
+fn the_picture_on_the_screen_is_saved_as_in_the_video() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"rate": 6.0}, "fx": {"star_trails": 4, "clock": true, "denoise": 1}}}));
+    r.go(json!({"op": "seek", "t": 1.0}));
+    r.still();
+    let out = r.dir.path().join("out");
+    let save = || {
+        let v = r.go(json!({"op": "save_picture", "w": 540, "h": 960, "folder": out}));
+        let p = PathBuf::from(v["path"].as_str().unwrap());
+        assert!(p.starts_with(&out) && p.extension().unwrap() == "jpg", "{p:?}");
+        crate::jpeg::decode(&std::fs::read(&p).unwrap()).unwrap()
+    };
+    let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / a.len() as f32;
+    let p = save();
+    assert_eq!((p.w, p.h), (540, 960));
+    r.go(json!({"op": "export", "presets": [{"preset": "vertical", "w": 540, "h": 960, "name": "9-16"}], "folder": out}));
+    let done = r.wait("finished export", |v| v["state"] == "done" || v["state"] == "failed");
+    let raw = crate::export::tests::seen(Path::new(done["report"]["path"].as_str().unwrap()), 30);
+    assert_eq!(raw.len(), p.px.len());
+    assert!(apart(&raw, &p.px) < 3.0, "mean difference {}", apart(&raw, &p.px));
+    // Looking around, what is seen is what is kept. An earlier picture stays.
+    r.go(json!({"op": "look", "cam": {"yaw": 90.0, "pitch": -30.0, "roll": 0.0, "fov": 60.0, "warmth": 0.0}}));
+    r.still();
+    let q = save();
+    assert!(apart(&q.px, &p.px) > 6.0, "{}", apart(&q.px, &p.px));
+    r.go(json!({"op": "look", "cam": null}));
+    // The whole 360 has the size of the photos.
+    r.go(json!({"op": "edit", "patch": {"view": {"projection": "full"}}}));
+    r.still();
+    let p = save();
+    assert_eq!((p.w, p.h), (1024, 512));
+    let left = walk(&out);
+    assert!(left.len() == 4 && left.iter().all(|p| !p.to_string_lossy().contains("part")), "{left:?}");
 }
 
 #[test]

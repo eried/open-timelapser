@@ -2,6 +2,7 @@
 //! Commands and answers are JSON, so every platform uses the same small interface.
 
 use crate::align::Anchor;
+use crate::awake::Awake;
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
@@ -40,6 +41,8 @@ struct Open {
     go_on: bool,
     /// The anchor the matches belong to, or are being worked out for.
     anchor: Anchor,
+    /// How many threads are working matches out.
+    aligning: usize,
 }
 
 impl Open {
@@ -153,6 +156,9 @@ impl Studio {
             }
         });
         let maker = crate::ai::tool().map(|t| crate::ai::rife(t, &root));
+        // Not waited for, as it may be on a drive that has to wake up.
+        let notes = root.join(HALVES);
+        std::thread::spawn(move || export::sweep(&notes));
         let i = Arc::new(Inner {
             root,
             gpu,
@@ -285,6 +291,7 @@ impl Inner {
                     me.emit(json!({"event": "import_video", "state": "cancelled"}));
                 };
                 self.work(crashed, move |me| {
+                    let _awake = Awake::now();
                     let mut told = Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now);
                     let mut progress = |n, total| {
                         if told.elapsed() > Duration::from_millis(100) {
@@ -462,7 +469,16 @@ impl Inner {
             "size" => self.viewer.size(arg(v, "w")?, arg(v, "h")?),
             "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
             "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
-            "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect(), arg(v, "folder")?)?,
+            "export" => self.export(arg::<Vec<Item>>(v, "presets")?.into_iter().map(Item::split).collect::<Result<_>>()?, arg(v, "folder")?)?,
+            "export_size" => {
+                let (items, folder): (Vec<Item>, PathBuf) = (arg(v, "presets")?, arg(v, "folder")?);
+                let mut n = 0;
+                for (preset, size, _, fps) in items.into_iter().map(Item::split).collect::<Result<Vec<_>>>()? {
+                    n += self.with(|o| export::bytes(&o.history.now, o.timeline()?.duration(), preset, size, fps))?;
+                }
+                return Ok(json!({"bytes": n, "free": tools::free_bytes(&folder)}));
+            }
+            "save_picture" => return self.save_picture(v),
             "gap_look" => return self.gap_look(v),
             "ai_stop" => self.ai.lock().unwrap().stop.store(true, Ordering::Relaxed),
             "ai_resume" => {
@@ -722,6 +738,7 @@ impl Inner {
             _lock: lock,
             go_on: false,
             anchor: Anchor::Ground,
+            aligning: 0,
             history: History::new(p),
         });
         self.emit(json!({"event": "opened"}));
@@ -953,14 +970,20 @@ impl Inner {
                 return Ok(None);
             }
             let was = std::mem::replace(&mut o.anchor, want.clone());
+            o.aligning += 1;
             Ok(Some((want, was, o.analysis.clone(), o.dir.join("cache"), o.cancel.clone())))
         })?;
         if let Some((want, was, a, cache, cancel)) = job {
-            let me = self.clone();
-            std::thread::spawn(move || {
+            let open = cancel.clone();
+            // An export may be waiting for it.
+            let end = move |me: &Arc<Inner>| {
+                me.mine(&open, |o| o.aligning -= 1);
+            };
+            self.work(end.clone(), move |me| {
                 if let Err(e) = me.realign(&want, was, &a, &cache, &cancel) {
                     me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
                 }
+                end(me);
             });
         }
         Ok(())
@@ -1264,14 +1287,15 @@ impl Inner {
         })
     }
 
-    fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>, Option<String>)>, folder: PathBuf) -> Result<()> {
-        let (p, a, cache, want) = self.with(|o| {
+    fn export(self: &Arc<Self>, presets: Vec<Asked>, folder: PathBuf) -> Result<()> {
+        let take = |o: &mut Open| {
             if o.busy {
                 bail!("Photos are still being read. Export works when that is done.");
             }
             let want = o.timeline()?.wanted_ai();
             Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache"), want))
-        })?;
+        };
+        let (now, lining) = self.with(|o| Ok((take(o)?, (o.aligning > 0).then(|| o.cancel.clone()))))?;
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut g = self.export.lock().unwrap();
@@ -1287,36 +1311,61 @@ impl Inner {
             me.emit(json!({"event": "export", "state": "idle"}));
         };
         self.work(crashed, move |me| {
-            me.prepare_ai(&want, &cache, &p.set, &stop);
-            if stop.load(Ordering::Relaxed) {
+            let _awake = Awake::now();
+            let ready = || {
+                export::ready(&folder, &now.0)?;
+                let now = match lining {
+                    // The matches the edit is made with come only at the end of this.
+                    Some(open) => me.lined_up(&open, &stop).and_then(|()| me.with(take))?,
+                    None => now,
+                };
+                me.prepare_ai(&now.3, &now.2, &now.0.set, &stop);
+                Ok(now)
+            };
+            let r: Result<_> = ready();
+            if stop.load(Ordering::Relaxed) || r.is_err() {
                 *me.export.lock().unwrap() = None;
-                me.emit(json!({"event": "export", "state": "cancelled"}));
+                me.emit(match r {
+                    Err(e) if !stop.load(Ordering::Relaxed) => json!({"event": "export", "state": "failed", "message": format!("{e:#}")}),
+                    _ => json!({"event": "export", "state": "cancelled"}),
+                });
                 me.emit(json!({"event": "export", "state": "idle"}));
                 return;
             }
+            let (p, a, cache, _) = r.unwrap();
             // A phone can't hold the preview's photos and the export's at once.
             let short = cfg!(target_os = "android");
             me.viewer.lean(short);
+            // Elsewhere only when it turns out that it can't.
+            let make_room = || {
+                me.viewer.lean(true);
+                std::thread::sleep(Duration::from_millis(500));
+            };
             let items = presets.len();
-            for (k, (preset, size, name)) in presets.into_iter().enumerate() {
+            for (k, (preset, size, name, fps)) in presets.into_iter().enumerate() {
                 let tell = |state: &str, more: Value| {
                     let mut v = json!({"event": "export", "state": state, "preset": preset, "item": k + 1, "items": items});
                     patch(&mut v, more);
                     me.emit(v);
                 };
-                let label = match (size, name) {
-                    (Some((w, h)), Some(n)) if preset != Preset::Full360 => format!("{} {w}x{h}", clean(&n)),
-                    (Some((w, h)), None) if preset != Preset::Full360 => format!("{w}x{h}"),
-                    _ => tag(preset).to_string(),
+                // Asked again at the end, as the video may have become smaller.
+                let out = |w: u32, h: u32| {
+                    let label = match &name {
+                        _ if size.is_none() || preset == Preset::Full360 => tag(preset).to_string(),
+                        Some(n) => format!("{} {w}x{h}", clean(n)),
+                        None => format!("{w}x{h}"),
+                    };
+                    let many = if fps > export::FPS { format!(" {fps}fps") } else { String::new() };
+                    free_name(&folder, &format!("{} {label}{many}", clean(&p.name)), "mp4")
                 };
-                let out = free_name(&folder, &format!("{} {}", clean(&p.name), label));
                 let begun = Instant::now();
                 let mut told = begun;
-                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out, ai: me.maker.lock().unwrap().is_some() };
+                let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, fps, out: &out, ai: me.maker.lock().unwrap().is_some(), open: crate::encode::open, notes: Some(&me.root.join(HALVES)), make_room: &make_room };
                 let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
                     if told.elapsed() > Duration::from_millis(100) || n == total {
                         told = Instant::now();
-                        tell("running", json!({"done": n, "total": total, "left": begun.elapsed().as_secs_f64() / n as f64 * (total - n) as f64}));
+                        let note = if n == total { json!("Finishing") } else { Value::Null };
+                        tell("running", json!({"done": n, "total": total, "left": begun.elapsed().as_secs_f64() / n as f64 * (total - n) as f64, "note": note}));
                     }
                 });
                 match r {
@@ -1333,6 +1382,19 @@ impl Inner {
             me.emit(json!({"event": "export", "state": "idle"}));
         });
         Ok(())
+    }
+
+    /// Waits until the photos of a project are lined up to what it is locked to now.
+    fn lined_up(&self, open: &Arc<AtomicBool>, stop: &AtomicBool) -> Result<()> {
+        self.emit(json!({"event": "export", "state": "preparing", "done": 0, "total": 1, "note": "Lining up the photos"}));
+        loop {
+            match self.mine(open, |o| o.aligning) {
+                Some(0) => return Ok(()),
+                Some(_) if !stop.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(30)),
+                Some(_) => bail!("cancelled"),
+                None => bail!("The timelapse was closed before its photos were lined up."),
+            }
+        }
     }
 
     /// Before an export, makes the AI pictures it shows. Any that fail are shown by motion.
@@ -1371,6 +1433,33 @@ impl Inner {
             // The preview shows them too.
             let _ = self.refresh(false);
         }
+    }
+
+    /// Keeps the picture on the screen as a photo of its own, finished as in a video.
+    fn save_picture(&self, v: &Value) -> Result<Value> {
+        let (w, h, folder): (u32, u32, PathBuf) = (arg(v, "w")?, arg(v, "h")?, arg(v, "folder")?);
+        let (p, a, cache) = self.with(|o| {
+            o.timeline()?;
+            Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache")))
+        })?;
+        let (now, ai) = (self.viewer.status(), self.maker.lock().unwrap().is_some());
+        let (pic, poor) = export::picture(&self.gpu, &p, &a, &cache, ai, now.t, now.looking.then_some(now.cam), (w, h))?;
+        let full = || format!("The picture can't be saved in {}.", folder.display());
+        std::fs::create_dir_all(&folder).with_context(full)?;
+        // One at a time, or two would choose the same name.
+        static NAMING: Mutex<()> = Mutex::new(());
+        let _one = NAMING.lock().unwrap_or_else(|e| e.into_inner());
+        let path = free_name(&folder, &format!("{} {}x{}", clean(&p.name), pic.w, pic.h), "jpg");
+        // Under another name first, so a full disk leaves nothing that looks like a picture. A phone
+        // takes only pictures among pictures, so its ending stays.
+        let part = path.with_extension("part.jpg");
+        let b = crate::jpeg::encode(&pic.px, pic.w, pic.h, 95)?;
+        let r = std::fs::write(&part, b).and_then(|()| std::fs::File::options().write(true).open(&part)?.sync_all()).and_then(|()| std::fs::rename(&part, &path));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        r.with_context(full)?;
+        Ok(json!({"path": path, "w": pic.w, "h": pic.h, "poor": poor}))
     }
 
     /// One gap seen each way it can be filled, `k` of the way across it. Changes nothing.
@@ -1624,21 +1713,29 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
     }
 }
 
-/// One video to export: a preset, or a preset at a chosen size.
+/// One video to export: a preset, or a preset with a size or a number of pictures of the user's choosing.
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum Item {
     Plain(Preset),
     /// The name tells shapes of the same size apart in the file name.
-    Sized { preset: Preset, w: u32, h: u32, #[serde(default)] name: Option<String> },
+    Chosen { preset: Preset, w: Option<u32>, h: Option<u32>, name: Option<String>, fps: Option<u32> },
 }
 
+/// The size, the name of the shape, and the pictures a second.
+type Asked = (Preset, Option<(u32, u32)>, Option<String>, u32);
+
 impl Item {
-    fn split(self) -> (Preset, Option<(u32, u32)>, Option<String>) {
-        match self {
-            Item::Plain(p) => (p, None, None),
-            Item::Sized { preset, w, h, name } => (preset, Some((w, h)), name),
+    fn split(self) -> Result<Asked> {
+        let (preset, size, name, fps) = match self {
+            Item::Plain(p) => (p, None, None, None),
+            Item::Chosen { preset, w, h, name, fps } => (preset, w.zip(h), name, fps),
+        };
+        let fps = fps.unwrap_or(export::FPS);
+        if fps != 30 && fps != 60 {
+            bail!("A video can have 30 or 60 pictures a second, not {fps}.");
         }
+        Ok((preset, size, name, fps))
     }
 }
 
@@ -1787,6 +1884,9 @@ fn only_window(dir: &Path) -> Result<Option<std::fs::File>> {
     }
 }
 
+/// Where halves of videos are written down, in the app's own folder.
+const HALVES: &str = "halves";
+
 /// About what a preview and its small picture take.
 const PREVIEW_ROOM: u64 = 800_000;
 
@@ -1832,11 +1932,11 @@ fn clean(s: &str) -> String {
     if t.is_empty() { "Timelapse".into() } else { t.into() }
 }
 
-fn free_name(dir: &Path, name: &str) -> PathBuf {
-    let mut p = dir.join(format!("{name}.mp4"));
+fn free_name(dir: &Path, name: &str, ending: &str) -> PathBuf {
+    let mut p = dir.join(format!("{name}.{ending}"));
     let mut i = 2;
     while p.exists() {
-        p = dir.join(format!("{name} {i}.mp4"));
+        p = dir.join(format!("{name} {i}.{ending}"));
         i += 1;
     }
     p

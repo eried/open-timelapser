@@ -336,19 +336,6 @@ fn video_encoder(s: &Spec) -> Result<Coder> {
     encoder(&video_format(s, NV12)).or_else(|_| encoder(&video_format(s, FLEXIBLE)))
 }
 
-/// The same video, made smaller if it is larger than this phone can save.
-pub fn fitting(s: Spec) -> Spec {
-    let long = s.w.max(s.h);
-    let smaller = |to: u32| {
-        let k = |v: u32| (v as u64 * to as u64 / long as u64) as u32 & !1;
-        let (w, h) = (k(s.w), k(s.h));
-        Spec { w, h, bitrate: (s.bitrate as u64 * (w as u64 * h as u64) / (s.w as u64 * s.h as u64)) as u32, ..s }
-    };
-    let tries = std::iter::once(s).chain([4096, 3840, 2560, 1920].into_iter().filter(|to| *to < long).map(smaller));
-    // With none that works, the first one says why.
-    tries.into_iter().find(|t| video_encoder(t).is_ok()).unwrap_or(s)
-}
-
 impl Writer {
     pub fn open(s: &Spec, path: &Path) -> Result<Writer> {
         let name = if s.codec == Codec::Hevc { "HEVC" } else { "H.264" };
