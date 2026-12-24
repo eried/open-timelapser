@@ -15,7 +15,7 @@ apt-get install -y -q xvfb > /dev/null
 
 Xvfb :9 -screen 0 1600x1000x24 > /dev/null 2>&1 &
 sleep 2
-export DISPLAY=:9 OTL_LIBRARY=/tmp/library
+export DISPLAY=:9 GDK_BACKEND=x11 OTL_LIBRARY=/tmp/library
 opentimelapser "$PWD/photos" --bench > app.log 2>&1 &
 app=$!
 for i in $(seq 120); do
