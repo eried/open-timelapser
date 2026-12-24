@@ -60,8 +60,8 @@ class _ExportSheetState extends State<ExportSheet> {
   Json? _size;
   String? _asked;
 
-  /// The picture saved here last or why it was not, and whether one is being saved.
-  String? _picture, _trouble;
+  /// The picture saved here last and what to say of its photos, or why it was not, and whether one is being saved.
+  String? _picture, _poor, _trouble;
   bool _saving = false;
 
   @override
@@ -102,12 +102,13 @@ class _ExportSheetState extends State<ExportSheet> {
   Future<void> _save(int w, int h) async {
     setState(() {
       _saving = true;
-      _picture = _trouble = null;
+      _picture = _poor = _trouble = null;
     });
     final to = phonePictures.isEmpty || _folder != phoneMovies ? _folder : File(phonePictures).parent.path;
     try {
       final r = await s.engine.callSlow('save_picture', {'w': w, 'h': h, 'folder': to}) as Json;
       _picture = r['path'] as String;
+      _poor = _damaged(r['poor']);
       if (Platform.isAndroid) await madeVideo(_picture!);
     } on EngineError catch (e) {
       _trouble = e.message;
@@ -210,7 +211,7 @@ class _ExportSheetState extends State<ExportSheet> {
           ],
         ),
         MediaNote(s, onReady: () => setState(() {})),
-        if (_picture case final at?)
+        if (_picture case final at?) ...[
           Row(
             children: [
               Icon(Icons.check_circle_outline, size: 18, color: Tone.aurora),
@@ -219,6 +220,8 @@ class _ExportSheetState extends State<ExportSheet> {
               if (!onPhone) TextButton(onPressed: () => showVideo(at), child: const Text('Show file')),
             ],
           ),
+          if (_poor case final why?) Text(why, style: quiet.copyWith(color: Tone.lamp)),
+        ],
         if (_trouble case final why?) Text(why, style: TextStyle(color: Tone.brake, fontSize: 13)),
         const SizedBox(height: 12),
         // Beside each other where there is room.
@@ -302,6 +305,18 @@ class _ExportSheetState extends State<ExportSheet> {
   }
 }
 
+/// What is said of photos, by their numbers, that could only be shown from their small preview. Null for none.
+String? _damaged(Object? numbers) {
+  final n = [for (final i in numbers as List? ?? const []) i as int];
+  if (n.isEmpty) return null;
+  final which = switch (n.length) {
+    1 => 'Photo ${n.single}',
+    < 5 => 'Photos ${n.take(n.length - 1).join(', ')} and ${n.last}',
+    _ => '${n.length} photos',
+  };
+  return '$which could not be read in full, so ${n.length > 1 ? 'their small previews are' : 'its small preview is'} used.';
+}
+
 class _Done extends StatefulWidget {
   const _Done(this.r);
   final Json r;
@@ -328,8 +343,10 @@ class _DoneState extends State<_Done> {
   @override
   Widget build(BuildContext context) {
     final path = r['path'] as String;
-    final poor = [for (final n in r['poor'] as List? ?? const []) n as int];
-    final many = poor.length > 1;
+    final less = [
+      ?_damaged(r['poor']),
+      if (r['soft'] == true) 'A little less sharp, as ${onPhone ? 'this phone' : 'the graphics card'} is short of memory.',
+    ];
     final size = r['w'] == null ? '' : '${r['w']} x ${r['h']}${num_(r['fps'], 30) > 31 ? ', ${num_(r['fps']).round()} a second' : ''}, ';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -343,15 +360,7 @@ class _DoneState extends State<_Done> {
               children: [
                 Text(path.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13.5)),
                 Text('$size${num_(r['seconds']).toStringAsFixed(1)} s, ${(num_(r['bytes']) / 1e6).toStringAsFixed(0)} MB, made in ${num_(r['took']).round()} s', style: quiet),
-                if (poor.isNotEmpty)
-                  Text(
-                    '${!many
-                        ? 'Photo ${poor.first}'
-                        : poor.length < 5
-                        ? 'Photos ${poor.take(poor.length - 1).join(', ')} and ${poor.last}'
-                        : '${poor.length} photos'} could not be read in full, so ${many ? 'their small previews are' : 'its small preview is'} used.',
-                    style: quiet.copyWith(color: Tone.lamp),
-                  ),
+                for (final l in less) Text(l, style: quiet.copyWith(color: Tone.lamp)),
               ],
             ),
           ),

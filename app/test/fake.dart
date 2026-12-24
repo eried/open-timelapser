@@ -38,6 +38,9 @@ class FakeEngine extends Engine {
   /// How large a video becomes, and how much is free there. Null is an engine that can't say.
   Json? size = {'bytes': 190000000, 'free': 50000000000};
 
+  /// Damaged photos in a picture that is saved.
+  List<int> poor = [];
+
   /// What the curves say everywhere.
   Json curve = {'yaw': 1.0, 'pitch': 1.0, 'fov': 1.0, 'speed': 1.0, 'track': 1.0};
 
@@ -243,7 +246,7 @@ class FakeEngine extends Engine {
       case 'export_size':
         return size ?? (throw EngineError('unknown command export_size'));
       case 'save_picture':
-        return {'path': r'C:\v\First night.jpg'};
+        return {'path': r'C:\v\First night.jpg', 'w': args['w'], 'h': args['h'], 'poor': poor};
       case 'picture':
         return {'file': 'nowhere/${args['kind']}.jpg', 'w': 100, 'h': 50};
       case 'info':

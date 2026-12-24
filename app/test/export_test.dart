@@ -108,11 +108,17 @@ void main() {
     expect(asked['folder'], isNotEmpty);
     expect(find.text('First night.jpg'), findsOneWidget);
     expect(find.text('Show file'), findsOneWidget);
+    expect(find.textContaining('could not be read'), findsNothing);
+    e.poor = [5];
+    await press(t, 'Save this picture');
+    await t.pumpAndSettle();
+    expect(find.text('Photo 5 could not be read in full, so its small preview is used.'), findsOneWidget);
     e.fail = 'The disk is full.';
     await press(t, 'Save this picture');
     await t.pumpAndSettle();
     expect(inSheet(find.text('The disk is full.')), findsOneWidget);
     expect(find.text('First night.jpg'), findsNothing);
+    expect(find.textContaining('could not be read'), findsNothing);
   });
 
   testWidgets('the result tells the size made, and photos shown from their small preview', (t) async {
@@ -139,6 +145,9 @@ void main() {
     await done({'poor': [for (var i = 1; i < 21; i++) i]});
     expect(find.text('3.3 s, 9 MB, made in 2 s'), findsOneWidget);
     expect(find.text('20 photos could not be read in full, so their small previews are used.'), findsOneWidget);
+    expect(find.textContaining('less sharp'), findsNothing);
+    await done({'soft': true});
+    expect(find.text('A little less sharp, as the graphics card is short of memory.'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
