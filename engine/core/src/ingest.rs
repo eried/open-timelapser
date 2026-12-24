@@ -340,7 +340,7 @@ fn choose_gap_method(cache: &Path, a: &Analysis, span: Span) -> GapMethod {
         .filter_map(|&i| {
             let g = |j: usize| load_cached(cache, j).ok().map(|p| upright(&p, &a.matches[j].unwrap().pose, span, flow::FLOW_W, flow::FLOW_H));
             let (p, m, q) = (g(i - 1)?, g(i)?, g(i + 1)?);
-            let f = flow::estimate(&p, &q);
+            let f = flow::estimate_in(span, &p, &q);
             let zero = flow::Flow { w: p.w, h: p.h, v: vec![[0.0; 2]; p.px.len()] };
             Some(flow::mse(&flow::between(&p, &q, &f, 0.5), &m) < flow::mse(&flow::between(&p, &q, &zero, 0.5), &m))
         })
