@@ -54,14 +54,15 @@ class _HomeState extends State<Home> {
     super.dispose();
   }
 
-  Future<void> _look() async {
+  Future<void> _look({bool anew = false}) async {
     var found = const <Drive>[];
     try {
-      found = await drives();
+      found = await drives(anew: anew);
     } on FileSystemException {
       // A drive that went away while being looked at.
     }
-    if (mounted) setState(() => _cards = found);
+    String all(List<Drive> l) => [for (final d in l) d.path].join('|');
+    if (mounted && all(found) != all(_cards)) setState(() => _cards = found);
   }
 
   /// A phone reads folders only after its user allowed it. Says whether it may.
@@ -107,7 +108,7 @@ class _HomeState extends State<Home> {
     }
     if (!await _allowed()) return;
     // Phones don't know .OSV clips as videos, so any file can be picked there.
-    final f = await _asked(() => pickFile('Videos and camera clips', const ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv', 'OSV'], const ['*/*'], button: 'Open'));
+    final f = await _asked(() => pickFile('Videos and camera clips', const ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'osv'], const ['*/*'], button: 'Open'));
     if (f != null && mounted) await VideoImport.show(context, s, f);
   }
 
@@ -267,7 +268,6 @@ class _HomeState extends State<Home> {
               FilledButton.icon(onPressed: s.scanning ? null : _pick, icon: const Icon(Icons.folder_open, size: 18), label: const Text('Open folder')),
               OutlinedButton.icon(onPressed: s.scanning ? null : _video, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Open a video')),
               for (final c in _cards) OutlinedButton.icon(onPressed: s.scanning ? null : () => _card(c), icon: const Icon(Icons.sd_card_outlined, size: 18), label: Text(c.name)),
-              ListIcon(Icons.refresh, 'Look for cameras again', _look),
             ],
           ),
           MediaNote(s),
