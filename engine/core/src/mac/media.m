@@ -3,6 +3,7 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #include <pthread.h>
@@ -384,7 +385,30 @@ typedef struct {
   bool busy[PARTS];
   int64_t ahead;
   int room;
+  // Pairs that pass by on the way from the system to the ear.
+  double way;
 } OtlOut;
+
+static bool ask(AudioObjectID who, AudioObjectPropertySelector what, AudioObjectPropertyScope scope, void *to, UInt32 size) {
+  AudioObjectPropertyAddress a = {what, scope, kAudioObjectPropertyElementMain};
+  return AudioObjectGetPropertyData(who, &a, 0, NULL, &size, to) == noErr;
+}
+
+// Seconds sound takes from the system to the ear. With Bluetooth headphones that is much longer
+// than our own queue.
+static double way_out(void) {
+  AudioDeviceID d = kAudioObjectUnknown;
+  Float64 rate = 0;
+  if (!ask(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, &d, sizeof d) || d == kAudioObjectUnknown) return 0;
+  if (!ask(d, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, &rate, sizeof rate) || rate <= 0) return 0;
+  const AudioObjectPropertySelector parts[] = {kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset, kAudioDevicePropertyBufferFrameSize};
+  double sum = 0;
+  for (int i = 0; i < 3; i++) {
+    UInt32 v = 0;
+    if (ask(d, parts[i], kAudioObjectPropertyScopeOutput, &v, sizeof v)) sum += v;
+  }
+  return fmin(sum / rate, 1);
+}
 
 static void played(void *user, AudioQueueRef q, AudioQueueBufferRef b) {
   OtlOut *me = user;
@@ -411,6 +435,7 @@ void otl_mac_out_free(void *p) {
 void *otl_mac_out(int rate, int room) {
   OtlOut *me = calloc(1, sizeof *me);
   me->room = room;
+  me->way = way_out() * rate;
   me->free = dispatch_semaphore_create(PARTS);
   pthread_mutex_init(&me->lock, NULL);
   AudioStreamBasicDescription d = pcm16(rate);
@@ -431,7 +456,7 @@ double otl_mac_ahead(void *p) {
   pthread_mutex_lock(&me->lock);
   int64_t n = me->ahead;
   pthread_mutex_unlock(&me->lock);
-  return n;
+  return n + me->way;
 }
 
 // Waits for room, two seconds at most. `count` is no more than the room given at the start.

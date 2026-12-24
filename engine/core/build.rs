@@ -17,7 +17,7 @@ fn main() {
     run(Command::new("xcrun").args(["ar", "crs", &library, &object]));
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=otlmac");
-    for f in ["AVFoundation", "AudioToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "Foundation"] {
+    for f in ["AVFoundation", "AudioToolbox", "CoreAudio", "CoreMedia", "CoreVideo", "CoreFoundation", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }
 }

@@ -13,6 +13,9 @@ const PIECE: usize = RATE as usize / 100;
 const SILENT: Duration = Duration::from_millis(500);
 /// Off by more than this, the sound jumps.
 const FAR: f64 = 0.08;
+/// Seconds. What a system says about the way of the sound beyond our queue is believed up to here.
+#[cfg(any(windows, target_os = "android"))]
+const LONGEST_WAY: f64 = 1.0;
 
 /// Where the picture was at a moment.
 #[derive(Clone, Copy)]
@@ -270,7 +273,7 @@ impl Voice {
 
 #[cfg(windows)]
 mod out {
-    use super::RATE;
+    use super::{LONGEST_WAY, RATE};
     use anyhow::{bail, Result};
     use std::time::{Duration, Instant};
     use windows::Win32::Media::Audio::*;
@@ -281,6 +284,9 @@ mod out {
         client: IAudioClient,
         to: IAudioRenderClient,
         room: u32,
+        /// Tells which sound is heard now, in steps of its own, and how many make a second.
+        clock: Option<(IAudioClock, f64)>,
+        written: u64,
     }
 
     impl Out {
@@ -292,15 +298,22 @@ mod out {
                 let client: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
                 let f = WAVEFORMATEX { wFormatTag: 1, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
                 client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 600_000, 0, &f, None)?;
-                let me = Out { room: client.GetBufferSize()?, to: client.GetService()?, client };
+                let clock = client.GetService::<IAudioClock>().ok().and_then(|c| c.GetFrequency().ok().filter(|f| *f > 0).map(|f| (c, f as f64)));
+                let me = Out { room: client.GetBufferSize()?, to: client.GetService()?, client, clock, written: 0 };
                 me.client.Start()?;
                 Ok(me)
             }
         }
 
-        /// Seconds of sound still to be heard.
+        /// Seconds until sound written now is heard. A Bluetooth headset takes much longer than
+        /// our own queue.
         pub fn ahead(&self) -> f64 {
-            unsafe { self.client.GetCurrentPadding() }.unwrap_or(0) as f64 / RATE as f64
+            let queued = unsafe { self.client.GetCurrentPadding() }.unwrap_or(0) as f64 / RATE as f64;
+            let mut at = 0;
+            match &self.clock {
+                Some((c, f)) if unsafe { c.GetPosition(&mut at, None) }.is_ok() => (self.written as f64 / RATE as f64 - at as f64 / f).clamp(queued, queued + LONGEST_WAY),
+                _ => queued,
+            }
         }
 
         /// Waits until there is room.
@@ -318,6 +331,7 @@ mod out {
                 std::ptr::copy_nonoverlapping(b.as_ptr() as *const u8, p, b.len() * 2);
                 self.to.ReleaseBuffer(n, 0)?;
             }
+            self.written += n as u64;
             Ok(())
         }
     }
@@ -333,7 +347,7 @@ mod out {
 
 #[cfg(target_os = "android")]
 mod out {
-    use super::RATE;
+    use super::{LONGEST_WAY, RATE};
     use anyhow::{bail, Result};
 
     enum Builder {}
@@ -355,6 +369,7 @@ mod out {
         fn AAudioStream_write(s: *mut Stream, b: *const i16, frames: i32, wait_ns: i64) -> i32;
         fn AAudioStream_getFramesWritten(s: *mut Stream) -> i64;
         fn AAudioStream_getFramesRead(s: *mut Stream) -> i64;
+        fn AAudioStream_getTimestamp(s: *mut Stream, clock: i32, frame: *mut i64, at_ns: *mut i64) -> i32;
     }
 
     pub struct Out(*mut Stream);
@@ -388,9 +403,20 @@ mod out {
             }
         }
 
-        /// Seconds of sound still to be heard.
+        /// Seconds until sound written now is heard. Bluetooth headphones take much longer than
+        /// our own queue.
         pub fn ahead(&self) -> f64 {
-            unsafe { AAudioStream_getFramesWritten(self.0) - AAudioStream_getFramesRead(self.0) }.max(0) as f64 / RATE as f64
+            let written = unsafe { AAudioStream_getFramesWritten(self.0) };
+            let queued = (written - unsafe { AAudioStream_getFramesRead(self.0) }).max(0) as f64 / RATE as f64;
+            // Which sound was heard when. There is no answer for the first moments.
+            let (mut frame, mut at) = (0i64, 0i64);
+            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            let known = unsafe { AAudioStream_getTimestamp(self.0, libc::CLOCK_MONOTONIC, &mut frame, &mut at) == 0 && libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) == 0 };
+            if !known || frame <= 0 {
+                return queued;
+            }
+            let since = (now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64 - at) as f64 / 1e9;
+            ((written - frame) as f64 / RATE as f64 - since).clamp(queued, queued + LONGEST_WAY)
         }
 
         /// Waits until there is room.
