@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -27,7 +28,9 @@ class GapExplorer extends StatefulWidget {
 class _GapExplorerState extends State<GapExplorer> {
   double _k = 0.5;
   Map<String, String> _files = {};
-  bool _looking = false;
+
+  /// One place is looked at at a time. Asked for another meanwhile, that one is next.
+  bool _looking = false, _again = false;
   String? _problem;
   String? _detail;
 
@@ -38,18 +41,25 @@ class _GapExplorerState extends State<GapExplorer> {
   }
 
   Future<void> _look() async {
+    _again = _looking;
+    if (_looking) return;
     setState(() => _looking = true);
-    try {
-      final a = _aspect;
-      final (w, h) = a >= 1 ? (480, (480 / a).round()) : ((480 * a).round(), 480);
-      final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': w, 'h': h}) as Json;
-      _files = Map<String, String>.from(r['files'] as Map);
-      final why = r['ai_problem'];
-      _problem = why == null ? null : 'The AI picture could not be made, so only Fade and Motion are shown. $why';
-      _detail = r['ai_detail'] as String?;
-    } on EngineError catch (e) {
-      _problem = e.message;
-    }
+    do {
+      _again = false;
+      try {
+        final a = _aspect;
+        final (w, h) = a >= 1 ? (480, (480 / a).round()) : ((480 * a).round(), 480);
+        final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': w, 'h': h}) as Json;
+        // The next look has taken these files away.
+        if (_again) continue;
+        _files = Map<String, String>.from(r['files'] as Map);
+        final why = r['ai_problem'];
+        _problem = why == null ? null : 'The AI picture could not be made, so only Fade and Motion are shown. $why';
+        _detail = r['ai_detail'] as String?;
+      } on EngineError catch (e) {
+        _problem = e.message;
+      }
+    } while (_again && mounted);
     if (mounted) setState(() => _looking = false);
   }
 
@@ -76,7 +86,7 @@ class _GapExplorerState extends State<GapExplorer> {
     return Dialog(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1080),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -123,7 +133,8 @@ class _GapExplorerState extends State<GapExplorer> {
 
   Widget _pick(String k) {
     final f = _files[k];
-    final inUse = widget.gap['how'] == k;
+    // Left to the app, a gap that is filled is filled the way all are.
+    final inUse = k == (widget.gap['how'] ?? (widget.gap['filled'] == true ? widget.s.model?.gapWay : null));
     return Column(
       key: ValueKey('pick-$k'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -131,7 +142,8 @@ class _GapExplorerState extends State<GapExplorer> {
         Text(inUse ? '${_names[k]}  (in use)' : _names[k]!, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
         ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 420),
+          // As much as the window leaves beside the rest.
+          constraints: BoxConstraints(maxHeight: math.max(140, math.min(420, MediaQuery.sizeOf(context).height - 330))),
           child: AspectRatio(
             aspectRatio: _aspect,
             child: ClipRRect(

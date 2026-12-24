@@ -874,7 +874,7 @@ void main() {
     // In the shape of the video: 9:16 here.
     expect(e.made('gap_look').single, allOf(containsPair('at', 50), containsPair('w', 270), containsPair('h', 480)));
     final x = find.byType(GapExplorer);
-    for (final n in ['Fade', 'Motion', 'AI']) {
+    for (final n in ['Fade', 'Motion', 'AI  (in use)']) {
       expect(find.descendant(of: x, matching: find.text(n)), findsOneWidget);
     }
     expect(find.descendant(of: x, matching: find.text('Use this')), findsNWidgets(3));

@@ -2370,7 +2370,7 @@ class _CompareState extends State<_Compare> {
             'split' => 'Photo ${with_ + 1}, the B flag on the timeline, on the other side. Drag the divider.',
             'difference' => 'Black means the same as photo ${with_ + 1}, the B flag on the timeline.',
             'before' => 'The untouched photo on the ${how['down'] == true ? 'bottom' : 'right'}.',
-            _ => 'The picture next to another photo, or next to the untouched one.',
+            _ => 'The picture next to another photo, or next to the untouched one. Holding the picture shows the untouched photo too.',
           }),
           if (mode == 'split' || mode == 'before') ...[
             const SizedBox(height: 10),

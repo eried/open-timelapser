@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'device.dart';
@@ -53,7 +54,42 @@ class _PreviewState extends State<Preview> {
     _resize?.cancel();
     _wheel?.cancel();
     _wait?.cancel();
+    _holding?.cancel();
     super.dispose();
+  }
+
+  /// Fingers on the picture, and the wait until one that stays where it is counts as holding it.
+  int _down = 0;
+  Timer? _holding;
+
+  /// The picture is held, and shows the photo as it was taken.
+  bool _untouched = false;
+
+  void _press(PointerDownEvent e) {
+    _holding?.cancel();
+    if (++_down > 1 || e.buttons != kPrimaryButton) return _release();
+    if (s.status.value.recording || s.following.value || s.compare['mode'] != 'off') return;
+    _holding = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || _turned || s.model == null) return;
+      if (onPhone) HapticFeedback.selectionClick();
+      // Its divider is beside the picture, so all of it is the other side.
+      s.run('compare', {
+        'how': {'mode': 'before', 'at': -0.1},
+      });
+      setState(() => _untouched = true);
+    });
+  }
+
+  void _lift(PointerEvent _) {
+    _down = math.max(0, _down - 1);
+    _release();
+  }
+
+  void _release() {
+    _holding?.cancel();
+    if (!_untouched) return;
+    s.run('compare', {'how': s.compare});
+    setState(() => _untouched = false);
   }
 
   double _aspect(Model m) => switch (m.view['projection']) {
@@ -96,7 +132,7 @@ class _PreviewState extends State<Preview> {
   }
 
   void _update(ScaleUpdateDetails d, Size box, Model m) {
-    if (m.view['projection'] == 'full') return;
+    if (m.view['projection'] == 'full' || _untouched) return;
     if (s.following.value) {
       s.nudge(d.focalPointDelta.dx / box.longestSide, d.focalPointDelta.dy / box.longestSide, d.scale / _pinch);
       _pinch = d.scale;
@@ -157,8 +193,11 @@ class _PreviewState extends State<Preview> {
               fit: StackFit.expand,
               children: [
                 Semantics(
-                  label: 'Preview. Drag to look around, scroll to zoom.',
+                  label: 'Preview. Drag to look around, scroll to zoom, hold to see the untouched photo.',
                   child: Listener(
+                    onPointerDown: _press,
+                    onPointerUp: _lift,
+                    onPointerCancel: _lift,
                     onPointerSignal: (e) => _scroll(e, m),
                     child: GestureDetector(
                       onScaleStart: _start,
@@ -210,7 +249,11 @@ class _PreviewState extends State<Preview> {
                 ),
                 ValueListenableBuilder(
                   valueListenable: s.arranging,
-                  builder: (context, on, _) => on && m.raw['view']?['projection'] != 'full' ? Positioned.fill(child: _Arranger(s, box)) : const SizedBox(),
+                  builder: (context, on, _) => on && m.view['projection'] != 'full' ? Positioned.fill(child: _Arranger(s, box)) : const SizedBox(),
+                ),
+                ValueListenableBuilder(
+                  valueListenable: s.peek,
+                  builder: (context, i, _) => i == null || s.used(i) && m.inside(i) ? const SizedBox() : Positioned.fill(child: _peek(m, i, (box.width * dpr).round())),
                 ),
               ],
             );
@@ -254,6 +297,57 @@ class _PreviewState extends State<Preview> {
     return down
         ? Positioned(top: box.height * at - 16, left: 0, right: 0, height: 32, child: handle)
         : Positioned(left: box.width * at - 16, top: 0, bottom: 0, width: 32, child: handle);
+  }
+
+  /// What is on the picture instead of the video, with a way back.
+  Widget _tag(String words, String tip, VoidCallback close) => Positioned(
+    left: 8,
+    top: 8,
+    right: 8,
+    child: Align(
+      alignment: Alignment.topLeft,
+      child: Material(
+        color: Tone.dusk.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.only(left: 12),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            // Shrinks to its words, and never wider than the picture.
+            children: [
+              Flexible(
+                child: Text(words, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+              ),
+              IconButton(
+                tooltip: tip,
+                visualDensity: VisualDensity.compact,
+                onPressed: close,
+                icon: Icon(Icons.close, size: 16, color: Tone.lamp),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  /// A photo that is not in the video, as it was taken. A press anywhere goes back to the video.
+  Widget _peek(Model m, int i, int wide) {
+    void close() => s.peek.value = null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => close(),
+          child: ColoredBox(
+            color: Colors.black,
+            child: Image.file(File(m.preview(i)), cacheWidth: math.max(1, wide), fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox()),
+          ),
+        ),
+        _tag('Photo ${i + 1}, ${m.inside(i) ? 'left out' : 'trimmed off'}', 'Back to the video', close),
+      ],
+    );
   }
 
   Widget _badges(Status st, Model m) {
@@ -319,11 +413,11 @@ class _PreviewState extends State<Preview> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Tooltip(
-                    message: 'You turned away from the camera move. This makes the new view part of it.',
+                    message: 'You turned away from the camera move. This makes the new view part of it${shortcut('K')}.',
                     child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Keep as keyframe')),
                   ),
                   Tooltip(
-                    message: 'Drops the new view. The camera goes on as it was.',
+                    message: 'Drops the new view${shortcut('Esc')}. The camera goes on as it was.',
                     child: FilledButton.tonal(
                       style: _small.merge(FilledButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow)),
                       onPressed: s.stopLooking,
@@ -335,45 +429,16 @@ class _PreviewState extends State<Preview> {
             ),
           ),
         if (s.compare['mode'] case final mode when mode != 'off')
-          Positioned(
-            left: 8,
-            top: 8,
-            right: 8,
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Material(
-                color: Tone.dusk.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(14),
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 12),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    // Shrinks to its words, and never wider than the picture.
-                    children: [
-                      Flexible(
-                        child: Text(
-                          overflow: TextOverflow.ellipsis,
-                          'Comparing: ${switch (mode) {
-                            'split' => 'two photos',
-                            'difference' => 'difference',
-                            _ => 'before and after',
-                          }}',
-                          style: const TextStyle(fontSize: 12.5),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Stop comparing',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => s.setCompare(const {'mode': 'off'}),
-                        icon: Icon(Icons.close, size: 16, color: Tone.lamp),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+          _tag(
+            'Comparing: ${switch (mode) {
+              'split' => 'two photos',
+              'difference' => 'difference',
+              _ => 'before and after',
+            }}',
+            'Stop comparing',
+            () => s.setCompare(const {'mode': 'off'}),
           ),
-        if (s.compare['mode'] == 'before' && changes(m).isEmpty)
+        if (_untouched ? 'The untouched photo' : (s.compare['mode'] == 'before' && changes(m).isEmpty ? 'Nothing changed yet' : null) case final words?)
           Positioned(
             left: 0,
             right: 0,
@@ -381,9 +446,9 @@ class _PreviewState extends State<Preview> {
             child: Center(
               child: DecoratedBox(
                 decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(6)),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Text('Nothing changed yet', style: TextStyle(fontSize: 13)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Text(words, style: const TextStyle(fontSize: 13)),
                 ),
               ),
             ),
@@ -474,7 +539,27 @@ class _ArrangerState extends State<_Arranger> {
   Widget build(BuildContext context) {
     final boxes = _boxes();
     if (_what != null && _live != null) boxes[_what!] = _live!;
-    return Stack(children: [for (final MapEntry(key: what, value: b) in boxes.entries) ..._frame(what, b)]);
+    return Stack(
+      children: [
+        // Apps for tall videos put their own buttons and words there. Only shown here, never in the video.
+        if (box.height > box.width)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: box.height * 0.2,
+            child: IgnorePointer(
+              child: ColoredBox(
+                color: Colors.black.withValues(alpha: 0.35),
+                child: const Center(
+                  child: Text('Covered on phones', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: Colors.white70)),
+                ),
+              ),
+            ),
+          ),
+        for (final MapEntry(key: what, value: b) in boxes.entries) ..._frame(what, b),
+      ],
+    );
   }
 
   List<Widget> _frame(String what, Rect b) {
@@ -484,6 +569,11 @@ class _ArrangerState extends State<_Arranger> {
       'moon' => ('Moon', 'moon'),
       _ => ('Information', 'information'),
     };
+    // The corner is as large as a fingertip where there are fingers, mostly outside the box, and
+    // always on the picture. What is seen of it stays small.
+    final reach = onPhone ? 40.0 : 14.0;
+    final inner = onPhone ? 12.0 : 7.0;
+    final grip = Offset(math.min(r.right - inner, box.width - reach), math.min(r.bottom - inner, box.height - reach));
     return [
       Positioned.fromRect(
         rect: r,
@@ -522,23 +612,36 @@ class _ArrangerState extends State<_Arranger> {
         ),
       ),
       Positioned(
-        left: r.right - 7,
-        top: r.bottom - 7,
+        left: grip.dx,
+        top: grip.dy,
         child: Tooltip(
           message: 'Drag to resize the $words',
           child: MouseRegion(
             cursor: SystemMouseCursors.resizeDownRight,
             child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onPanStart: (_) => _begin(what, b, true),
               onPanUpdate: (d) => _move(d.delta),
               onPanEnd: (_) => _end(),
-              child: Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: Tone.lamp,
-                  border: Border.all(color: Tone.dusk, width: 2),
-                  borderRadius: BorderRadius.circular(3),
+              child: SizedBox.square(
+                dimension: reach,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned(
+                      left: r.right - 7 - grip.dx,
+                      top: r.bottom - 7 - grip.dy,
+                      width: 14,
+                      height: 14,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Tone.lamp,
+                          border: Border.all(color: Tone.dusk, width: 2),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

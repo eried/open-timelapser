@@ -5,6 +5,7 @@ import 'package:opentimelapser/controller.dart';
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
+import 'package:opentimelapser/gap_explorer.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
