@@ -935,7 +935,11 @@ class _VideoImportState extends State<VideoImport> {
   }
 
   void _news() {
-    if (_on && _state == 'done' && s.video.value['message'] == null) return Navigator.of(context).pop();
+    if (_on && _state == 'done' && s.video.value['message'] == null) {
+      // Hidden a moment ago, it is on its way out already.
+      if (ModalRoute.of(context)?.isCurrent ?? false) Navigator.of(context).pop();
+      return;
+    }
     setState(() {
       // Stopped or failed: it can be tried again.
       if (_on && !_running && _info == null && _problem == null && _said == null) _ask();

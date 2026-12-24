@@ -123,6 +123,23 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('an import that ends just as its window is hidden leaves the start page alone', (t) async {
+    final s = await start(t);
+    await open(t, s, 'E:/c/long.OSV');
+    await t.tap(go);
+    await t.pump();
+    await t.tap(find.text('Hide'));
+    await t.pump();
+    // The window is still fading out.
+    await t.pump(const Duration(milliseconds: 30));
+    expect(find.byType(VideoImport), findsOneWidget);
+    e.emit({'event': 'import_video', 'state': 'done', 'folder': 'C:/lib/a'});
+    await t.pumpAndSettle();
+    expect(find.byType(VideoImport), findsNothing);
+    expect(find.byType(Home), findsOneWidget);
+    await t.pump(const Duration(seconds: 10));
+  });
+
   testWidgets('a failed import nobody watched is still told on the start page', (t) async {
     await start(t);
     e.emit({'event': 'import_video', 'state': 'failed', 'message': 'The disk is full.'});
