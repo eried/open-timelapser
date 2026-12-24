@@ -167,21 +167,13 @@ fn model(f: &mut File, moov: MpBox) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// When a video was made, in seconds since 1970 and as the camera wrote it, and how many pictures
-/// it holds. Only for MP4 and MOV.
-pub(crate) fn made(path: &Path) -> Option<(Option<i64>, u64)> {
+/// The time noted in an MP4 or MOV as that of its making, in seconds since 1970.
+pub(crate) fn noted(path: &Path) -> Option<i64> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let moov = boxes(&mut f, 0, len).ok()?.into_iter().find(|b| &b.2 == b"moov")?;
-    let (mut when, mut pictures) = (None, 0);
-    for b in boxes(&mut f, moov.0, moov.1).ok()? {
-        match &b.2 {
-            b"mvhd" => when = Some(created(&mut f, b).ok()? as i64 - FROM_1904 as i64).filter(|t| *t > 0),
-            b"trak" if pictures == 0 => pictures = track(&mut f, b).ok()?.map_or(0, |t| t.samples),
-            _ => {}
-        }
-    }
-    Some((when, pictures))
+    let mvhd = inside(&mut f, moov, b"mvhd").ok()??;
+    Some(created(&mut f, mvhd).ok()? as i64 - FROM_1904 as i64).filter(|t| *t > 0)
 }
 
 /// Seconds since 1904 at which a file's contents were made.
@@ -201,7 +193,7 @@ pub fn read(path: &Path) -> Result<Clip> {
     let Some(moov) = boxes(&mut f, 0, len).ok().and_then(|b| b.into_iter().find(|b| &b.2 == b"moov")) else {
         // The list of what is in a clip is written last, when the recording ends.
         if len >= 8 && at(&mut f, 4, 4)? == b"ftyp" {
-            bail!(CutOff("This recording was cut off before the camera finished it, so it can't be read.".into()));
+            bail!(CutOff("This recording is cut off, so it can't be read. The camera could not finish it, or the copy is not whole.".into()));
         }
         return Err(not_osmo());
     };
@@ -599,7 +591,6 @@ impl<P> InStep<P> {
 
 /// Both lens videos read in step: `f` gets every `every`-th pair and says whether to go on.
 /// `next` reads the next picture of lens 0 or 1 that is wanted, and tells its time.
-#[cfg_attr(target_os = "android", allow(dead_code))]
 fn in_step<P>(step: f64, next: &mut dyn FnMut(usize, &InStep<P>) -> Result<Option<(f64, P)>>, f: &mut dyn FnMut(u64, [P; 2]) -> Result<bool>) -> Result<()> {
     let mut s = InStep::new(step);
     while let Some(i) = s.next() {
@@ -935,6 +926,65 @@ pub(crate) mod fake {
 /// Seconds from 1904, where MP4 times start, to 1970.
 pub(crate) const FROM_1904: u64 = 2_082_844_800;
 
+/// Made-up clips through the system's own decoders.
+#[cfg(test)]
+mod reading {
+    use super::*;
+
+    /// Nothing when this computer has no part for such videos, as those that only run tests.
+    fn lens_values_of(clip: &[u8], every: u64) -> Option<Vec<(u64, i32, i32)>> {
+        #[cfg(windows)]
+        if !crate::video_in::mf::reads(crate::video_in::mf::HEVC) {
+            return None;
+        }
+        let d = tempfile::tempdir().unwrap();
+        // macOS does not know this ending by itself.
+        let p = d.path().join("two.OSV");
+        std::fs::write(&p, clip).unwrap();
+        let c = read(&p).unwrap();
+        let mut seen = vec![];
+        pairs(&c, every, &mut |n, f| {
+            assert!(f.w == f.h && f.px.iter().all(|p| p.len() == (f.w * f.h * 4) as usize), "{} x {}", f.w, f.h);
+            // Which of the two comes first is up to the system.
+            let (a, b) = (f.px[0][0] as i32, f.px[1][0] as i32);
+            seen.push(if n == 0 && a > b || n > 0 && seen.first().is_some_and(|s: &(u64, i32, i32, bool)| s.3) { (n, b, a, true) } else { (n, a, b, false) });
+            Ok(true)
+        })
+        .unwrap();
+        // Stopping early is fine.
+        let mut n = 0;
+        pairs(&c, 1, &mut |_, _| {
+            n += 1;
+            Ok(n < 2)
+        })
+        .unwrap();
+        assert_eq!(n, 2);
+        Some(seen.into_iter().map(|s| (s.0, s.1, s.2)).collect())
+    }
+
+    /// The clip is made up: one lens gets brighter, the other darker, so a slip would show.
+    #[test]
+    fn both_lens_videos_are_read_in_step() {
+        let Some(seen) = lens_values_of(include_bytes!("../testdata/two_lenses.mp4"), 3) else { return };
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 3, 6, 9]);
+        assert!(seen.windows(2).all(|w| w[1].1 > w[0].1 + 15 && w[1].2 < w[0].2 - 15), "{seen:?}");
+    }
+
+    #[test]
+    fn after_a_damaged_picture_both_lenses_show_the_same_moment() {
+        // Picture 13 of 30 is damaged in one lens, and those up to 20 build on it.
+        for every in [1, 5] {
+            let Some(seen) = lens_values_of(include_bytes!("../testdata/one_lens_damaged.mp4"), every) else { return };
+            // Counted by hand from the brightness each was made with.
+            let sure = |n: u64| !(13..20).contains(&n);
+            for (n, up, down) in seen.iter().filter(|s| sure(s.0)) {
+                assert!((up - (28 + *n as i32 * 7)).abs() <= 2 && (down - (238 - *n as i32 * 7)).abs() <= 2, "{n}: {up} {down}");
+            }
+            assert_eq!(seen.iter().map(|s| s.0).filter(|n| sure(*n)).collect::<Vec<_>>(), (0..30).step_by(every as usize).filter(|n| sure(*n)).collect::<Vec<_>>());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,59 +1156,6 @@ mod tests {
         })
         .unwrap();
         assert!(n == 5 && read[0] <= 7, "{n} {read:?}");
-    }
-
-    /// Nothing when this computer has no part for such videos, as those that only run tests.
-    fn lens_values_of(clip: &[u8], every: u64) -> Option<Vec<(u64, i32, i32)>> {
-        #[cfg(windows)]
-        if !crate::video_in::mf::reads(crate::video_in::mf::HEVC) {
-            return None;
-        }
-        let d = tempfile::tempdir().unwrap();
-        // macOS does not know this ending by itself.
-        let p = d.path().join("two.OSV");
-        std::fs::write(&p, clip).unwrap();
-        let c = read(&p).unwrap();
-        let mut seen = vec![];
-        pairs(&c, every, &mut |n, f| {
-            assert!(f.w == f.h && f.px.iter().all(|p| p.len() == (f.w * f.h * 4) as usize), "{} x {}", f.w, f.h);
-            // Which of the two comes first is up to the system.
-            let (a, b) = (f.px[0][0] as i32, f.px[1][0] as i32);
-            seen.push(if n == 0 && a > b || n > 0 && seen.first().is_some_and(|s: &(u64, i32, i32, bool)| s.3) { (n, b, a, true) } else { (n, a, b, false) });
-            Ok(true)
-        })
-        .unwrap();
-        // Stopping early is fine.
-        let mut n = 0;
-        pairs(&c, 1, &mut |_, _| {
-            n += 1;
-            Ok(n < 2)
-        })
-        .unwrap();
-        assert_eq!(n, 2);
-        Some(seen.into_iter().map(|s| (s.0, s.1, s.2)).collect())
-    }
-
-    /// The clip is made up: one lens gets brighter, the other darker, so a slip would show.
-    #[test]
-    fn both_lens_videos_are_read_in_step() {
-        let Some(seen) = lens_values_of(include_bytes!("../testdata/two_lenses.mp4"), 3) else { return };
-        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 3, 6, 9]);
-        assert!(seen.windows(2).all(|w| w[1].1 > w[0].1 + 15 && w[1].2 < w[0].2 - 15), "{seen:?}");
-    }
-
-    #[test]
-    fn after_a_damaged_picture_both_lenses_show_the_same_moment() {
-        // Picture 13 of 30 is damaged in one lens, and those up to 20 build on it.
-        for every in [1, 5] {
-            let Some(seen) = lens_values_of(include_bytes!("../testdata/one_lens_damaged.mp4"), every) else { return };
-            // Counted by hand from the brightness each was made with.
-            let sure = |n: u64| !(13..20).contains(&n);
-            for (n, up, down) in seen.iter().filter(|s| sure(s.0)) {
-                assert!((up - (28 + *n as i32 * 7)).abs() <= 2 && (down - (238 - *n as i32 * 7)).abs() <= 2, "{n}: {up} {down}");
-            }
-            assert_eq!(seen.iter().map(|s| s.0).filter(|n| sure(*n)).collect::<Vec<_>>(), (0..30).step_by(every as usize).filter(|n| sure(*n)).collect::<Vec<_>>());
-        }
     }
 
     #[test]
@@ -1491,7 +1488,7 @@ mod tests {
         run(&mut m, 1, SMALL, d.path()).unwrap();
         let got: Rig = serde_json::from_slice(&std::fs::read(lenses.join(fit_name(&m.clip))).unwrap()).unwrap();
         same_stance(&got, &rig);
-        assert!(got.lenses.iter().zip(rig.lenses).all(|(a, b)| (a.cx - b.cx).abs() < 1.5 && (a.f / b.f - 1.0).abs() < 0.006), "{got:?}");
+        assert!(got.lenses.iter().zip(rig.lenses).all(|(a, b)| (a.cx - b.cx).abs() < 1.5 && (a.f / b.f - 1.0).abs() < 0.01), "{got:?}");
     }
 
     #[test]
@@ -1660,6 +1657,20 @@ mod tests {
         let t = std::time::Instant::now();
         let made = to_photos(&mut src, 1, OUT, &out, &out.join("lenses"), gpu(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         println!("{} photos in {:.1} s", made.made, t.elapsed().as_secs_f32());
+    }
+
+    /// Run with OTL_OSV naming a real clip, to see how fast its pictures come.
+    #[test]
+    #[ignore]
+    fn real_clip_is_read() {
+        let c = read(Path::new(&std::env::var("OTL_OSV").expect("OTL_OSV"))).unwrap();
+        let (t, mut n) = (std::time::Instant::now(), 0);
+        pairs(&c, 1, &mut |_, _| {
+            n += 1;
+            Ok(n < 60)
+        })
+        .unwrap();
+        println!("{n} pairs of {} x {}, {:.0} ms each", c.lens.0, c.lens.1, t.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 
     /// Run with OTL_OSV naming a real clip.

@@ -538,6 +538,34 @@ mod tests {
         can_read("hevc").unwrap();
     }
 
+    /// Going through all of a night's video first would take minutes, with nothing to see.
+    #[test]
+    fn the_first_picture_does_not_wait_for_the_whole_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        // An ffprobe that takes as long as with a large file, when asked about every part of it.
+        let slow = d.path().join("ffprobe");
+        std::fs::write(&slow, format!("#!/bin/sh\ncase \"$*\" in *packet*) sleep 30;; esac\nexec {} \"$@\"\n", found("ffprobe").unwrap().display())).unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let v = d.path().join("clip.mp4");
+        std::fs::write(&v, include_bytes!("../testdata/untagged_hd.mp4")).unwrap();
+        let path = std::env::join_paths(std::iter::once(d.path().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        let since = std::time::Instant::now();
+        // In a program of its own, as the other tests need the real one.
+        let o = Command::new(std::env::current_exe().unwrap()).args(["--exact", "ffmpeg::tests::first_picture", "--ignored"]).env("PATH", path).env("OTL_VIDEO", v).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&o.stdout));
+        assert!(since.elapsed() < Duration::from_secs(25), "{:?}", since.elapsed());
+    }
+
+    /// Run by the test above.
+    #[test]
+    #[ignore]
+    fn first_picture() {
+        let v = std::env::var("OTL_VIDEO").expect("OTL_VIDEO");
+        let e = frames(Path::new(&v), 1, &mut |n, _, at, _| bail!("{n} at {at:?}")).unwrap_err();
+        assert_eq!(e.to_string(), "0 at 0ns");
+    }
+
     #[test]
     fn a_video_that_cannot_be_written_says_so() {
         let s = Spec { w: 320, h: 180, fps: 30, codec: Codec::H264, bitrate: 1_000_000, sound: false };

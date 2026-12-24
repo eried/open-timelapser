@@ -77,7 +77,7 @@ fn photos(name: &str, start_ms: i64, i: &Info, every: u32, out: &Path, stop: &At
 fn began(video: &Path, i: &Info) -> i64 {
     let written = std::fs::metadata(video).and_then(|m| m.modified()).unwrap_or(SystemTime::now());
     let written = written.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    first_ms(written, crate::osv::made(video).and_then(|m| m.0), i.frames as f64 / i.fps.max(1e-3))
+    first_ms(written, crate::osv::noted(video), i.frames as f64 / i.fps.max(1e-3))
 }
 
 fn first_ms(written_ms: i64, noted_s: Option<i64>, long_s: f64) -> i64 {
@@ -126,7 +126,7 @@ impl Making {
         std::fs::create_dir_all(out).with_context(|| format!("The folder {} could not be made.", out.display()))?;
         tidy(out);
         let name = format!("{name} {stamp}");
-        let dir = (1..1000).map(|n| out.join(format!("{UNFINISHED}{name}{}", nth(n)))).find(|d| !d.exists()).context("no name is free")?;
+        let dir = (1..1000).map(|n| out.join(format!("{UNFINISHED}{stamp}{}", nth(n)))).find(|d| !d.exists()).context("no name is free")?;
         std::fs::create_dir(&dir).with_context(|| format!("The folder {} could not be made.", dir.display()))?;
         // Not every drive can lock files.
         let lock = File::create(dir.join(LOCK)).ok();
@@ -312,15 +312,34 @@ pub(crate) mod mf {
         pub turn: i32,
     }
 
+    /// Left, top, width and height of what is shown, where a stream holds more than that: coders
+    /// like multiples of 16.
+    fn shown(t: &IMFMediaType) -> Option<[usize; 4]> {
+        let mut b = [0u8; 16];
+        let size = unsafe {
+            t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut b, None).ok()?;
+            t.GetUINT64(&MF_MT_FRAME_SIZE).ok()?
+        };
+        // Its place as a fraction and a whole number each, then its size.
+        let short = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
+        let [left, top, w, h] = [short(2), short(6), short(8), short(12)];
+        let (all_w, all_h) = ((size >> 32) as usize, size as u32 as usize);
+        (w > 0 && h > 0 && left + w <= all_w && top + h <= all_h && (w, h) != (all_w, all_h)).then_some([left, top, w, h])
+    }
+
     /// Asks for the pictures of a stream in 32-bit colour. Windows makes HDR ones far too dark
     /// that way, so those come as they are and are turned into colours here.
     pub fn look(r: &IMFSourceReader, stream: u32) -> Result<Look> {
         unsafe {
             let native = r.GetNativeMediaType(stream, 0)?;
-            let ask = |kind: &GUID| {
+            let (shown, turn) = (shown(&native), native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) as i32);
+            let ask = |kind: &GUID, size: Option<[usize; 2]>| {
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 t.SetGUID(&MF_MT_SUBTYPE, kind)?;
+                if let Some([w, h]) = size {
+                    t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+                }
                 r.SetCurrentMediaType(stream, None, &t)
             };
             let hdr = match native.GetUINT32(&MF_MT_TRANSFER_FUNCTION).map(|v| MFVideoTransferFunction(v as i32)) {
@@ -328,12 +347,15 @@ pub(crate) mod mf {
                 Ok(MFVideoTransFunc_2084) => Some(Hdr::Pq),
                 _ => None,
             }
-            .filter(|_| ask(&MFVideoFormat_P010).is_ok());
+            .filter(|_| ask(&MFVideoFormat_P010, None).is_ok());
             if hdr.is_none() {
-                if let Err(e) = ask(&MFVideoFormat_RGB32) {
+                // Without the size, rows that are not shown would come out black.
+                let size = shown.map(|[_, _, w, h]| if turn.rem_euclid(180) == 90 { [h, w] } else { [w, h] });
+                if let Err(e) = ask(&MFVideoFormat_RGB32, size).or_else(|_| ask(&MFVideoFormat_RGB32, None)) {
                     let kind = native.GetGUID(&MF_MT_SUBTYPE)?;
                     can_read(kind, reads)?;
-                    return Err(e).context(if e.code() == MF_E_TOPO_CODEC_NOT_FOUND { "Windows can't read this kind of video." } else { "This video's pictures could not be read." });
+                    let why = if e.code() == MF_E_TOPO_CODEC_NOT_FOUND { "Windows can't read this kind of video." } else { "This video's pictures could not be read." };
+                    return Err(e).context(why);
                 }
             }
             let t = r.GetCurrentMediaType(stream)?;
@@ -341,19 +363,11 @@ pub(crate) mod mf {
             let (w, h) = ((size >> 32) as u32, size as u32);
             let points = if hdr.is_some() { 2 } else { 4 };
             let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(w as i32 * points, |s| s as i32);
+            // Already upright.
             let Some(hdr) = hdr else { return Ok(Look { w, h, stride, hdr: None, turn: 0 }) };
-            // Rows and columns beyond what is shown come along here.
-            let mut area = [0u8; 16];
-            let [mut left, mut top, mut sw, mut sh] = [0, 0, w as usize, h as usize];
-            if t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None).is_ok() {
-                let (short, long) = (|i: usize| i16::from_le_bytes([area[i], area[i + 1]]).max(0) as usize, |i: usize| i32::from_le_bytes(area[i..i + 4].try_into().unwrap()).max(0) as usize);
-                if long(8) > 0 && long(12) > 0 && short(2) + long(8) <= sw && short(6) + long(12) <= sh {
-                    [left, top, sw, sh] = [short(2), short(6), long(8), long(12)];
-                }
-            }
+            let [left, top, sw, sh] = shown.unwrap_or([0, 0, w as usize, h as usize]);
             let full = native.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|v| v == MFNominalRange_0_255.0 as u32);
             let l = Layout { w: sw, h: sh, left, top, stride: stride.unsigned_abs() as usize, rows: h as usize, deep: true, planar: false, weights: BT2020, full, hdr: Some(hdr) };
-            let turn = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) as i32;
             Ok(Look { w: sw as u32, h: sh as u32, stride, hdr: Some(l), turn })
         }
     }
@@ -590,10 +604,30 @@ mod tests {
         }
         // Filmed upright too: a middle grey above a red, both made for an ordinary screen first.
         let (i, got) = halves(include_bytes!("../testdata/hdr_upright.mp4"), "hdr.mp4");
-        assert_eq!((i.w, i.h), (128, 192));
+        assert_eq!((i.w, i.h), (120, 192));
         for (got, want) in got.iter().zip([[137, 137, 137], [200, 40, 30]]) {
             assert!(got.iter().zip(want).all(|(a, b): (&u8, i32)| (*a as i32 - b).abs() <= 4), "{got:?}, wanted {want:?}");
         }
+    }
+
+    /// Videos of 1080 rows are stored with 1088, as coders work in squares.
+    #[test]
+    fn rows_that_are_not_shown_stay_out_of_the_photos() {
+        #[cfg(windows)]
+        if !mf::reads(mf::HEVC) {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("clip.mp4");
+        std::fs::write(&v, include_bytes!("../testdata/cropped.mp4")).unwrap();
+        assert_eq!((info(&v).unwrap().w, info(&v).unwrap().h), (120, 192));
+        frames(&v, 10, &mut |_, _, _, p| {
+            // From bright at the left to dark at the right, up to the last column.
+            let across: Vec<i32> = (0..120).map(|x| p.px[(96 * 120 + x) * 3] as i32).collect();
+            assert!((across[0] - 217).abs() <= 3 && (across[119] - 51).abs() <= 3 && across.windows(2).all(|c| c[0] + 1 >= c[1]), "{across:?}");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -614,6 +648,17 @@ mod tests {
         assert!(e.contains("HEVC Video Extensions") && e.contains("Microsoft Store"), "{e}");
         assert!(mf::can_read(mf::HEVC, |_| true).is_ok() && mf::can_read(windows::Win32::Media::MediaFoundation::MFVideoFormat_H264, |_| false).is_ok());
         assert!(mf::reads(windows::Win32::Media::MediaFoundation::MFVideoFormat_H264));
+    }
+
+    /// Run with OTL_VIDEO naming a video, to see how long keeping one picture in 30 takes.
+    #[test]
+    #[ignore]
+    fn real_video_imports() {
+        let v = std::env::var("OTL_VIDEO").expect("OTL_VIDEO");
+        let d = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let i = to_photos(Path::new(&v), 30, d.path(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        println!("{} of {} photos in {:.1} s", i.made, i.wanted, t.elapsed().as_secs_f64());
     }
 
     const SOME: Info = Info { frames: 100, fps: 30.0, w: 8, h: 8 };

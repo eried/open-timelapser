@@ -37,7 +37,7 @@ jobs:
       # Those that draw a lot need a graphics card, so they run at home.
       - name: Engine tests
         working-directory: engine
-        run: cargo test --release --locked -p otl-core -- ffmpeg video_in opus
+        run: cargo test --release --locked -p otl-core -- ffmpeg video_in opus osv::reading
 
       - name: App tests
         working-directory: app
