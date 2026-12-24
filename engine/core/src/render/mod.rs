@@ -4,17 +4,19 @@ mod pool;
 pub mod shot;
 pub mod stitch;
 
-pub use pool::{Image, Pool, Upload, Uploads};
-pub use shot::{shot, Compare, Kind, Shot, Trail};
+pub use pool::{fitting, Image, Pool, Upload, Uploads};
+pub use shot::{layers, shot, Compare, Kind, Shot, Trail};
 
 use crate::jpeg::Rgb;
 use crate::overlay::Drawn;
 use crate::project::Projection;
 use crate::rot::{apply, Span, M3, V3};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -31,7 +33,11 @@ pub struct Gpu {
 /// What the graphics card refused. Left alone, the first refusal would end the thread it came to.
 #[derive(Default)]
 struct Trouble {
-    first: Mutex<Option<String>>,
+    /// By the thread it came to: preview and export share the card, and neither may take what
+    /// the other has to hear.
+    first: Mutex<HashMap<ThreadId, String>>,
+    /// The driver was stopped or started again.
+    lost: AtomicBool,
     /// Tests want to know at once, unless they provoke it.
     calm: AtomicBool,
 }
@@ -41,8 +47,57 @@ impl Trouble {
         if cfg!(test) && !self.calm.load(Ordering::Relaxed) {
             panic!("the graphics card refused: {why}");
         }
-        self.first.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        self.first.lock().unwrap_or_else(|e| e.into_inner()).entry(std::thread::current().id()).or_insert(why);
     }
+}
+
+/// The graphics card, opened again when it was lost.
+pub struct Graphics {
+    /// See [`Gpu::card`].
+    card: i64,
+    pub name: String,
+    pub backend: wgpu::Backend,
+    now: Mutex<Option<Arc<Gpu>>>,
+}
+
+impl Graphics {
+    pub fn of(g: Arc<Gpu>) -> Arc<Graphics> {
+        Arc::new(Graphics { card: g.card(), name: g.name.clone(), backend: g.backend, now: Mutex::new(Some(g)) })
+    }
+
+    /// One that works. A lost card can be opened again only when its driver runs and everybody
+    /// has let go of what was made on it, so this tries for some seconds, as long as `go_on`.
+    pub fn get(&self, go_on: &dyn Fn() -> bool) -> Result<Arc<Gpu>> {
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = now.as_ref().filter(|g| !g.lost()) {
+            return Ok(g.clone());
+        }
+        *now = None;
+        for k in 0..30 {
+            if !go_on() {
+                break;
+            }
+            // In the end another card is better than none.
+            let any = k > 25;
+            let g = Gpu::on((self.card != 0).then_some(self.card)).or_else(|e| if any { Gpu::new() } else { Err(e) });
+            if let Some(g) = g.ok().filter(|g| any || g.name == self.name) {
+                *now = Some(g.clone());
+                return Ok(g);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        bail!(STOPPED)
+    }
+}
+
+const STOPPED: &str = "The graphics card stopped. Try again.";
+
+/// What is asked of a graphics card: what everything here was made for, and never more than it has.
+fn limits(have: &wgpu::Limits) -> wgpu::Limits {
+    let mut l = wgpu::Limits::default();
+    l.max_texture_dimension_2d = have.max_texture_dimension_2d.min(16384);
+    l.max_buffer_size = have.max_buffer_size.min(1 << 30);
+    l.or_worse_values_from(have)
 }
 
 impl Gpu {
@@ -76,12 +131,7 @@ impl Gpu {
         }
         .context("No usable graphics processor was found.")?;
         let info = adapter.get_info();
-        let have = adapter.limits();
-        let mut limits = wgpu::Limits::default();
-        limits.max_texture_dimension_2d = have.max_texture_dimension_2d.min(16384);
-        limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
-        limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits(&adapter.limits()), ..Default::default() }))?;
         let trouble: Arc<Trouble> = Default::default();
         let t = trouble.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
@@ -91,18 +141,44 @@ impl Gpu {
             })
         }));
         let t = trouble.clone();
-        device.set_device_lost_callback(move |why, _| {
-            // Let go of on purpose, as at the end.
-            if why != wgpu::DeviceLostReason::Destroyed {
-                t.tell("The graphics card stopped. Start the app again to go on.".into());
-            }
-        });
+        device.set_device_lost_callback(move |_, _| t.lost.store(true, Ordering::Relaxed));
         Ok(Arc::new(Gpu { instance, adapter, device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new(), trouble }))
     }
 
-    /// The first thing the graphics card refused since this was last asked, in plain words.
+    /// The first thing the graphics card refused this thread since it last asked, in plain words.
     pub fn trouble(&self) -> Option<String> {
-        self.trouble.first.lock().unwrap_or_else(|e| e.into_inner()).take()
+        let first = self.trouble.first.lock().unwrap_or_else(|e| e.into_inner()).remove(&std::thread::current().id());
+        if self.trouble.lost.load(Ordering::Relaxed) { Some(STOPPED.into()) } else { first }
+    }
+
+    /// Whether its driver was stopped or started again. Everything made on it is gone then, and
+    /// [`Graphics::get`] opens it anew.
+    pub fn lost(&self) -> bool {
+        // A card that is gone is only noticed when something is asked of it.
+        if !self.trouble.lost.load(Ordering::Relaxed) {
+            let _ = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        self.trouble.lost.load(Ordering::Relaxed)
+    }
+
+    /// Does something long on the card. Should that be lost meanwhile, it breaks in many ways, and
+    /// this says why.
+    pub fn during<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        match r {
+            Ok(Ok(v)) => Ok(v),
+            _ if self.lost() => bail!(STOPPED),
+            Ok(e) => e,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    }
+
+    /// As if its driver had been stopped.
+    #[cfg(test)]
+    pub fn lose(&self) {
+        self.stay_calm();
+        self.device.destroy();
+        self.trouble.lost.store(true, Ordering::Relaxed);
     }
 
     /// From now on refusals are only noted, as they are outside tests.
@@ -536,7 +612,27 @@ impl Renderer {
     pub fn clear_flows(&mut self) {
         self.flows.clear();
     }
+    /// Motions that are about to be used are the last to be replaced.
+    pub fn touch_flows(&mut self, keys: &[(usize, usize)]) {
+        self.flows.touch(keys.iter().map(|k| flow_key(*k)));
+    }
 
+    /// Uses the star trail and the motions another one has worked out.
+    pub fn share(&mut self, from: &Renderer) {
+        (self.trail, self.trail_key, self.flows) = (from.trail.clone(), from.trail_key, from.flows.clone());
+    }
+
+    /// Lets go of the star trail and the parts kept of it. They belong to no other timelapse, and
+    /// take half a gigabyte.
+    pub fn forget_trail(&mut self) {
+        if self.trail.width() > 1 {
+            self.trail = self.empty.clone();
+            self.trail_key = 0;
+            self.blocks = Pool::new(&self.gpu, (1, 1), 1, wgpu::TextureFormat::Rgba8UnormSrgb, false);
+        }
+    }
+
+    /// Uses this colour file from now on. One that can't be read leaves the colours as they are.
     pub fn set_lut(&mut self, path: Option<&str>) -> Result<()> {
         if self.lut.0.as_deref() == path {
             return Ok(());

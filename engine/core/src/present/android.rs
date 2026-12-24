@@ -43,30 +43,30 @@ pub unsafe fn set_window(window: *mut c_void) {
 }
 
 pub struct Screen {
-    gpu: Arc<Gpu>,
+    gpu: Option<Arc<Gpu>>,
     size: (u32, u32),
 }
 
 impl Screen {
     pub fn new(gpu: Arc<Gpu>) -> Screen {
-        Screen { gpu, size: (0, 0) }
+        Screen { gpu: Some(gpu), size: (0, 0) }
     }
 
-    fn prepare(&self, s: &mut Slot) -> Result<()> {
+    fn prepare(&self, gpu: &Gpu, s: &mut Slot) -> Result<()> {
         if s.surface.is_none() {
             let w = wgpu::rwh::AndroidNdkWindowHandle::new(NonNull::new(s.window).context("no window")?);
             let target = wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: Some(wgpu::rwh::AndroidDisplayHandle::new().into()), raw_window_handle: w.into() };
-            s.surface = Some(unsafe { self.gpu.instance.create_surface_unsafe(target) }?);
+            s.surface = Some(unsafe { gpu.instance.create_surface_unsafe(target) }?);
             s.ready = (0, 0);
         }
         if s.ready != self.size {
             let f = s.surface.as_ref().unwrap();
-            let caps = f.get_capabilities(&self.gpu.adapter);
-            let mut c = f.get_default_config(&self.gpu.adapter, self.size.0, self.size.1).context("this phone can't show the preview")?;
+            let caps = f.get_capabilities(&gpu.adapter);
+            let mut c = f.get_default_config(&gpu.adapter, self.size.0, self.size.1).context("this phone can't show the preview")?;
             // Finished colours are written as they are, so nothing may convert them on the way.
             c.format = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm].into_iter().find(|f| caps.formats.contains(f)).context("this phone can't show the preview")?;
             c.present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
-            f.configure(&self.gpu.device, &c);
+            f.configure(&gpu.device, &c);
             s.ready = self.size;
         }
         Ok(())
@@ -74,6 +74,12 @@ impl Screen {
 }
 
 impl Output for Screen {
+    fn on(&mut self, gpu: Option<&Arc<Gpu>>) {
+        // The old card's surface goes first, as only one may draw into the window.
+        slot().surface = None;
+        self.gpu = gpu.cloned();
+    }
+
     fn resize(&mut self, w: u32, h: u32) -> Result<()> {
         self.size = (w, h);
         Ok(())
@@ -82,18 +88,16 @@ impl Output for Screen {
     fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()> {
         let mut s = slot();
         // Out of sight, there is nothing to draw on.
-        if s.window.is_null() || self.size.0 == 0 {
-            return Ok(());
-        }
+        let Some(gpu) = self.gpu.as_ref().filter(|_| !s.window.is_null() && self.size.0 > 0) else { return Ok(()) };
         for _ in 0..2 {
-            self.prepare(&mut s)?;
+            self.prepare(gpu, &mut s)?;
             use wgpu::CurrentSurfaceTexture as T;
             match s.surface.as_ref().unwrap().get_current_texture() {
                 T::Success(t) | T::Suboptimal(t) => {
                     draw(&t.texture);
-                    self.gpu.queue.present(t);
+                    gpu.queue.present(t);
                     // One picture at a time, so turning the view never lags behind the finger.
-                    self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
                     return Ok(());
                 }
                 T::Timeout | T::Occluded => return Ok(()),

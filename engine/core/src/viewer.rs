@@ -5,17 +5,19 @@ use crate::flow::Flow;
 use crate::ingest::Analysis;
 use crate::overlay;
 use crate::project::{Project, Projection, Sample};
-use crate::render::{shot, Compare, Gpu, Pool, Renderer, Shot, Upload, Uploads};
+use crate::render::{fitting, layers, shot, Compare, Gpu, Graphics, Kind, Pool, Renderer, Shot, Upload, Uploads};
 use crate::timeline::{Camera, Timeline};
 use anyhow::Result;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Where finished pictures go: a shared texture, a phone surface, or plain memory.
 pub trait Output: Send {
+    /// The graphics card to draw on from now on. None lets go of everything made on the last one.
+    fn on(&mut self, gpu: Option<&Arc<Gpu>>);
     fn resize(&mut self, w: u32, h: u32) -> Result<()>;
     /// Whether its pictures have blue first.
     fn bgra(&self) -> bool {
@@ -58,7 +60,8 @@ struct State {
     fresh: bool,
     now: Status,
     aim: Option<Camera>,
-    rec: Option<Vec<Sample>>,
+    /// The move being recorded, each sample with the second it was taken at.
+    rec: Option<Vec<(f64, Sample)>>,
     size: (u32, u32),
     /// The window has said how large the picture of this project is to be.
     asked: bool,
@@ -76,6 +79,49 @@ struct State {
     bench: Option<Vec<[f32; 2]>>,
     /// The last picture's shot, with its first layer only, and its width over height.
     shown: Option<(Shot, f32)>,
+    /// For tests: the memory photos come in by, and whether there is nothing left to draw.
+    #[cfg(test)]
+    uploads: std::sync::Weak<Uploads>,
+    #[cfg(test)]
+    rested: bool,
+}
+
+impl State {
+    /// Puts what was just asked for into the status. Whoever reads that next and writes it back,
+    /// as after a drag, must not get what was there before.
+    fn answer(&mut self) {
+        let Some(c) = &self.scene else { return };
+        let (tl, n) = (&c.timeline, &mut self.now);
+        n.duration = tl.duration();
+        n.t = n.t.clamp(0.0, n.duration);
+        n.photo = tl.photo_at(n.t);
+        n.cam = self.aim.map_or_else(|| tl.camera(n.photo), |a| tl.within(a));
+        n.looking = self.aim.is_some();
+    }
+}
+
+/// The preview and those who tell it what to do.
+type Link = Arc<(Mutex<State>, Condvar)>;
+
+/// Drawing may have broken while it held this. What it left is good enough to go on with.
+fn held(l: &Link) -> MutexGuard<'_, State> {
+    l.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sixty samples to the second, as the smoothing counts them, however often the screen or the
+/// mouse asked for pictures.
+fn even(v: &[(f64, Sample)]) -> Vec<Sample> {
+    let Some(&(long, last)) = v.last() else { return vec![] };
+    let at = |t: f64| {
+        let i = v.partition_point(|s| s.0 <= t).clamp(1, v.len() - 1);
+        let ((ta, a), (tb, b)) = (v[i - 1], v[i]);
+        let k = ((t - ta) / (tb - ta).max(1e-9)).clamp(0.0, 1.0) as f32;
+        let l = |a: f32, b: f32| a + (b - a) * k;
+        // Round the short way.
+        let turn = |a: f32, b: f32| a + ((b - a + 180.0).rem_euclid(360.0) - 180.0) * k;
+        Sample { f: l(a.f, b.f), yaw: turn(a.yaw, b.yaw), pitch: l(a.pitch, b.pitch), roll: turn(a.roll, b.roll), fov: l(a.fov, b.fov), rate: l(a.rate, b.rate) }
+    };
+    (0..(long * 60.0).ceil() as usize).map(|k| at(k as f64 / 60.0)).chain([last]).collect()
 }
 
 /// A small copy of the picture for a phone, made only when asked for.
@@ -98,13 +144,13 @@ pub enum Note {
 
 pub struct Viewer {
     pub tap: Arc<Mutex<Tap>>,
-    link: Arc<(Mutex<State>, Condvar)>,
+    link: Link,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Viewer {
     /// `size` is the size of the photos kept on the graphics card, `room` how many.
-    pub fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, size: (u32, u32), room: u32, note: impl Fn(Note) + Send + 'static) -> Viewer {
+    pub fn new(cards: Arc<Graphics>, out: Box<dyn Output>, size: (u32, u32), room: u32, note: impl Fn(Note) + Send + 'static) -> Viewer {
         let st = State {
             scene: None,
             fresh: true,
@@ -123,17 +169,21 @@ impl Viewer {
             quit: false,
             bench: None,
             shown: None,
+            #[cfg(test)]
+            uploads: Default::default(),
+            #[cfg(test)]
+            rested: false,
         };
         let link = Arc::new((Mutex::new(st), Condvar::new()));
         let l = link.clone();
         let tap: Arc<Mutex<Tap>> = Default::default();
         let t = tap.clone();
-        let thread = std::thread::Builder::new().name("preview".into()).spawn(move || Painter::new(gpu, out, l, size, room, t).run(&note)).unwrap();
+        let thread = std::thread::Builder::new().name("preview".into()).spawn(move || paint(&cards, out, &l, (size, room), &t, &note)).unwrap();
         Viewer { tap, link, thread: Some(thread) }
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        let mut s = self.link.0.lock().unwrap();
+        let mut s = held(&self.link);
         let r = f(&mut s);
         self.link.1.notify_one();
         r
@@ -144,7 +194,7 @@ impl Viewer {
         self.with(|s| s.tick = true);
     }
     pub fn status(&self) -> Status {
-        self.link.0.lock().unwrap().now
+        held(&self.link).now
     }
 
     pub fn set_scene(&self, new: Option<Scene>, reload: bool) {
@@ -167,6 +217,7 @@ impl Viewer {
                 s.asked &= new.is_some();
             }
             s.scene = new;
+            s.answer();
             s.dirty = true;
         })
     }
@@ -180,6 +231,7 @@ impl Viewer {
             s.now.playing = on && s.scene.is_some();
             if on && s.scene.as_ref().is_some_and(|c| s.now.t >= c.timeline.duration() - 0.02) {
                 s.now.t = 0.0;
+                s.answer();
             }
             s.dirty = true;
         })
@@ -192,6 +244,7 @@ impl Viewer {
         self.with(|s| {
             if s.rec.is_none() && t.is_finite() {
                 s.now.t = t.max(0.0);
+                s.answer();
                 s.dirty = true;
             }
         })
@@ -208,20 +261,21 @@ impl Viewer {
     pub fn look(&self, aim: Option<Camera>) {
         self.with(|s| {
             s.aim = aim.map(|c| Camera { pitch: crate::rot::tilt(c.pitch), fov: c.fov.clamp(2.0, 170.0), ..c });
+            s.answer();
             s.dirty = true;
         })
     }
     /// The direction under a spot of the preview (0 to 1 across and down), as the camera sees
     /// it: degrees round and degrees from straight down.
     pub fn point_at(&self, x: f32, y: f32) -> Option<[f32; 2]> {
-        let s = self.link.0.lock().unwrap();
+        let s = held(&self.link);
         let (shot, aspect) = s.shown.as_ref()?;
         shot.point_at(x, y, *aspect)
     }
 
     /// Where each direction shows on the preview, 0 to 1 across and down, if it does.
     pub fn screen_of(&self, at: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
-        let s = self.link.0.lock().unwrap();
+        let s = held(&self.link);
         at.iter().map(|d| s.shown.as_ref().and_then(|(shot, aspect)| shot.screen_of(*d, *aspect))).collect()
     }
 
@@ -263,6 +317,7 @@ impl Viewer {
                     }
                     s.rec = Some(vec![]);
                     s.now.playing = true;
+                    s.answer();
                 }
             } else if !on && s.rec.is_some() {
                 s.now.playing = false;
@@ -278,7 +333,7 @@ impl Viewer {
                 s.now.playing = false;
                 s.aim = None;
             }
-            r
+            r.map(|r| even(&r))
         })
     }
     /// Draws again, for example because a phone wants to see it.
@@ -308,14 +363,15 @@ enum Done {
 
 struct Painter {
     gpu: Arc<Gpu>,
-    out: Box<dyn Output>,
-    link: Arc<(Mutex<State>, Condvar)>,
+    link: Link,
     tap: Arc<Mutex<Tap>>,
     flowing: rayon::ThreadPool,
     tapped: (Option<wgpu::Texture>, Instant),
     r: Renderer,
     /// Full-size photos, for a sharp picture while standing still.
     big: Option<Renderer>,
+    /// The card had no room for those of this project.
+    modest: bool,
     small: Option<Pool>,
     uploads: Arc<Uploads>,
     done: (Sender<Done>, Receiver<Done>),
@@ -324,6 +380,11 @@ struct Painter {
     broken: HashSet<(u8, usize, usize)>,
     /// Answers for an older scene are thrown away.
     turn: u64,
+    /// Motion is measured between photos as this timeline steadies them. Counts up with each other way.
+    steadied: Option<Arc<Timeline>>,
+    sway: u64,
+    /// The last trouble told, so it is told once.
+    told: Option<String>,
     size: (u32, u32),
     /// The size and number of photos kept, and whether there are fewer now.
     store: ((u32, u32), u32),
@@ -336,6 +397,9 @@ const FEW: u32 = 6;
 
 /// Full-size photos kept for the sharp picture. Each takes about 90 MB.
 const BIG: u32 = if cfg!(target_os = "android") { 3 } else { 9 };
+/// The most memory they take together: of larger photos fewer are kept, and then smaller ones.
+/// Tests do with little.
+const BIG_BYTES: u64 = if cfg!(test) { 64 << 20 } else if cfg!(target_os = "android") { 300 << 20 } else { 1 << 30 };
 
 /// Puts the clock and the moon on the picture, where there are any.
 fn overlay_on(r: &mut Renderer, c: &Scene, at: f32, size: (u32, u32)) {
@@ -347,8 +411,13 @@ fn overlay_on(r: &mut Renderer, c: &Scene, at: f32, size: (u32, u32)) {
     r.set_overlay(overlay::key(&p.fx, &f, size.0, size.1), || overlay::draw(&p.fx, &f, size.0, size.1));
 }
 
-fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
+fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), mut room: u32) -> Renderer {
     let mut r = Renderer::new(gpu.clone(), size, room);
+    // A card with little memory keeps fewer photos ready.
+    while room > FEW && gpu.trouble().is_some() && !gpu.lost() {
+        room = (room / 2).max(FEW);
+        r = Renderer::new(gpu.clone(), size, room);
+    }
     r.eager = true;
     if cfg!(target_os = "android") {
         // Live trails lay many photos over each other for every picture.
@@ -362,23 +431,58 @@ const UNASKED: Duration = Duration::from_millis(500);
 
 const IDLE: Duration = Duration::from_millis(180);
 
+/// Shows the preview until the app ends. When the graphics card is lost or drawing breaks, it
+/// begins again with everything new.
+fn paint(cards: &Graphics, mut out: Box<dyn Output>, link: &Link, store: ((u32, u32), u32), tap: &Arc<Mutex<Tap>>, note: &dyn Fn(Note)) {
+    let open = || !held(link).quit;
+    let mut told = false;
+    while open() {
+        let Ok(gpu) = cards.get(&open) else {
+            if open() && !std::mem::replace(&mut told, true) {
+                note(Note::Trouble("The graphics card stopped. Start the app again to go on. Everything is saved.".into()));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        };
+        told = false;
+        out.on(Some(&gpu));
+        let work = || Painter::new(gpu.clone(), link.clone(), store.0, store.1, tap.clone()).run(&mut *out, note);
+        let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err();
+        out.on(None);
+        if gpu.lost() {
+            held(link).dirty = true;
+        } else if broke {
+            note(Note::Trouble("Something went wrong inside the app. If it happens again, start the app anew.".into()));
+            // The same would break it again at once, so something has to change first.
+            let mut s = held(link);
+            (s.dirty, s.tick, s.now.playing) = (false, false, false);
+            while !s.quit && !s.dirty {
+                s = link.1.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
 impl Painter {
-    fn new(gpu: Arc<Gpu>, out: Box<dyn Output>, link: Arc<(Mutex<State>, Condvar)>, size: (u32, u32), room: u32, tap: Arc<Mutex<Tap>>) -> Painter {
+    fn new(gpu: Arc<Gpu>, link: Link, size: (u32, u32), room: u32, tap: Arc<Mutex<Tap>>) -> Painter {
         Painter {
             r: renderer(&gpu, size, room),
             gpu,
-            out,
             link,
             tap,
             flowing: rayon::ThreadPoolBuilder::new().num_threads(3).thread_name(|i| format!("motion {i}")).build().expect("threads"),
             tapped: (None, Instant::now()),
             big: None,
+            modest: false,
             small: None,
             uploads: Default::default(),
             done: channel(),
             loading: HashSet::new(),
             broken: HashSet::new(),
             turn: 0,
+            steadied: None,
+            sway: 0,
+            told: None,
             size: (0, 0),
             store: (size, room),
             lean: false,
@@ -386,8 +490,29 @@ impl Painter {
         }
     }
 
+    fn tell(&mut self, note: &dyn Fn(Note), why: String) {
+        if self.told.as_ref() != Some(&why) {
+            note(Note::Trouble(why.clone()));
+            self.told = Some(why);
+        }
+    }
+
+    /// Another project comes, or none: nothing kept here belongs to it.
+    fn forget(&mut self) {
+        (self.turn, self.sway, self.modest) = (self.turn + 1, self.sway + 1, false);
+        self.loading.clear();
+        self.broken.clear();
+        self.r.photos.clear();
+        self.r.clear_flows();
+        self.r.forget_trail();
+        // Photos still on their way find nobody here any more.
+        (self.big, self.small, self.uploads, self.done) = (None, None, Default::default(), channel());
+        // What the card was still reading goes back to the computer once it is done.
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
     /// Draws what a project shows first, just as it will when it is opened again.
-    fn farewell(&mut self, c: &Scene, to: &std::path::Path) -> Result<()> {
+    fn farewell(&mut self, c: &Scene, to: &std::path::Path, bgra: bool) -> Result<()> {
         let (p, (w, h)) = (&c.project, self.size);
         anyhow::ensure!(w > 0, "nothing was shown");
         let s = shot(p, &c.timeline, &c.analysis, 0.0, None, Compare::Off);
@@ -405,7 +530,6 @@ impl Painter {
             self.trail(t, &c.cache);
         }
         overlay_on(&mut self.r, c, s.at, (w, h));
-        let bgra = self.out.bgra();
         use wgpu::{TextureFormat as F, TextureUsages as U};
         let t = self.gpu.texture(w, h, if bgra { F::Bgra8Unorm } else { F::Rgba8Unorm }, U::RENDER_ATTACHMENT | U::COPY_SRC);
         self.r.eager = false;
@@ -432,39 +556,42 @@ impl Painter {
         self.r.draw_trail(t, small, &get);
     }
 
-    fn run(mut self, note: &dyn Fn(Note)) {
+    /// Draws until the app ends or the graphics card is lost.
+    fn run(&mut self, out: &mut dyn Output, note: &dyn Fn(Note)) {
+        let link = self.link.clone();
         let mut last = Instant::now();
         let mut moving = false;
         let mut shown = Instant::now();
         let mut still = Instant::now();
-        let mut sharp = false;
+        // The picture stands still and has all it can get: nothing is drawn until something changes.
+        let mut rested = false;
         let mut lut = None;
         // Nothing of this project has been shown yet.
         let mut first = true;
-        loop {
+        while !self.gpu.lost() {
             let begun;
-            let (scene, aim, t, size, compare, playing, rate, lean);
+            let (scene, aim, t, size, compare, playing, rate, lean, fresh);
             {
-                let (m, c) = (&self.link.0, &self.link.1);
-                let mut s = m.lock().unwrap();
+                let c = &link.1;
+                let mut s = held(&link);
                 let mut waited = false;
                 while !s.quit && !waited {
                     // The first picture of a project waits for its size, so it comes only once.
                     let early = if s.asked || s.scene.is_none() { Duration::ZERO } else { UNASKED.saturating_sub(s.since.elapsed()) };
                     if !early.is_zero() {
-                        s = c.wait_timeout(s, early).unwrap().0;
+                        s = c.wait_timeout(s, early).unwrap_or_else(|e| e.into_inner()).0;
                         continue;
                     }
                     if s.dirty || s.tick && s.now.playing {
                         break;
                     }
                     s.tick = false;
-                    if s.scene.is_some() && !sharp && !s.now.playing {
-                        let r = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(4))).unwrap();
-                        s = r.0;
+                    if s.scene.is_some() && !rested && !s.now.playing {
+                        // Whatever arrives wakes this at once.
+                        s = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(30))).unwrap_or_else(|e| e.into_inner()).0;
                         waited = still.elapsed() >= IDLE;
                     } else {
-                        s = c.wait(s).unwrap();
+                        s = c.wait(s).unwrap_or_else(|e| e.into_inner());
                     }
                 }
                 if s.scene.is_none() || s.quit {
@@ -473,7 +600,7 @@ impl Painter {
                     if let Some((c, to)) = s.farewell.take() {
                         drop(s);
                         // Only a convenience, so a failure is not worth a word.
-                        if self.farewell(&c, &to).is_ok() {
+                        if self.farewell(&c, &to, out.bgra()).is_ok() {
                             note(Note::Farewell);
                         }
                         lut = c.project.look.lut.clone();
@@ -483,25 +610,25 @@ impl Painter {
                 if s.quit {
                     return;
                 }
+                #[cfg(test)]
+                {
+                    (s.uploads, s.rested) = (Arc::downgrade(&self.uploads), false);
+                }
                 begun = Instant::now();
                 if s.dirty {
                     still = begun;
-                    sharp = false;
+                    rested = false;
                 }
                 s.dirty = false;
                 s.tick = false;
-                if std::mem::take(&mut s.fresh) {
-                    first = true;
-                    self.turn += 1;
-                    self.loading.clear();
-                    self.broken.clear();
-                    self.r.photos.clear();
-                    self.r.clear_flows();
-                    self.big = None;
-                    self.small = None;
-                }
+                fresh = std::mem::take(&mut s.fresh);
+                first |= fresh;
                 let Some(sc) = s.scene.clone() else {
                     s.now = Status { rate: s.now.rate, drawn: s.now.drawn, ..Default::default() };
+                    drop(s);
+                    if fresh {
+                        self.forget();
+                    }
                     continue;
                 };
                 let end = sc.timeline.duration();
@@ -514,9 +641,11 @@ impl Painter {
                 self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
                 // Picture and sound start together. Once running, nothing holds the picture up.
                 s.now.waiting = s.now.playing && !moving && !self.speaker.ready(music.offset.max(0.0) as f64 + s.now.t);
+                let mut step = 0.0;
                 // The first picture after pressing play belongs to the old position.
                 if s.now.playing && !s.now.waiting && std::mem::replace(&mut moving, true) {
-                    s.now.t += begun.duration_since(last).as_secs_f64().min(0.1) * s.now.rate as f64;
+                    step = begun.duration_since(last).as_secs_f64().min(0.1);
+                    s.now.t += step * s.now.rate as f64;
                     if s.now.t >= end {
                         if s.rec.is_some() {
                             s.now.t = end;
@@ -534,13 +663,14 @@ impl Painter {
                 let rate_now = s.now.rate;
                 let waiting = s.now.waiting;
                 if let Some(r) = s.rec.as_mut().filter(|_| !waiting) {
-                    r.push(Sample { f, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov, rate: rate_now });
+                    let at = r.last().map_or(0.0, |l| l.0 + step);
+                    r.push((at, Sample { f, yaw: cam.yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov, rate: rate_now }));
                 }
                 if !s.now.playing {
                     if let Some(r) = s.rec.take() {
                         s.aim = None;
                         s.dirty = true;
-                        note(Note::Recorded(r));
+                        note(Note::Recorded(even(&r)));
                     }
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
@@ -552,22 +682,35 @@ impl Painter {
                 (scene, aim, t, size, compare, playing, rate, lean) = (sc, s.aim, s.now.t, s.size, s.compare, s.now.playing, s.now.rate, s.lean);
             }
 
+            if fresh {
+                self.forget();
+            }
             if self.lean != lean {
                 self.lean = lean;
+                self.forget();
                 // The old store goes before the new one comes.
                 self.r = Renderer::new(self.gpu.clone(), (1, 1), 1);
                 self.r = renderer(&self.gpu, self.store.0, if lean { FEW } else { self.store.1 });
-                (self.big, self.small, lut) = (None, None, None);
-                self.turn += 1;
-                self.loading.clear();
+                lut = None;
+            }
+            // Motion between photos that were steadied another way is of no use any more.
+            let old = self.steadied.replace(scene.timeline.clone());
+            if old.is_some_and(|o| !Arc::ptr_eq(&o, &scene.timeline) && o.poses.iter().zip(&scene.timeline.poses).any(|(a, b)| a != b)) {
+                self.r.clear_flows();
+                self.sway += 1;
+                self.loading.retain(|k| k.0 != 2);
+                self.broken.retain(|k| k.0 != 2);
             }
 
             if self.size != size {
-                if let Err(e) = self.out.resize(size.0, size.1) {
-                    note(Note::Trouble(format!("{e:#}")));
-                    continue;
-                }
+                // One that does not work is not tried over and over.
                 self.size = size;
+                if let Err(e) = out.resize(size.0, size.1) {
+                    if self.gpu.lost() {
+                        return;
+                    }
+                    self.tell(note, format!("{e:#}"));
+                }
             }
             self.collect();
             let p = &scene.project;
@@ -580,14 +723,23 @@ impl Painter {
             }
             let mut s = shot(p, &scene.timeline, &scene.analysis, t, aim, compare);
             if lean {
-                s.trail = None;
+                s.layers.retain(|l| matches!(l.kind, Kind::Base | Kind::Other));
+                (s.trail, s.cleanup, s.passing) = (None, 0.0, 0.0);
             }
-            self.link.0.lock().unwrap().shown = Some((Shot { layers: s.layers.iter().take(1).cloned().collect(), trail: None, ..s.clone() }, size.0 as f32 / size.1.max(1) as f32));
-            let want_sharp = !playing && !lean && still.elapsed() >= IDLE;
+            // More photos than are kept would take each other's place for ever.
+            while s.frames().len() > self.r.photos.room() as usize {
+                s.layers.pop();
+            }
+            if s.trail.is_none() {
+                self.r.forget_trail();
+                self.small = None;
+            }
+            held(&link).shown = Some((Shot { layers: s.layers.iter().take(1).cloned().collect(), trail: None, ..s.clone() }, size.0 as f32 / size.1.max(1) as f32));
+            let rests = !playing && still.elapsed() >= IDLE;
             let trail = s.trail.as_ref().map_or(vec![], |tr| self.r.trail_needs(tr));
             // Long trails that start from nothing are drawn at once instead, with a pause.
             let smooth = playing && trail.len() + 16 < self.r.photos.room() as usize;
-            self.request(&scene, &s, if smooth { &trail } else { &[] }, t, playing, rate, want_sharp);
+            self.request(&scene, &s, if smooth { &trail } else { &[] }, t, playing, rate, rests && !lean);
             // Standing still waits for the right photos. Playing never waits.
             if !playing {
                 self.wait_for(&s);
@@ -597,31 +749,38 @@ impl Painter {
             } else if let Some(tr) = &s.trail {
                 self.trail(tr, &scene.cache);
             }
-            let full = want_sharp && self.big_ready(&s);
-            let r = if full { self.big.as_mut().unwrap() } else { &mut self.r };
+            let full = rests && !lean && self.big_ready(&s);
+            let mut waits = !full && (self.missing(&s) || self.loading.iter().any(|l| l.0 == 1));
+            let r = match &mut self.big {
+                Some(b) if full => {
+                    b.share(&self.r);
+                    b
+                }
+                _ => &mut self.r,
+            };
             overlay_on(r, &scene, s.at, size);
             // With none of its photos here yet, the last picture stays up.
             let mut plain = false;
-            let ready = s.layers.iter().any(|l| l.kind == shot_base() && r.photos.has(l.frame as u64));
+            let mut wrong = None;
+            let ready = s.layers.iter().any(|l| l.kind == Kind::Base && r.photos.has(l.frame as u64));
             // The first picture is shown finished. Later ones don't wait for extras just switched on.
             r.eager = !first;
             if ready {
                 if first {
-                    r.prepare(&s, self.out.bgra());
+                    r.prepare(&s, out.bgra());
                 }
                 // Another project may have been opened meanwhile, and this is not a picture of it.
-                let st = self.link.0.lock().unwrap();
+                let st = held(&link);
                 if st.fresh || st.scene.is_none() {
                     continue;
                 }
             }
             if ready {
                 first = false;
-                if let Err(e) = self.out.show(&mut |to| {
+                let shown = out.show(&mut |to| {
                     r.draw(&s, to);
-                }) {
-                    note(Note::Trouble(format!("{e:#}")));
-                }
+                });
+                wrong = shown.err();
                 plain = r.plain;
                 // About 15 a second are enough for a phone.
                 let (phone, colours) = {
@@ -650,7 +809,14 @@ impl Painter {
                     self.tapped = (Some(t), Instant::now());
                 }
             }
-            let mut st = self.link.0.lock().unwrap();
+            match wrong.map(|e| format!("{e:#}")).or_else(|| self.gpu.trouble()) {
+                // Room is made before anybody hears of it.
+                Some(_) if self.big.take().is_some() => (self.modest, waits) = (true, true),
+                Some(e) if !self.gpu.lost() => self.tell(note, e),
+                None if ready => self.told = None,
+                _ => {}
+            }
+            let mut st = held(&link);
             st.now.drawn += ready as u64;
             st.now.sharp = full;
             if let Some(b) = &mut st.bench {
@@ -658,7 +824,11 @@ impl Painter {
             }
             shown = Instant::now();
             // A picture without its extras is drawn again until they are there.
-            sharp = !plain && (full || (want_sharp && !self.loading.iter().any(|l| l.0 == 1)));
+            rested = rests && !plain && !waits;
+            #[cfg(test)]
+            {
+                st.rested = rested;
+            }
         }
     }
 
@@ -669,12 +839,12 @@ impl Painter {
     }
 
     fn accept(&mut self, d: Done) {
-        let (turn, key) = match &d {
-            Done::Photo(t, i, _) => (*t, (0, *i, 0)),
-            Done::Full(t, i, _) => (*t, (1, *i, 0)),
-            Done::Flow(t, k, _) => (*t, (2, k.0, k.1)),
+        let (now, turn, key) = match &d {
+            Done::Photo(t, i, _) => (self.turn, *t, (0, *i, 0)),
+            Done::Full(t, i, _) => (self.turn, *t, (1, *i, 0)),
+            Done::Flow(t, k, _) => (self.sway, *t, (2, k.0, k.1)),
         };
-        if turn != self.turn {
+        if turn != now {
             return;
         }
         self.loading.remove(&key);
@@ -683,7 +853,8 @@ impl Painter {
                 self.r.photos.put_upload(&self.gpu, i as u64, &u, &[]);
             }
             Done::Full(_, i, Ok(u)) => {
-                if let Some(b) = &mut self.big {
+                // The store may have become another meanwhile.
+                if let Some(b) = self.big.as_mut().filter(|b| b.photos.size() == (u.w, u.h)) {
                     b.photos.put_upload(&self.gpu, i as u64, &u, &[]);
                 }
             }
@@ -706,12 +877,18 @@ impl Painter {
             if ids.len() + 8 > room || t > c.timeline.duration() {
                 break;
             }
-            let n = shot(&c.project, &c.timeline, &c.analysis, t, None, Compare::Off);
-            ids.extend(n.frames().into_iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>());
-            flows.extend(n.flows().into_iter().filter(|i| !flows.contains(i)).collect::<Vec<_>>());
+            for l in layers(&c.project, &c.timeline, t, Compare::Off) {
+                if !ids.contains(&l.frame) {
+                    ids.push(l.frame);
+                }
+                if let Some(k) = l.warp.map(|w| (w.a, w.b)).filter(|k| !flows.contains(k)) {
+                    flows.push(k);
+                }
+            }
         }
         // The nearest photos are used last, so they are the last to be replaced.
         self.r.photos.touch(ids.iter().map(|i| *i as u64));
+        self.r.touch_flows(&flows);
         let limit = rayon::current_num_threads() * 2;
         for i in ids {
             if self.loading.iter().filter(|k| k.0 != 2).count() >= limit {
@@ -732,7 +909,7 @@ impl Painter {
             let key = (2, k.0, k.1);
             if !self.r.has_flow(k) && !self.broken.contains(&key) && self.loading.insert(key) {
                 let (cache, tl) = (c.cache.clone(), c.timeline.clone());
-                let (tx, turn, link) = (self.done.0.clone(), self.turn, self.link.clone());
+                let (tx, turn, link) = (self.done.0.clone(), self.sway, self.link.clone());
                 self.flowing.spawn(move || {
                     let _ = tx.send(Done::Flow(turn, k, motion(&cache, &tl, k.0, k.1)));
                     link.1.notify_one();
@@ -740,11 +917,19 @@ impl Painter {
             }
         }
         let ids = s.frames();
-        if full && ids.len() < BIG as usize && s.flows().is_empty() && s.trail.is_none() {
-            let Some(f) = c.project.set.files.get(ids[0]).or(c.project.set.files.first()) else { return };
-            let size = (f.width, f.height);
-            if size.0 as usize > self.r.photos.size().0 as usize && self.big.as_ref().is_none_or(|b| b.photos.size() != size) {
-                let mut b = Renderer::new(self.gpu.clone(), size, BIG);
+        if full && !self.modest && ids.len() < BIG as usize {
+            let Some(f) = c.project.set.files.iter().find(|f| f.width > 0) else { return };
+            // Between two photos there are two, so a store for one alone would soon be another.
+            let (size, room) = fitting(self.gpu.device.limits().max_texture_dimension_2d, (f.width, f.height), ids.len().max(2) as u32, BIG, BIG_BYTES);
+            if size.0 > self.r.photos.size().0 && self.big.as_ref().is_none_or(|b| b.photos.size() != size) {
+                // The old store goes before the new one comes.
+                self.big = None;
+                let mut b = Renderer::new(self.gpu.clone(), size, room);
+                if self.gpu.trouble().is_some() {
+                    // The picture stays as sharp as the previews are.
+                    self.modest = true;
+                    return;
+                }
                 b.eager = true;
                 let _ = b.set_lut(c.project.look.lut.as_deref());
                 self.big = Some(b);
@@ -784,35 +969,41 @@ impl Painter {
     }
 
     fn big_ready(&self, s: &Shot) -> bool {
-        self.big.as_ref().is_some_and(|b| s.trail.is_none() && s.flows().is_empty() && s.frames().iter().all(|i| b.photos.has(*i as u64)))
+        self.big.as_ref().is_some_and(|b| s.frames().iter().all(|i| b.photos.has(*i as u64)))
     }
-}
 
-fn shot_base() -> crate::render::Kind {
-    crate::render::Kind::Base
+    /// Whether something of this picture is still on its way.
+    fn missing(&self, s: &Shot) -> bool {
+        let photo = |i: &usize| !self.r.photos.has(*i as u64) && !self.broken.contains(&(0, *i, 0));
+        let motion = |k: &(usize, usize)| !self.r.has_flow(*k) && !self.broken.contains(&(2, k.0, k.1));
+        s.frames().iter().any(photo) || s.flows().iter().any(motion)
+    }
 }
 
 /// Keeps the last picture in main memory. Used when textures cannot be shared, and in tests.
 pub struct Memory {
-    gpu: Arc<Gpu>,
+    gpu: Option<Arc<Gpu>>,
     to: Option<wgpu::Texture>,
     send: Box<dyn FnMut(u32, u32, Vec<u8>) + Send>,
 }
 impl Memory {
     pub fn new(gpu: Arc<Gpu>, send: impl FnMut(u32, u32, Vec<u8>) + Send + 'static) -> Memory {
-        Memory { gpu, to: None, send: Box::new(send) }
+        Memory { gpu: Some(gpu), to: None, send: Box::new(send) }
     }
 }
 impl Output for Memory {
+    fn on(&mut self, gpu: Option<&Arc<Gpu>>) {
+        (self.gpu, self.to) = (gpu.cloned(), None);
+    }
     fn resize(&mut self, w: u32, h: u32) -> Result<()> {
         use wgpu::TextureUsages as U;
-        self.to = Some(self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC));
+        self.to = self.gpu.as_ref().map(|g| g.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC));
         Ok(())
     }
     fn show(&mut self, draw: &mut dyn FnMut(&wgpu::Texture)) -> Result<()> {
-        if let Some(t) = &self.to {
+        if let (Some(g), Some(t)) = (&self.gpu, &self.to) {
             draw(t);
-            let b = self.gpu.read(t, 4)?;
+            let b = g.read(t, 4)?;
             (self.send)(t.width(), t.height(), b);
         }
         Ok(())
@@ -821,7 +1012,7 @@ impl Output for Memory {
 
 #[cfg(windows)]
 pub struct Shared {
-    gpu: Arc<Gpu>,
+    gpu: Option<Arc<Gpu>>,
     screen: Option<crate::present::Screen>,
     /// The window may still be reading the old pictures just after a resize.
     old: Option<crate::present::Screen>,
@@ -832,16 +1023,20 @@ pub struct Shared {
 #[cfg(windows)]
 impl Shared {
     pub fn new(gpu: Arc<Gpu>, send: impl FnMut(usize, u32, u32) + Send + 'static) -> Shared {
-        Shared { gpu, screen: None, old: None, size: (0, 0), send: Box::new(send) }
+        Shared { gpu: Some(gpu), screen: None, old: None, size: (0, 0), send: Box::new(send) }
     }
 }
 #[cfg(windows)]
 impl Output for Shared {
+    fn on(&mut self, gpu: Option<&Arc<Gpu>>) {
+        (self.gpu, self.screen, self.old) = (gpu.cloned(), None, None);
+    }
     fn bgra(&self) -> bool {
         true
     }
     fn resize(&mut self, w: u32, h: u32) -> Result<()> {
-        self.old = self.screen.replace(crate::present::Screen::new(self.gpu.clone(), w, h)?);
+        let gpu = self.gpu.clone().ok_or_else(|| anyhow::anyhow!("no graphics card"))?;
+        self.old = self.screen.replace(crate::present::Screen::new(gpu, w, h)?);
         self.size = (w, h);
         Ok(())
     }
@@ -853,3 +1048,6 @@ impl Output for Shared {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

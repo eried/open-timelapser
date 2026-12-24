@@ -272,14 +272,15 @@ pub(crate) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
 /// Directions that replace the camera path, while recording or looking around by hand.
 pub type Aim = Option<crate::timeline::Camera>;
 
-pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
-    let f = tl.photo_at(t);
-    let cam = aim.map_or_else(|| tl.camera(f), |c| tl.within(c));
-    let turn = |i: usize| tl.turn(i);
-    // Factors were measured on stored values; light is mixed in linear space.
-    let gain = |i: usize| tl.gain(i).map(|g| g.powf(2.2));
-    let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(frame), turn: turn(frame), warp: None, kind };
+/// Factors were measured on stored values; light is mixed in linear space.
+fn gain(tl: &Timeline, i: usize) -> [f32; 3] {
+    tl.gain(i).map(|g| g.powf(2.2))
+}
 
+/// The photos of the picture at second `t`, and how each goes into it.
+pub fn layers(p: &Project, tl: &Timeline, t: f64, compare: Compare) -> Vec<ShotLayer> {
+    let f = tl.photo_at(t);
+    let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(tl, frame), turn: tl.turn(frame), warp: None, kind };
     let base = tl.layers(t);
     let mut layers: Vec<ShotLayer> = base.iter().map(|l| ShotLayer { warp: l.warp, ..layer(l.frame, l.weight, Kind::Base) }).collect();
     let near = f.round().clamp(0.0, tl.used.len() as f32 - 1.0);
@@ -300,6 +301,12 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         }
         _ => {}
     }
+    layers
+}
+
+pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
+    let f = tl.photo_at(t);
+    let cam = aim.map_or_else(|| tl.camera(f), |c| tl.within(c));
 
     let trail = (p.fx.star_trails > 0).then(|| {
         let fx = &p.fx;
@@ -308,7 +315,7 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         let end = (f.floor() as usize).min(tl.used.len() - 1).max(first);
         // A comet keeps the last photos and fades them; a growing trail builds from the start, then holds.
         let (start, last, fade) = if fx.trail_growing { (first, end.min(first + n - 1), 1.0) } else { ((end + 1).saturating_sub(n).max(first), end, 0.03f32.powf(1.0 / n as f32)) };
-        let frames: Vec<TrailFrame> = (start..=last).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: turn(i), gain: gain(i) }).collect();
+        let frames: Vec<TrailFrame> = (start..=last).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: tl.turn(i), gain: gain(tl, i) }).collect();
         let lens = tl.used.chunks(super::BLOCK).map(|c| c.iter().filter(|u| **u).count()).collect();
         let filter = [fx.trail_bright[0], fx.trail_bright[1], if fx.trail_size >= 1.0 { 0.0 } else { 1.0 + 15.0 * fx.trail_size }];
         let ease = if fx.trail_ease == 0 { 1.0 } else { ((f - first as f32 + 1.0) / fx.trail_ease as f32).clamp(0.0, 1.0) };
@@ -330,7 +337,7 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
     look.warmth += cam.warmth;
     let lean = Pose::new(0.0, 0.0, p.view.level_roll).mat();
     Shot {
-        layers,
+        layers: layers(p, tl, t, compare),
         view,
         level: match projection {
             // The whole of a plain photo is shown as it was taken.

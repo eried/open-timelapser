@@ -7,7 +7,7 @@ use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
 use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
-use crate::render::{Compare, Gpu};
+use crate::render::{Compare, Gpu, Graphics};
 use crate::timeline::{speed_at, Camera, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
 use crate::{analyze, tools};
@@ -60,7 +60,7 @@ pub struct Studio(Arc<Inner>);
 
 struct Inner {
     root: PathBuf,
-    gpu: Arc<Gpu>,
+    graphics: Arc<Graphics>,
     viewer: Viewer,
     emit: Emit,
     sets: Mutex<Vec<SetInfo>>,
@@ -138,6 +138,10 @@ impl Studio {
     pub fn new(root: PathBuf, near: Arc<Gpu>, gpu: Arc<Gpu>, out: Box<dyn Output>, photo: (u32, u32), room: u32, emit: Emit) -> Studio {
         let late: Arc<Mutex<std::sync::Weak<Inner>>> = Default::default();
         let (l, e) = (late.clone(), emit.clone());
+        // The same card is opened again together.
+        let one = Arc::ptr_eq(&near, &gpu);
+        let graphics = Graphics::of(gpu);
+        let near = if one { graphics.clone() } else { Graphics::of(near) };
         let viewer = Viewer::new(near, out, photo, room, move |n| match n {
             Note::Farewell => e(json!({"event": "projects"})),
             Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
@@ -155,7 +159,7 @@ impl Studio {
         let maker = crate::ai::tool().map(|t| crate::ai::rife(t, &root));
         let i = Arc::new(Inner {
             root,
-            gpu,
+            graphics,
             viewer,
             emit,
             sets: Default::default(),
@@ -255,7 +259,7 @@ impl Inner {
                 return Ok(json!({"clock": c, "moon": m, "info": i}));
             }
             "fonts" => return Ok(json!(crate::overlay::fonts().into_iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>())),
-            "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
+            "info" => return Ok(json!({"gpu": self.graphics.name, "backend": format!("{:?}", self.graphics.backend), "root": self.root})),
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
                 self.strips.lock().unwrap().0.clear();
@@ -293,7 +297,7 @@ impl Inner {
                         }
                     };
                     let r = if crate::osv::is_clip(&path) {
-                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu.clone(), &stop, &mut progress))
+                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu()?, &stop, &mut progress))
                     } else {
                         crate::video_in::to_photos(&path, every, &photos, &stop, &mut progress)
                     };
@@ -513,6 +517,13 @@ impl Inner {
     }
     fn emit(&self, v: Value) {
         (self.emit)(v)
+    }
+    /// The graphics card for long work. After it was lost, the preview has to let go of it too.
+    fn gpu(&self) -> Result<Arc<Gpu>> {
+        self.graphics.get(&|| {
+            self.viewer.redraw();
+            !self.quit.load(Ordering::Relaxed)
+        })
     }
 
     /// Runs long work on a thread of its own. Should it crash, `crashed` tidies up after it, so
@@ -1313,12 +1324,13 @@ impl Inner {
                 let begun = Instant::now();
                 let mut told = begun;
                 let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out, ai: me.maker.lock().unwrap().is_some() };
-                let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
+                let mut on = |n: u64, total: u64| {
                     if told.elapsed() > Duration::from_millis(100) || n == total {
                         told = Instant::now();
                         tell("running", json!({"done": n, "total": total, "left": begun.elapsed().as_secs_f64() / n as f64 * (total - n) as f64}));
                     }
-                });
+                };
+                let r = me.gpu().and_then(|g| g.during(|| export::run(&g, &job, &stop, &mut on)));
                 match r {
                     Ok(r) => tell("done", json!({"report": r})),
                     Err(_) if stop.load(Ordering::Relaxed) => {
@@ -1389,6 +1401,7 @@ impl Inner {
         let maker = self.maker.lock().unwrap().clone();
         let mut files = Map::new();
         let mut problem = None;
+        let gpu = self.gpu()?;
         use crate::project::GapChoice as G;
         for (name, how) in [("blend", G::Blend), ("motion", G::Motion), ("ai", G::Ai)] {
             p.gaps.insert(at as u32, how);
@@ -1413,7 +1426,7 @@ impl Inner {
                 // If the gap already uses AI, the preview shows them too.
                 let _ = self.refresh(false);
             }
-            let pic = export::still(&self.gpu, &p, &a, &cache, f, size)?;
+            let pic = export::still(&gpu, &p, &a, &cache, f, size)?;
             let file = cache.join(format!("gap-{name}-{:x}.jpg", crate::render::shot::hash(&(at, k.to_bits(), size, name, std::time::SystemTime::now()))));
             if let Ok(d) = std::fs::read_dir(&cache) {
                 for e in d.flatten() {
