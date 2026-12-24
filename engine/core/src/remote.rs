@@ -700,8 +700,8 @@ mod tests {
     #[test]
     fn the_networks_of_this_computer_can_be_listed() {
         let all = cards();
-        eprintln!("{all:?}, usually {:?}: {:?}", usual(), reachable(all.clone(), usual()));
         assert!(all.iter().all(|c| !c.name.is_empty() && !c.ip.is_loopback()));
+        assert!(reachable(all.clone(), usual()).len() <= all.len());
         assert!(is_tunnel("tun0") && is_tunnel("utun3") && is_tunnel("TAP-Windows Adapter V9") && is_tunnel("NordLynx") && is_tunnel("ProtonVPN"));
         assert!(!is_tunnel("Wi-Fi") && !is_tunnel("eth0") && !is_tunnel("Ethernet 2") && !is_tunnel("wlp2s0") && !is_tunnel("en0"));
     }
