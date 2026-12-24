@@ -69,8 +69,8 @@ String get ctrlKey => defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'C
 /// [mac]. Nothing where there is no keyboard.
 String shortcut(String key, {bool ctrl = false, String? mac}) {
   if (onPhone) return '';
-  final own = defaultTargetPlatform == TargetPlatform.macOS;
-  return ' (${own && mac != null ? mac : '${ctrl ? '$ctrlKey${own ? '' : '+'}' : ''}$key'})';
+  if (defaultTargetPlatform == TargetPlatform.macOS) return ' (${mac ?? (ctrl ? '$ctrlKey$key' : key)})';
+  return ' (${ctrl ? '$ctrlKey+$key' : key})';
 }
 
 /// Text on the main colour.

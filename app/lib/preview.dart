@@ -87,7 +87,7 @@ class _PreviewState extends State<Preview> {
 
   void _release() {
     _holding?.cancel();
-    if (!_untouched) return;
+    if (!_untouched || !mounted) return;
     s.run('compare', {'how': s.compare});
     setState(() => _untouched = false);
   }
