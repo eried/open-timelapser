@@ -105,6 +105,30 @@ void main() {
     expect(e.made('delete_project').single['id'], 'broken-1');
   });
 
+  testWidgets('a timelapse can get a second edit beside the first', (t) async {
+    e.projects = [
+      {...FakeEngine.set(), 'name': 'Night one', 'thumb': 'nowhere.jpg', 'strip': <String>[]},
+    ];
+    await start(t, open: false);
+    await t.tap(find.byIcon(Icons.copy_outlined));
+    await t.pump();
+    expect(e.made('duplicate_project').single['id'], 'a');
+    expect(e.made('open'), isEmpty);
+  });
+
+  testWidgets('photos that only a second edit uses are not new', (t) async {
+    e.projects = [
+      {...FakeEngine.set(), 'id': 'a-2', 'set': 'a', 'name': 'Night one 2', 'thumb': 'nowhere.jpg', 'strip': <String>[]},
+    ];
+    await start(t, open: false);
+    e.emit({
+      'event': 'sets',
+      'sets': [FakeEngine.set()],
+    });
+    await t.pump();
+    expect(find.text('Nothing new here'), findsOneWidget);
+  });
+
   testWidgets('photos that are only out of reach are not called damaged', (t) async {
     e.unreadable = {3, 7};
     e.away = {7};

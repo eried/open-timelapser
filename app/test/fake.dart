@@ -189,6 +189,8 @@ class FakeEngine extends Engine {
         emit({'event': 'ready'});
       case 'close':
         opened = false;
+      case 'duplicate_project':
+        return '${args['id']}-2';
       case 'project' when !opened:
         throw EngineError('No timelapse is open.');
       case 'project':

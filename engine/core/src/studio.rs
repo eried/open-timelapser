@@ -1838,8 +1838,8 @@ fn folder_name(s: &str) -> Result<&str> {
     Ok(s)
 }
 
-/// Puts previews and measurements in a second place. Pictures are never changed once made, so the
-/// disk keeps one of each where it can.
+/// Puts previews and measurements in a second place. A picture made anew takes the place of the old
+/// file and leaves the other one alone, so the disk keeps one of each where it can.
 fn share(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for f in std::fs::read_dir(from).into_iter().flatten().flatten() {

@@ -453,10 +453,14 @@ class ListIcon extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     button: true,
     label: label,
-    child: InkResponse(
-      radius: 18,
-      onTap: onPressed,
-      child: SizedBox.square(dimension: 32, child: Icon(icon, size: 17, color: color ?? Tone.fog)),
+    child: Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: InkResponse(
+        radius: 18,
+        onTap: onPressed,
+        child: SizedBox.square(dimension: 32, child: Icon(icon, size: 17, color: color ?? Tone.fog)),
+      ),
     ),
   );
 }

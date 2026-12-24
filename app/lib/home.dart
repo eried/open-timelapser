@@ -120,7 +120,8 @@ class _HomeState extends State<Home> {
   (List<Json>, int) _split(List<Json> all) {
     final ids = {
       for (final p in s.projects)
-        if (p['problem'] == null) p['id'],
+        // A second edit has a name of its own, and the same photos.
+        if (p['problem'] == null) p['set'] ?? p['id'],
     };
     final found = [
       for (final f in all)
@@ -504,6 +505,7 @@ class _Recent extends StatelessWidget {
                         ],
                       ),
                     ),
+                    ListIcon(Icons.copy_outlined, 'Make a second edit', () => s.run('duplicate_project', {'id': p['id']})),
                     ListIcon(Icons.close, 'Remove project', () => _delete(context)),
                   ],
                 ),
