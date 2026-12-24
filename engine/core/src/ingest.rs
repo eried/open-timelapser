@@ -261,7 +261,7 @@ impl Aligner {
 
     /// Lines up with this photo from now on, which is turned by `pose`. False when it has too little to hold on to.
     fn start(&mut self, g: &Gray, pose: Pose) -> bool {
-        let r = Reference::new(g, &self.anchor, self.span);
+        let r = Reference::turned(g, &self.anchor, self.span, &pose);
         let good = r.usable();
         if good {
             self.refs.push((r, pose));
@@ -304,16 +304,26 @@ impl Aligner {
         }
         if let Some((i, m)) = top.and_then(|i| out[i].map(|m| (i, m))) {
             if m.conf < 0.6 && m.conf > crate::align::WEAK {
-                self.refs.push((Reference::new(grays[i].as_ref().unwrap(), &self.anchor, self.span), m.pose));
+                // Only the first and the newest are looked at, and each takes megabytes.
+                self.refs.truncate(1);
+                self.refs.push((Reference::turned(grays[i].as_ref().unwrap(), &self.anchor, self.span, &m.pose), m.pose));
             }
         }
         out
     }
 }
 
-/// Aligns again from the stored previews, for another anchor.
+/// Aligns again from the stored previews, for another anchor. Without one match, there is too little to hold on to.
 pub fn realign(cache: &Path, stats: &[FrameStats], anchor: &Anchor, span: Span, cancel: &AtomicBool, on: &mut dyn FnMut(usize)) -> Result<Vec<Option<Match>>> {
     let mut al = Aligner::new(anchor.clone(), span);
+    // An area is looked up on the photo it was drawn on, or on the first one that shows something.
+    if let Anchor::Area { photo, .. } = anchor {
+        let good = |i: &usize| stats[*i].ok && stats[*i].luma > 8.0;
+        let at = Some(*photo as usize).filter(|i| *i < stats.len() && good(i)).or_else(|| (0..stats.len()).find(good));
+        if !at.and_then(|i| load_cached(cache, i).ok()).is_some_and(|p| al.start(&gray1280(&p), Pose::default())) {
+            return Ok(vec![None; stats.len()]);
+        }
+    }
     let batch = (readers().current_num_threads() * 2).max(8);
     let mut out = Vec::with_capacity(stats.len());
     for (b, s) in stats.chunks(batch).enumerate() {
@@ -569,6 +579,54 @@ mod tests {
         assert_eq!(a.matches, old.matches);
         assert!(a.stats.iter().all(|s| s.cells.iter().flatten().any(|c| c.fract() != 0.0)), "measured anew");
         assert!(shown.iter().all(|n| *n == 8), "all of it is there all the while: {shown:?}");
+    }
+
+    #[test]
+    fn few_photos_are_kept_for_lining_up() {
+        let mut al = Aligner::new(Anchor::Ground, Span::Sphere);
+        for b in 0..6 {
+            let g: Vec<Option<Gray>> = (0..3).map(|i| Some(frame(&Scene { noise: 16.0, seed: b * 3 + i, ..Default::default() }, 1280, 640).gray())).collect();
+            let m = al.next(&vec![FrameStats { ok: true, luma: 50.0, ..Default::default() }; 3], &g);
+            assert!(b == 0 || m.iter().flatten().all(|m| m.conf > crate::align::WEAK && m.conf < 0.6), "{m:?}");
+        }
+        assert!(al.refs.len() <= 2, "{}", al.refs.len());
+    }
+
+    /// One thing stands still and everything around it moves. The tripod is knocked half way.
+    #[test]
+    fn an_area_is_looked_for_where_it_was_drawn() {
+        use crate::rot::{dir_of, transpose};
+        let cache = tempfile::tempdir().unwrap();
+        let (w, h) = (1280, 640);
+        let turned = |i: usize| if i < 6 { 0.0 } else { 30.0 };
+        let stats: Vec<FrameStats> = (0..12)
+            .map(|i| {
+                let (back, away) = (transpose(&Pose::new(0.0, turned(i), 0.0).mat()), Pose::new(0.0, 40.0 + i as f32 * 25.0, 0.0).mat());
+                let px = (0..w * h).into_par_iter().flat_map_iter(|k| {
+                    let d = apply(&back, dir_of((k % w) as f32, (k / w) as f32, w, h));
+                    let still = d[0].atan2(d[2]).to_degrees().abs() < 15.0 && (-35.0..-5.0).contains(&d[1].asin().to_degrees());
+                    // Mirrored, so the thing itself is nowhere else.
+                    crate::synth::color(&Scene::default(), if still { d } else { apply(&away, [-d[0], d[1], d[2]]) }).map(|v| v as u8)
+                });
+                let p = Rgb { w, h, px: px.collect() };
+                fs::write(preview_path(cache.path(), i), jpeg::encode(&p.px, w, h, 92).unwrap()).unwrap();
+                measure(&p)
+            })
+            .collect();
+        // Drawn on photo 9, where it is 30 degrees further round.
+        let area = Anchor::Area { x0: 0.5 + 16.0 / 360.0, x1: 0.5 + 44.0 / 360.0, y0: 0.5 + 6.0 / 180.0, y1: 0.5 + 34.0 / 180.0, photo: 9 };
+        let m = realign(cache.path(), &stats, &area, Span::Sphere, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        // Where each photo is taken to show the middle of it.
+        let at = |round: f32| dir_of((0.5 + round / 360.0) * w as f32 - 0.5, (0.5 + 20.0 / 180.0) * h as f32 - 0.5, w, h);
+        let thing = apply(&transpose(&m[9].unwrap().pose.mat()), at(30.0));
+        for i in 0..12 {
+            let (a, b) = (apply(&m[i].unwrap().pose.mat(), thing), at(turned(i)));
+            let off = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(off < 0.1, "photo {i} is {off} degrees off: {:?}", m[i]);
+        }
+        // With nothing to hold on to there, no photo is said to fit.
+        let small = Anchor::Area { x0: 0.6, x1: 0.62, y0: 0.6, y1: 0.62, photo: 9 };
+        assert!(realign(cache.path(), &stats, &small, Span::Sphere, &AtomicBool::new(false), &mut |_| {}).unwrap().iter().all(Option::is_none));
     }
 
     /// Pointing steeply up, the camera noted for one photo that it was held on its side.

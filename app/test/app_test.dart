@@ -1249,6 +1249,13 @@ void main() {
     await t.pump(const Duration(milliseconds: 50));
     await t.pump(const Duration(milliseconds: 50));
     expect(find.textContaining('Photo 43, at the playhead'), findsOneWidget);
+    // The engine is told which photo that is, as the camera may have been turned later on.
+    final box = t.getRect(find.descendant(of: find.byType(AreaPicker), matching: find.byType(GestureDetector)));
+    await t.dragFrom(box.topLeft + const Offset(30, 30), const Offset(90, 50));
+    await t.pump();
+    expect(e.made('edit').last['patch'], {
+      'align': {'anchor': allOf(containsPair('kind', 'area'), containsPair('photo', 42))},
+    });
   });
 
   testWidgets('a lane name opens its panel', (t) async {

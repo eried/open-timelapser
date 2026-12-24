@@ -1127,7 +1127,7 @@ pub(crate) mod tests {
     fn json_round_trip_and_newer_version() {
         let (mut p, _) = project(5);
         p.takes.push(take(1, 0.0, 4.0, |f| f, 1.0));
-        p.align.anchor = crate::align::Anchor::Area { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 };
+        p.align.anchor = crate::align::Anchor::Area { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4, photo: 0 };
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("a/b.json");
         p.save(&f).unwrap();

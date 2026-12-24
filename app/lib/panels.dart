@@ -333,7 +333,7 @@ class _Steady extends StatelessWidget {
             kind,
             (k) {
               set({
-                'anchor': k == 'area' ? {'kind': 'area', 'x0': 0.4, 'y0': 0.5, 'x1': 0.6, 'y1': 0.65} : {'kind': k},
+                'anchor': k == 'area' ? {'kind': 'area', 'x0': 0.4, 'y0': 0.5, 'x1': 0.6, 'y1': 0.65, 'photo': s.status.value.photo.round()} : {'kind': k},
               });
             },
           ),
@@ -514,7 +514,7 @@ class _AreaPickerState extends State<AreaPicker> {
               if (r.width > 0.02 && r.height > 0.02) {
                 widget.s.edit({
                   'align': {
-                    'anchor': {'kind': 'area', 'x0': r.left, 'y0': r.top, 'x1': r.right, 'y1': r.bottom},
+                    'anchor': {'kind': 'area', 'x0': r.left, 'y0': r.top, 'x1': r.right, 'y1': r.bottom, 'photo': i},
                   },
                 });
               }

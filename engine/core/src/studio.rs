@@ -1,7 +1,7 @@
 //! One running app: the open project, background work, and the commands the screens send.
 //! Commands and answers are JSON, so every platform uses the same small interface.
 
-use crate::align::Anchor;
+use crate::align::{Anchor, Match, WEAK};
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
@@ -825,6 +825,7 @@ impl Inner {
             }
         };
         let mut told: Option<Instant> = None;
+        let first = !dir.join("cache").join("analysis.json").exists();
         let a = ingest::run_copying(set, &dir.join("cache"), card.then_some(&copy as ingest::Copier), cancel, &mut |s| {
             let Step::Ready { done, total, analysis } = s;
             if done < total && told.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
@@ -848,7 +849,8 @@ impl Inner {
         }
         // Photos that were developed again are found by their new size from now on.
         copies.files.iter_mut().zip(&a.sizes).for_each(|(f, size)| f.size = *size);
-        self.mine(cancel, |o| {
+        let loose = first && a.matches.iter().all(Option::is_none) && a.stats.iter().any(|s| s.ok);
+        let steady = self.mine(cancel, |o| {
             o.analysis = Arc::new(a);
             if card || copies.files != set.files {
                 copies.fov = o.history.now.set.fov;
@@ -858,7 +860,11 @@ impl Inner {
                 o.history.set_width(o.analysis.fov);
             }
             o.unsaved = true;
+            o.history.now.align.on
         });
+        if loose && steady == Some(true) {
+            self.emit(json!({"event": "trouble", "message": "There is too little detail in these photos to line them up, so they are not steadied."}));
+        }
         Ok(())
     }
 
@@ -982,7 +988,9 @@ impl Inner {
         let file = cache.join(format!("match-{:x}.json", crc32fast::hash(&serde_json::to_vec(want)?)));
         let current = || self.mine(cancel, |o| o.anchor == *want && o.history.now.align.on).unwrap_or(false);
         let n = a.stats.len();
-        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n);
+        // One that fits only itself holds nothing in place.
+        let holds = |m: &Vec<Option<Match>>| m.iter().flatten().filter(|m| m.conf >= WEAK).count() > 1;
+        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n && holds(m));
         let m = match known {
             Some(m) => m,
             None => {
@@ -1002,6 +1010,13 @@ impl Inner {
                     return Ok(());
                 }
                 let m = r?;
+                if !holds(&m) {
+                    // The photos stay lined up as they were, and this is not tried again at the next edit.
+                    self.emit(json!({"event": "aligning", "done": n, "total": n}));
+                    let what = if matches!(want, Anchor::Area { .. }) { "There is too little detail in this area to hold on to. Draw a larger one." } else { "There is too little detail there to hold on to. The photos stay lined up as they were." };
+                    self.emit(json!({"event": "trouble", "message": what}));
+                    return Ok(());
+                }
                 std::fs::write(&file, serde_json::to_vec(&m)?)?;
                 m
             }

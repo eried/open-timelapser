@@ -36,6 +36,60 @@ fn photos_found_again_change_nothing_but_their_place() {
     assert_eq!(q.set.files.iter().map(|f| f.time_ms).collect::<Vec<_>>(), times);
 }
 
+#[test]
+fn an_area_with_too_little_to_hold_on_to_is_told() {
+    let r = Rig::new(20);
+    r.open(false);
+    let turns = || r.go(json!({"op": "frames"}))["yaw"].clone();
+    let before = turns();
+    let draw = |to: f32| {
+        r.forget();
+        r.go(json!({"op": "edit", "patch": {"align": {"anchor": {"kind": "area", "x0": 0.3, "y0": 0.6, "x1": 0.3 + to, "y1": 0.6 + to, "photo": 4}}}}));
+    };
+    draw(0.03);
+    let told = r.event("trouble");
+    assert!(told["message"].as_str().unwrap().contains("too little"), "{told}");
+    r.wait("the end of it", |v| v["event"] == "aligning" && v["done"] == v["total"]);
+    assert_eq!(turns(), before, "the photos stay lined up as they were");
+    // The next edit does not begin again.
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"name": "x"}}));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "aligning" || v["event"] == "trouble"));
+    draw(0.25);
+    r.wait("the end of it", |v| v["event"] == "aligning" && v["done"] == v["total"]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while turns() == before {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "trouble"));
+}
+
+#[test]
+fn a_night_too_dark_to_steady_is_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("shots")).unwrap();
+    for i in 0..4 {
+        shoot(&dir.path().join("shots"), i, &Pretend { light: 0.05, ..Default::default() });
+    }
+    let r = Rig::over(dir);
+    r.open(false);
+    let told = r.event("trouble");
+    assert!(told["message"].as_str().unwrap().contains("too little"), "{told}");
+    r.go(json!({"op": "close"}));
+    r.enter(json!({"op": "open", "project": r.go(json!({"op": "projects"}))[0]["id"]}));
+    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "trouble"));
+}
+
+/// Photo `i` of a night, 5 seconds after the one before.
+fn shoot(dir: &Path, i: usize, s: &Pretend) {
+    let f = frame(s, 1024, 512);
+    let p = dir.join(format!("IMG_20260101_200000_00_{:03}.jpg", i + 1));
+    std::fs::write(&p, crate::jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 5)).unwrap();
+}
+
 /// Sets were not always put together as they are now, so a project may hold only some of a set's photos.
 #[test]
 fn a_project_with_other_photos_than_the_set_finds_them_again() {
