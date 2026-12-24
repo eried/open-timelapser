@@ -253,7 +253,7 @@ class _PreviewState extends State<Preview> {
                 ),
                 ValueListenableBuilder(
                   valueListenable: s.peek,
-                  builder: (context, i, _) => i == null || s.used(i) && m.inside(i) ? const SizedBox() : Positioned.fill(child: _peek(m, i, (box.width * dpr).round())),
+                  builder: (context, i, _) => i == null || s.used(i) && m.inside(i) ? const SizedBox() : Positioned.fill(child: _peek(m, i, box.width, dpr)),
                 ),
               ],
             );
@@ -331,9 +331,29 @@ class _PreviewState extends State<Preview> {
     ),
   );
 
+  /// A few words on the picture, which never stand in the way of a drag.
+  Widget _label(String words, {double? top, double? bottom}) => Positioned(
+    left: 8,
+    right: 8,
+    top: top,
+    bottom: bottom,
+    child: IgnorePointer(
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(6)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Text(words, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+          ),
+        ),
+      ),
+    ),
+  );
+
   /// A photo that is not in the video, as it was taken. A press anywhere goes back to the video.
-  Widget _peek(Model m, int i, int wide) {
+  Widget _peek(Model m, int i, double wide, double dpr) {
     void close() => s.peek.value = null;
+    final words = 'Photo ${i + 1}, ${m.inside(i) ? 'left out' : 'trimmed off'}';
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -342,10 +362,11 @@ class _PreviewState extends State<Preview> {
           onTapDown: (_) => close(),
           child: ColoredBox(
             color: Colors.black,
-            child: Image.file(File(m.preview(i)), cacheWidth: math.max(1, wide), fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox()),
+            child: Image.file(File(m.preview(i)), cacheWidth: math.max(1, (wide * dpr).round()), fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox()),
           ),
         ),
-        _tag('Photo ${i + 1}, ${m.inside(i) ? 'left out' : 'trimmed off'}', 'Back to the video', close),
+        // Beside the photo manager a phone's picture is too small for more than the words.
+        wide < 220 ? _label(words, top: 8) : _tag(words, 'Back to the video', close),
       ],
     );
   }
@@ -438,21 +459,8 @@ class _PreviewState extends State<Preview> {
             'Stop comparing',
             () => s.setCompare(const {'mode': 'off'}),
           ),
-        if (_untouched ? 'The untouched photo' : (s.compare['mode'] == 'before' && changes(m).isEmpty ? 'Nothing changed yet' : null) case final words?)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 14,
-            child: Center(
-              child: DecoratedBox(
-                decoration: BoxDecoration(color: Tone.dusk.withValues(alpha: 0.85), borderRadius: BorderRadius.circular(6)),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Text(words, style: const TextStyle(fontSize: 13)),
-                ),
-              ),
-            ),
-          ),
+        if (_untouched) _label('The untouched photo', top: 10),
+        if (s.compare['mode'] == 'before' && changes(m).isEmpty) _label('Nothing changed yet', bottom: 14),
       ],
     );
   }
