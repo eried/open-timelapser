@@ -7,6 +7,7 @@ use crate::align::Anchor;
 use crate::analyze::LightPreset;
 use crate::catalog::SetInfo;
 use crate::ingest::GapMethod;
+use crate::rot::{self, Pose};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -292,6 +293,16 @@ pub struct View {
 impl Default for View {
     fn default() -> Self {
         View { projection: Projection::Flat, aspect: 9.0 / 16.0, yaw: 0.0, pitch: 10.0, fov: 80.0, level_pitch: 0.0, level_roll: 0.0, horizon: 0.5 }
+    }
+}
+impl View {
+    /// What a new project shows.
+    fn first(set: &SetInfo) -> View {
+        match set.span() {
+            rot::Span::Sphere => View::default(),
+            // The whole photo, as it was taken.
+            rot::Span::Window { x, y } => View { aspect: x / y, pitch: 0.0, fov: set.width_seen(), ..Default::default() },
+        }
     }
 }
 
@@ -675,6 +686,14 @@ pub struct Project {
     /// before that goes on copying.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copying_to: Option<PathBuf>,
+    /// All photos were read once, so directions count from the middle of their turns, and not from the first one.
+    #[serde(default = "yes")]
+    pub read: bool,
+}
+
+/// Edits from before did not say it.
+fn yes() -> bool {
+    true
 }
 
 impl Project {
@@ -683,11 +702,7 @@ impl Project {
         Project {
             version: VERSION,
             name: set.files.first().map_or_else(|| set.stamp.clone(), |f| crate::overlay::title(f.time_ms)),
-            view: match set.span() {
-                crate::rot::Span::Sphere => View::default(),
-                // The whole photo, as it was taken.
-                crate::rot::Span::Window { x, y } => View { aspect: x / y, pitch: 0.0, fov: set.width_seen(), ..Default::default() },
-            },
+            view: View::first(&set),
             set: Arc::new(set),
             decisions: BTreeMap::new(),
             threshold: 0.15,
@@ -707,6 +722,7 @@ impl Project {
             fx: Default::default(),
             music: Default::default(),
             copying_to: None,
+            read: false,
         }
     }
 
@@ -719,13 +735,55 @@ impl Project {
         self
     }
 
-    /// The photos turned out to be `fov` degrees wide. The view keeps showing the same part.
+    /// The photos turned out to be `fov` degrees wide. The view, moves and keyframes keep showing the same part.
     pub fn set_width(&mut self, set: &Arc<SetInfo>, fov: f32) {
         let k = (fov.to_radians() * 0.5).tan() / (self.set.width_seen().to_radians() * 0.5).tan();
         let scaled = |deg: f32| (deg.to_radians().tan() * k).atan().to_degrees();
+        let wide = |fov: f32| scaled(fov.min(170.0) * 0.5) * 2.0;
+        let old = self.view.clone();
         let v = &mut self.view;
-        (v.yaw, v.pitch, v.fov) = (scaled(v.yaw), scaled(v.pitch), scaled(v.fov * 0.5) * 2.0);
+        (v.yaw, v.pitch, v.fov) = (scaled(v.yaw), scaled(v.pitch), wide(v.fov));
+        for t in &mut self.takes {
+            let s = |s: &Sample| Sample { yaw: scaled(s.yaw), pitch: scaled(s.pitch), fov: wide(s.fov), ..*s };
+            t.samples = Arc::new(t.samples.iter().map(s).collect());
+            (t.adjust.yaw, t.adjust.pitch) = (scaled(t.adjust.yaw), scaled(t.adjust.pitch));
+        }
+        // They count from the view.
+        for q in &mut self.keys {
+            (q.yaw, q.pitch) = (scaled(old.yaw + q.yaw) - v.yaw, scaled(old.pitch + q.pitch) - v.pitch);
+            q.zoom = (v.fov / wide(old.fov * (-q.zoom).exp2())).log2();
+        }
         self.set = set.clone();
+    }
+
+    /// The turns of the photos are counted from somewhere else now: one that was turned by `was` is turned by `is`.
+    /// What was framed goes along, so it shows the same.
+    fn recount(&mut self, was: Pose, is: Pose) {
+        let (v, first) = (&self.view, View::first(&self.set));
+        let near = [v.yaw - first.yaw, v.pitch - first.pitch, v.fov - first.fov].iter().all(|d| d.abs() < 0.01);
+        let untouched = near && self.takes.is_empty() && self.keys.is_empty();
+        // Only photos that are locked in place are turned by all of it.
+        if untouched || !self.align.on || self.align.mode != AlignMode::Lock {
+            return;
+        }
+        let k = self.align.axes.map(|a| a * self.align.strength);
+        let seen = |p: Pose| Pose::new(p.x * k[0], p.y * k[1], p.z * k[2]).mat();
+        let m = rot::mul(&rot::transpose(&seen(is)), &seen(was));
+        let moved = |yaw: f32, pitch: f32| {
+            let d = rot::apply(&rot::view(yaw, pitch, 0.0), [0.0, 0.0, 1.0]);
+            let e = rot::apply(&m, d);
+            let (dy, dp) = (e[0].atan2(e[2]) - d[0].atan2(d[2]), e[1].clamp(-1.0, 1.0).asin() - d[1].clamp(-1.0, 1.0).asin());
+            // Past straight up the view comes down upside down.
+            ((dy.to_degrees() + 540.0).rem_euclid(360.0) - 180.0, dp.to_degrees() * pitch.to_radians().cos().signum())
+        };
+        let (y, p) = moved(self.view.yaw, self.view.pitch);
+        (self.view.yaw, self.view.pitch) = (self.view.yaw + y, rot::tilt(self.view.pitch + p));
+        for t in &mut self.takes {
+            let n = t.samples.len().max(1) as f32;
+            let mid = |f: fn(&Sample) -> f32| t.samples.iter().map(f).sum::<f32>() / n;
+            let (y, p) = moved(mid(|s| s.yaw) + t.adjust.yaw, mid(|s| s.pitch) + t.adjust.pitch);
+            (t.adjust.yaw, t.adjust.pitch) = (t.adjust.yaw + y, t.adjust.pitch + p);
+        }
     }
 
     /// Writes the edit to `path`. The one saved before stays beside it, as `.bak`.
@@ -919,14 +977,25 @@ impl History {
     pub fn before(&self) -> Option<&Project> {
         self.past.last()
     }
+    fn steps(&mut self) -> impl Iterator<Item = &mut Project> {
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now])
+    }
     /// The photos were copied, and are used from there. Applies to every step.
     pub fn relink(&mut self, set: &Arc<SetInfo>) {
-        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| (p.set, p.copying_to) = (set.clone(), None));
+        self.steps().for_each(|p| (p.set, p.copying_to) = (set.clone(), None));
     }
     /// See [`Project::set_width`]. Applies to every step.
     pub fn set_width(&mut self, fov: f32) {
         let set = Arc::new(SetInfo { fov, ..(*self.now.set).clone() });
-        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| p.set_width(&set, fov));
+        self.steps().for_each(|p| p.set_width(&set, fov));
+    }
+    /// See [`Project::recount`]. Applies to every step made while the photos were read for the first time.
+    pub fn recount(&mut self, was: Pose, is: Pose) {
+        self.steps().filter(|p| !p.read).for_each(|p| p.recount(was, is));
+    }
+    /// All photos are there.
+    pub fn read(&mut self) {
+        self.steps().for_each(|p| p.read = true);
     }
     pub fn can(&self) -> (bool, bool) {
         (!self.past.is_empty(), !self.future.is_empty())

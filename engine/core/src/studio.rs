@@ -8,6 +8,7 @@ use crate::ingest::{self, Analysis, Step};
 use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
+use crate::rot::Pose;
 use crate::timeline::{speed_at, Camera, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
 use crate::{analyze, tools};
@@ -826,12 +827,27 @@ impl Inner {
         };
         let mut told: Option<Instant> = None;
         let first = !dir.join("cache").join("analysis.json").exists();
+        // How one photo was turned when last told.
+        let mut turned: Option<(usize, Pose)> = None;
         let a = ingest::run_copying(set, &dir.join("cache"), card.then_some(&copy as ingest::Copier), cancel, &mut |s| {
             let Step::Ready { done, total, analysis } = s;
             if done < total && told.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
                 return;
             }
-            if self.mine(cancel, |o| o.analysis = Arc::new(analysis.clone())).is_some() {
+            let now = |i: usize| Some((i, analysis.matches.get(i).copied()??.pose));
+            let taken = self.mine(cancel, |o| {
+                // At the end the width of the photos may be known, and turns are counted from their middle. What was
+                // framed until then goes along.
+                if analysis.fov > 0.0 && o.history.now.set.fov != analysis.fov {
+                    o.history.set_width(analysis.fov);
+                }
+                if let Some(((_, was), (_, is))) = turned.and_then(|t| Some((t, now(t.0)?))).filter(|(was, is)| was != is) {
+                    o.history.recount(was, is);
+                }
+                turned = (0..analysis.matches.len()).find_map(now);
+                o.analysis = Arc::new(analysis.clone());
+            });
+            if taken.is_some() {
                 let _ = self.refresh(told.is_none());
                 told = Some(Instant::now());
                 self.emit(json!({"event": "progress", "done": done, "total": total}));
@@ -856,9 +872,7 @@ impl Inner {
                 copies.fov = o.history.now.set.fov;
                 o.history.relink(&Arc::new(copies));
             }
-            if o.analysis.fov > 0.0 && o.history.now.set.fov != o.analysis.fov {
-                o.history.set_width(o.analysis.fov);
-            }
+            o.history.read();
             o.unsaved = true;
             o.history.now.align.on
         });

@@ -1,6 +1,7 @@
 //! Finding photos, reading them and lining them up.
 
 use super::*;
+use crate::project::Sample;
 
 #[test]
 fn a_look_tells_of_pictures_that_make_no_timelapse() {
@@ -88,6 +89,80 @@ fn shoot(dir: &Path, i: usize, s: &Pretend) {
     let p = dir.join(format!("IMG_20260101_200000_00_{:03}.jpg", i + 1));
     std::fs::write(&p, crate::jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
     std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 5)).unwrap();
+}
+
+/// The tripod is knocked by 10 degrees, and stays that way for the greater part of the night. The photos
+/// after that lie in a second folder, which is out of reach for a while.
+#[test]
+fn what_is_framed_while_photos_come_in_stays_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let shots = dir.path().join("shots");
+    let n = (std::thread::available_parallelism().map_or(4, |n| n.get()) * 2).max(8);
+    let (first, second) = (shots.join("Camera01"), shots.join("Camera02"));
+    for d in [&first, &second] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for i in 0..n * 2 + 4 {
+        shoot(if i < n { &first } else { &second }, i, &Pretend { pose: Pose::new(0.0, if i < n { 0.0 } else { 10.0 }, 0.0), ..Default::default() });
+    }
+    let r = Rig::over(dir);
+    let id = r.find(&shots);
+    let away = shots.join("away");
+    std::fs::rename(&second, &away).unwrap();
+    r.forget();
+    r.go(json!({"op": "open", "set": id, "copy": true}));
+    r.event("card_gone");
+    // Where the middle of the picture is on the first photo.
+    let seen = || {
+        r.studio.0.with(|o| {
+            let t = o.timeline()?;
+            let c = t.camera(0.0);
+            Ok((crate::rot::apply(&t.poses[0].mat(), crate::rot::apply(&crate::rot::view(c.yaw, c.pitch, 0.0), [0.0, 0.0, 1.0])), t.poses[0]))
+        })
+        .unwrap()
+    };
+    let apart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>().clamp(-1.0, 1.0).acos().to_degrees();
+    r.go(json!({"op": "edit", "patch": {"view": {"yaw": 30.0, "pitch": 5.0}}}));
+    let framed = seen();
+    r.studio.0.add_take((0..4).map(|i| Sample { f: i as f32, yaw: -40.0 + i as f32, pitch: 12.0, roll: 0.0, fov: 70.0, rate: 1.0 }).collect(), None);
+    let moved = seen();
+    assert!(apart(framed.0, moved.0) > 40.0);
+    std::fs::rename(&away, &second).unwrap();
+    r.event("ready");
+    let now = seen();
+    assert!(now.1.distance(&moved.1) > 8.0, "the turns are counted from the middle: {:?}", now.1);
+    assert!(apart(now.0, moved.0) < 0.2, "the move shows something else by {}", apart(now.0, moved.0));
+    r.go(json!({"op": "undo"}));
+    assert!(apart(seen().0, framed.0) < 0.2, "the view shows something else by {}", apart(seen().0, framed.0));
+    // What was never framed stays straight ahead.
+    r.go(json!({"op": "undo"}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["view"]["yaw"], 0.0);
+}
+
+/// Plain photos that do not say how wide they are turn out to be wider or narrower once all are read.
+#[test]
+fn moves_and_keyframes_keep_their_place_when_the_lens_is_found() {
+    let file = |i: i64| catalog::FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i * 5000, width: 1200, height: 800 };
+    let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: (0..10).map(file).collect(), interval_s: 5.0, is_360: false, fov: 0.0, turned: 0 };
+    // Never framed, all of the photo is shown as before.
+    let mut h = History::new(Project::new(set.clone()));
+    h.set_width(95.0);
+    h.recount(Pose::default(), Pose::new(0.5, 3.0, 0.0));
+    assert!(h.now.view.yaw == 0.0 && h.now.view.pitch == 0.0 && (h.now.view.fov - 95.0).abs() < 0.01, "{:?}", h.now.view);
+    let mut p = Project::new(set);
+    p.takes.push(Take { id: 1, name: "a".into(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new((0..5).map(|i| Sample { f: i as f32, yaw: 10.0, pitch: -6.0, roll: 0.0, fov: 65.0, rate: 1.0 }).collect()), adjust: Default::default(), join: Default::default(), strength: 1.0 });
+    p.view.yaw = 4.0;
+    p.keys.push(serde_json::from_value(json!({"f": 0.0, "yaw": 8.0, "pitch": 3.0, "zoom": 1.0})).unwrap());
+    let mut h = History::new(p);
+    // The same edge of the photo, seen through a lens of 95 degrees instead of the usual 65.
+    let place = |deg: f32, wide: f32| deg.to_radians().tan() / (wide.to_radians() * 0.5).tan();
+    let old = h.now.clone();
+    h.set_width(95.0);
+    let (a, b) = (&old.takes[0].samples[2], &h.now.takes[0].samples[2]);
+    for (a, b) in [(a.yaw, b.yaw), (a.pitch, b.pitch), (a.fov * 0.5, b.fov * 0.5), (old.view.yaw + old.keys[0].yaw, h.now.view.yaw + h.now.keys[0].yaw), (old.keys[0].pitch, h.now.keys[0].pitch), (old.view.fov * 0.25, h.now.view.fov * 0.5 * (-h.now.keys[0].zoom).exp2())] {
+        assert!((place(a, 65.0) - place(b, 95.0)).abs() < 0.001, "{a} became {b}");
+    }
+    assert_eq!(*old.takes[0].samples, [a.clone(); 5].iter().enumerate().map(|(i, s)| Sample { f: i as f32, ..*s }).collect::<Vec<_>>(), "the recording itself is another one now");
 }
 
 /// Sets were not always put together as they are now, so a project may hold only some of a set's photos.
