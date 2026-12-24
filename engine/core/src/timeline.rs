@@ -1598,11 +1598,10 @@ pub(crate) mod tests {
         p.version = 99;
         p.save(&f).unwrap();
         assert!(Project::load(&f).unwrap_err().to_string().contains("newer version"));
-        // The one saved before stands in for a damaged one, and goes with it.
         std::fs::write(&f, "{").unwrap();
-        assert_eq!(Project::load(&f).unwrap().version, VERSION);
-        std::fs::write(f.with_extension("bak"), "{").unwrap();
-        assert!(Project::load(&f).is_err());
+        assert_eq!(Project::load(&f).unwrap().version, 1, "the one saved before stands in for a damaged file");
+        std::fs::remove_file(f.with_extension("bak")).unwrap();
+        assert!(Project::load(&f).unwrap_err().to_string().contains("damaged"));
     }
 
     #[test]

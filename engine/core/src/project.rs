@@ -976,6 +976,14 @@ impl History {
     pub fn relink(&mut self, set: &Arc<SetInfo>) {
         self.steps().for_each(|p| (p.set, p.copying_to) = (set.clone(), None));
     }
+    /// See [`Project::set_width`]. Applies to every step.
+    pub fn set_width(&mut self, fov: f32) {
+        let set = Arc::new(SetInfo { fov, ..(*self.now.set).clone() });
+        self.steps().for_each(|p| p.set_width(&set, fov));
+    }
+    pub fn can(&self) -> (bool, bool) {
+        (!self.past.is_empty(), !self.future.is_empty())
+    }
     /// A song was listened to. Every step that has it gets what was heard, as its own settings find it.
     pub fn heard(&mut self, path: &str, r: &crate::audio::Rises) {
         let mut known: Vec<Music> = vec![];
@@ -987,13 +995,5 @@ impl History {
             m.hear(r);
             known.push(m.clone());
         }
-    }
-    /// See [`Project::set_width`]. Applies to every step.
-    pub fn set_width(&mut self, fov: f32) {
-        let set = Arc::new(SetInfo { fov, ..(*self.now.set).clone() });
-        self.steps().for_each(|p| p.set_width(&set, fov));
-    }
-    pub fn can(&self) -> (bool, bool) {
-        (!self.past.is_empty(), !self.future.is_empty())
     }
 }
