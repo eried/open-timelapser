@@ -5,11 +5,13 @@ import 'package:opentimelapser/controller.dart';
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
+import 'package:opentimelapser/gap_explorer.dart';
 import 'package:opentimelapser/main.dart';
 import 'package:opentimelapser/manager.dart';
 import 'package:opentimelapser/panels.dart';
 import 'package:opentimelapser/point_card.dart';
 import 'package:opentimelapser/preview.dart';
+import 'package:opentimelapser/session.dart' show num_;
 import 'package:opentimelapser/timeline.dart';
 
 import 'fake.dart';
@@ -211,8 +213,8 @@ void main() {
       expect(find.descendant(of: find.byType(Preview), matching: find.text('Aligning, 3 of 60')), findsOneWidget);
       expect(find.text('Aligning, 3 of 60'), findsOneWidget);
       if (size != sideways) {
-        expect(t.getCenter(find.byTooltip('Back to the beginning (Home)')).dx, lessThan(t.getCenter(find.byTooltip('Play (Space)')).dx));
-        await t.tap(find.byTooltip('Back to the beginning (Home)'));
+        expect(t.getCenter(find.byTooltip('Back to the beginning')).dx, lessThan(t.getCenter(find.byTooltip('Play')).dx));
+        await t.tap(find.byTooltip('Back to the beginning'));
         expect(e.made('seek_photo').last['f'], 0.0);
       }
       expect(t.takeException(), isNull, reason: '$size');
@@ -282,6 +284,92 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
   });
 
+  testWidgets('two fingers leave the playhead where it is, one brings it along', (t) async {
+    await start(t);
+    final a = await t.startGesture(inLanes(t, 20, 40));
+    final b = await t.startGesture(inLanes(t, 40, 40), pointer: 9);
+    await b.moveBy(const Offset(60, 0));
+    await a.up();
+    await b.up();
+    await t.pump();
+    expect(e.made('seek_photo'), isEmpty);
+    await t.tapAt(inLanes(t, 30, 40));
+    expect(num_(e.made('seek_photo').single['f']), closeTo(30, 0.6));
+    final c = await t.startGesture(inLanes(t, 30, 5));
+    await c.moveBy(const Offset(3, 0));
+    expect(e.made('seek_photo'), hasLength(1));
+    await c.moveBy(const Offset(40, 0));
+    expect(e.made('seek_photo'), hasLength(2));
+    await c.up();
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('two taps on a left-out photo show it, also once the finger is lifted', (t) async {
+    e.edit['decisions'] = <String, dynamic>{'50': false};
+    await start(t);
+    await t.tapAt(inLanes(t, 50, 40));
+    await t.pump(const Duration(milliseconds: 60));
+    final g = await t.startGesture(inLanes(t, 50, 40));
+    await t.pump(const Duration(milliseconds: 60));
+    await g.up();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byType(PhotoManager), findsOneWidget);
+    expect(find.text('Photo 51, left out'), findsOneWidget);
+    // The next tap in the lane goes there as ever.
+    await t.tapAt(inLanes(t, 20, 40));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(num_(e.made('seek_photo').last['f']), closeTo(20, 0.6));
+    expect(find.text('Photo 51, left out'), findsNothing);
+  });
+
+  testWidgets('a swipe back from the edge of the screen does not cut off the end', (t) async {
+    await start(t);
+    final edge = Offset(t.getRect(find.byType(TimelineView)).right - 4, inLanes(t, 0, 40).dy);
+    // The system takes the finger away once it is sure of the swipe.
+    var g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-6, 0));
+    await g.cancel();
+    expect(e.made('edit'), isEmpty);
+    g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-60, 0));
+    await t.pump(const Duration(milliseconds: 20));
+    expect((e.edit['section'] as List).last, lessThan(90));
+    await g.cancel();
+    expect(e.edit['section'], [0, 100]);
+    // Nor does a second finger keep what the first one had begun.
+    g = await t.startGesture(edge);
+    await g.moveBy(const Offset(-60, 0));
+    final h = await t.startGesture(inLanes(t, 40, 40), pointer: 9);
+    expect(e.edit['section'], [0, 100]);
+    await g.up();
+    await h.up();
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('a point moved slowly does not open its menu', (t) async {
+    e.edit['speed'] = {
+      'enabled': true,
+      'steps': false,
+      'points': [
+        {'f': 20.0, 'speed': 1.0},
+        {'f': 60.0, 'speed': 1.0},
+      ],
+    };
+    await start(t);
+    await t.tap(find.byIcon(PanelKind.speed.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    final g = await t.startGesture(inLanes(t, 20, 22 + 54 + 25));
+    await g.moveBy(const Offset(12, 0));
+    await t.pump(const Duration(milliseconds: 700));
+    expect(find.text('Remove'), findsNothing);
+    // It is still held.
+    await g.moveBy(const Offset(40, 0));
+    await g.up();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(num_(((e.edit['speed'] as Map)['points'] as List).first['f']), closeTo(lanesOf(t).photoAt(lanesOf(t).xOf(20) + 52), 0.6));
+    expect(e.made('settle'), hasLength(1));
+  });
+
   testWidgets('Back closes the photo manager, then the project', (t) async {
     await start(t);
     await t.tap(find.text('Photo manager'));
@@ -294,6 +382,108 @@ void main() {
     await t.binding.handlePopRoute();
     await t.pump(const Duration(milliseconds: 300));
     expect(find.byType(Editor), findsNothing);
+  });
+
+  testWidgets('Back ends a recording, or drawing, before it leaves the project', (t) async {
+    await start(t);
+    final s = sessionOf(t);
+    e.now = const Status(duration: 3.3, photo: 12, fov: 80, flags: 3, drawn: 2);
+    s.poke();
+    await t.pump(const Duration(milliseconds: 20));
+    await t.binding.handlePopRoute();
+    expect(e.made('record').single['on'], false);
+    // The arrow in the top bar is as easily brushed.
+    await t.tap(find.byTooltip('All projects'));
+    expect(e.made('record'), hasLength(2));
+    expect(e.made('close'), isEmpty);
+    e.now = const Status(duration: 3.3, photo: 12, fov: 80, drawn: 3);
+    await t.pump(const Duration(milliseconds: 20));
+    s.outlining.value = true;
+    await t.binding.handlePopRoute();
+    expect(s.outlining.value, isFalse);
+    expect(e.made('close'), isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(e.made('close'), hasLength(1));
+    expect(find.byType(Editor), findsNothing);
+  });
+
+  testWidgets('a panel asked for takes the place of the photo manager', (t) async {
+    await start(t);
+    await t.tap(find.text('Photo manager'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(PanelKind.light.icon)).last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsNothing);
+    expect(find.text('Even out the light'), findsOneWidget);
+    // Also the one that is open behind it.
+    sessionOf(t).showManager(true);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(PanelKind.light.icon)).last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Even out the light'), findsOneWidget);
+    // On a computer both fit, if the window is wide.
+    onPhone = false;
+    for (final (width, both) in const [(1100.0, false), (1480.0, true)]) {
+      await t.pumpWidget(const SizedBox());
+      e = FakeEngine();
+      await start(t, size: Size(width, 940));
+      await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(find.descendant(of: find.byType(TimelineView), matching: find.text('Light')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Even out the light'), findsOneWidget, reason: '$width');
+      expect(find.byType(PhotoManager), both ? findsOneWidget : findsNothing, reason: '$width');
+    }
+  });
+
+  testWidgets('what is dragged or pressed is as large as a fingertip', (t) async {
+    (e.edit['fx'] as Map)['clock'] = true;
+    await start(t);
+    await t.ensureVisible(find.byIcon(PanelKind.overlay.icon));
+    await t.tap(find.byIcon(PanelKind.overlay.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    final corner = t.getSize(find.descendant(of: find.byTooltip('Drag to resize the clock'), matching: find.byType(GestureDetector)));
+    expect(corner.shortestSide, greaterThanOrEqualTo(36));
+    final size = num_((e.edit['fx'] as Map)['clock_size']);
+    await t.timedDragFrom(t.getCenter(find.byTooltip('Drag to resize the clock')), const Offset(40, 10), const Duration(milliseconds: 300));
+    await t.pump();
+    expect(num_((e.edit['fx'] as Map)['clock_size']), greaterThan(size));
+    final all = t.getSize(find.bySemanticsLabel('Show all'));
+    expect(all.width, greaterThanOrEqualTo(36));
+    expect(all.height, 22);
+  });
+
+  testWidgets('the gap explorer fits a phone held sideways', (t) async {
+    await start(t, size: sideways);
+    sessionOf(t).showManager(true, show: 'gaps');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Compare').first);
+    await t.pumpAndSettle();
+    expect(find.byType(GapExplorer), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.ensureVisible(find.text('Close'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    expect(find.byType(GapExplorer), findsNothing);
+  });
+
+  testWidgets('no hint names a key where there is no keyboard', (t) async {
+    await start(t);
+    for (final k in [PanelKind.photos, PanelKind.move]) {
+      await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+      await t.pump(const Duration(milliseconds: 300));
+      if (k == PanelKind.photos) {
+        await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      final hints = [for (final w in t.widgetList<Tooltip>(find.byType(Tooltip))) w.message ?? ''];
+      expect(hints, contains('Play'));
+      expect(hints.where((h) => RegExp(r'\((Ctrl|Space|Home|Esc|R|X|K)\b').hasMatch(h)), isEmpty, reason: '$k');
+    }
   });
 
   testWidgets('holding photos in the manager picks several', (t) async {
@@ -310,6 +500,12 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('3 picked'), findsOneWidget);
     expect(t.takeException(), isNull);
+    // After none, picking begins anew.
+    await t.tap(find.text('Pick none'));
+    await t.pump();
+    await t.longPress(photos.at(4));
+    await t.pump();
+    expect(find.text('1 picked'), findsOneWidget);
   });
 
   testWidgets('home shows every way in, the timelapses below, and the remote', (t) async {
@@ -361,7 +557,7 @@ void main() {
     expect(e.made('steer').first, {'op': 'steer', 'aim': true});
     expect(e.made('steer').last['q'], [0.0, 0.0, 0.1, 0.99]);
     expect(find.text('Stop turning'), findsOneWidget);
-    await t.tap(find.byTooltip('Play (Space)'));
+    await t.tap(find.byTooltip('Play'));
     await t.pump();
     expect(e.made('steer').last, {'op': 'steer', 'aim': false});
     expect(find.text('Turn the phone to aim'), findsOneWidget);

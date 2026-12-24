@@ -74,8 +74,27 @@ class _PhotoManagerState extends State<PhotoManager> {
   int? _find;
   final _scroll = ScrollController();
 
+  /// How many photos the grid has across, and how high a row is.
+  int _across = 1;
+  double _high = 1;
+
+  /// The photo at the playhead. Only its mark is drawn again when it changes.
+  final _here = ValueNotifier(0);
+  void _moved() => _here.value = s.status.value.photo.round();
+
+  @override
+  void initState() {
+    super.initState();
+    _moved();
+    s.status.addListener(_moved);
+    s.managerWalk = _walk;
+  }
+
   @override
   void dispose() {
+    s.status.removeListener(_moved);
+    if (s.managerWalk == _walk) s.managerWalk = s.managerPick = null;
+    _here.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -102,6 +121,13 @@ class _PhotoManagerState extends State<PhotoManager> {
   /// holding another takes everything between them.
   bool _many = false;
 
+  /// Nothing is picked, and picking begins anew.
+  void _none() {
+    _chosen.clear();
+    _many = false;
+    _anchor = s.managerPick = null;
+  }
+
   void _hold(int i, List<int> list) {
     HapticFeedback.selectionClick();
     setState(() {
@@ -111,6 +137,42 @@ class _PhotoManagerState extends State<PhotoManager> {
       _many = true;
       _anchor = i;
     });
+  }
+
+  /// The arrow keys go through the photos listed here, not through the whole night.
+  bool _walk(int photos, int rows) {
+    final m = s.model;
+    final list = m == null ? const <int>[] : _list(m);
+    if (list.isEmpty) return false;
+    final at = s.managerPick ?? _here.value;
+    // From the photo it stands on, or from between two when that one is not listed.
+    final next = list.indexWhere((i) => i >= at);
+    final k = next < 0 ? list.length : next;
+    final by = photos + rows * _across;
+    final to = (k < list.length && list[k] == at || by < 0 ? k + by : k + by - 1).clamp(0, list.length - 1);
+    setState(() {
+      _none();
+      _chosen.add(list[to]);
+      _anchor = list[to];
+    });
+    _go(list[to]);
+    if (_scroll.hasClients) {
+      final p = _scroll.position;
+      // As little as it takes, with the space around the photos.
+      final high = to ~/ _across * _high;
+      final low = high + _high + 10 - p.viewportDimension;
+      p.jumpTo(p.pixels.clamp(low, math.max<double>(low, high)).clamp(0.0, p.maxScrollExtent));
+    }
+    return true;
+  }
+
+  /// Goes to a photo. One that is not in the video is shown by itself.
+  void _go(int i) {
+    s.seekPhoto(i.toDouble());
+    s.managerPick = i;
+    final m = s.model!;
+    final there = const [PhotoState.broken, PhotoState.away].every((x) => stateOf(s, m, i) != x);
+    if (there && (!s.used(i) || !m.inside(i))) s.peek.value = i;
   }
 
   void _tap(int i, List<int> list) {
@@ -130,7 +192,8 @@ class _PhotoManagerState extends State<PhotoManager> {
         _anchor = i;
       }
     });
-    s.seekPhoto(i.toDouble());
+    _go(i);
+    if (_chosen.length != 1) s.managerPick = null;
   }
 
   /// true keeps, false leaves out, null goes back to what the app decided.
@@ -147,7 +210,7 @@ class _PhotoManagerState extends State<PhotoManager> {
       _asked = s.managerAsked;
       if (s.managerAsked > 0) {
         _show = _Show.values.byName(s.managerShow);
-        _chosen.clear();
+        _none();
       }
     }
     if (s.managerPhoto case final i?) {
@@ -158,8 +221,11 @@ class _PhotoManagerState extends State<PhotoManager> {
         ..add(i);
       _anchor = i;
       _find = i;
+      WidgetsBinding.instance.addPostFrameCallback((_) => mounted && s.model != null ? _go(i) : null);
     }
     final list = _list(m);
+    // What was decided and left the list is not picked any more.
+    if (_show != _Show.all && _chosen.isNotEmpty) _chosen.retainAll(list);
     final f = s.frames!;
     final out = f.used.where((u) => !u).length;
     final gaps = List<Json>.from((m.raw['gaps'] as List?) ?? const []);
@@ -185,7 +251,10 @@ class _PhotoManagerState extends State<PhotoManager> {
               {_Show.all: 'All ${m.count}', _Show.review: 'To review ${m.review.length}', _Show.out: 'Left out $out', _Show.gaps: 'Gaps ${gaps.length}'},
               _show,
               (v) {
-                setState(() => _show = v);
+                setState(() {
+                  _show = v;
+                  _none();
+                });
                 s.managerFilter(v.name);
               },
             ),
@@ -199,18 +268,29 @@ class _PhotoManagerState extends State<PhotoManager> {
     );
   }
 
-  static String get _several => onPhone ? 'Tap one to see it, hold to pick several.' : 'Click one to see it, Ctrl or Shift to pick several.';
+  static String get _several => onPhone ? 'Tap one to see it, hold to pick several.' : 'Click one to see it, $ctrlKey or Shift to pick several.';
 
   Widget _bar(Model m, List<int> list) {
-    final chosen = _chosen.where((i) => i < m.count).toList()..sort();
+    final chosen = [
+      for (final i in list)
+        if (_chosen.contains(i)) i,
+    ];
+    final all = SmallButton('Pick all', () => setState(() => _chosen.addAll(list)));
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
       child: chosen.isEmpty
-          ? Quiet(switch (_show) {
-              _Show.review => m.review.isEmpty ? 'Nothing to review.' : 'These stay in until you decide. $_several',
-              _Show.out => 'Tick a photo to bring it back.',
-              _ => 'Tick or untick photos. $_several',
-            })
+          ? Row(
+              children: [
+                Expanded(
+                  child: Quiet(switch (_show) {
+                    _Show.review => m.review.isEmpty ? 'Nothing to review.' : 'These stay in until you decide. $_several',
+                    _Show.out => 'Tick a photo to bring it back.',
+                    _ => 'Tick or untick photos. $_several',
+                  }),
+                ),
+                if (_show == _Show.review && list.isNotEmpty) all,
+              ],
+            )
           : Wrap(
               spacing: 6,
               runSpacing: 6,
@@ -221,8 +301,8 @@ class _PhotoManagerState extends State<PhotoManager> {
                 SmallButton('Leave out', () => _decide(chosen, false), icon: Icons.close),
                 SmallButton('As the app decided', () => _decide(chosen, null), icon: Icons.restart_alt),
                 if (m.ai) _smoothMenu(m, chosen),
-                SmallButton('Pick none', () => setState(_chosen.clear)),
-                if (_show == _Show.review) SmallButton('Pick all', () => setState(() => _chosen.addAll(list))),
+                SmallButton('Pick none', () => setState(_none)),
+                if (_show == _Show.review) all,
               ],
             ),
     );
@@ -250,41 +330,42 @@ class _PhotoManagerState extends State<PhotoManager> {
 
   Widget _grid(Model m, List<int> list) {
     if (list.isEmpty) return const Center(child: Quiet('No photos here.'));
-    return ValueListenableBuilder(
-      valueListenable: s.status,
-      builder: (context, st, _) {
-        final here = st.photo.round();
-        return LayoutBuilder(
-          builder: (context, box) {
-            if (_find case final i?) {
-              _find = null;
-              // As the grid below lays them out.
-              final wide = box.maxWidth - 16;
-              final across = ((wide + 6) / 138).ceil();
-              final high = (wide - (across - 1) * 6) / across / 1.32 + 6;
-              final to = (list.indexOf(i) ~/ across) * high - (box.maxHeight - high) / 2;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (_scroll.hasClients) _scroll.jumpTo(to.clamp(0.0, _scroll.position.maxScrollExtent));
-              });
-            }
-            return GridView.builder(
-              controller: _scroll,
-              padding: const EdgeInsets.all(8),
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, childAspectRatio: 1.32, mainAxisSpacing: 6, crossAxisSpacing: 6),
-              itemCount: list.length,
-              itemBuilder: (context, k) => _tile(m, list[k], list, here == list[k]),
-            );
-          },
+    return LayoutBuilder(
+      builder: (context, box) {
+        // As the grid below lays them out.
+        final wide = box.maxWidth - 16;
+        _across = math.max(1, (wide / 138).ceil());
+        _high = (wide - (_across - 1) * 6) / _across / 1.32 + 6;
+        if (_find case final i?) {
+          _find = null;
+          final to = (list.indexOf(i) ~/ _across) * _high - (box.maxHeight - _high) / 2;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_scroll.hasClients) _scroll.jumpTo(to.clamp(0.0, _scroll.position.maxScrollExtent));
+          });
+        }
+        return GridView.builder(
+          controller: _scroll,
+          padding: const EdgeInsets.all(8),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 132, childAspectRatio: 1.32, mainAxisSpacing: 6, crossAxisSpacing: 6),
+          itemCount: list.length,
+          itemBuilder: (context, k) => ValueListenableBuilder(
+            valueListenable: _here,
+            builder: (context, here, tile) => DecoratedBox(position: DecorationPosition.foreground, decoration: here == list[k] ? _marked : _unmarked, child: tile),
+            child: _tile(m, list[k], list),
+          ),
         );
       },
     );
   }
 
-  Widget _tile(Model m, int i, List<int> list, bool here) {
+  /// Round the photo at the playhead.
+  static BoxDecoration get _marked => BoxDecoration(borderRadius: BorderRadius.circular(5), border: Border.all(color: Tone.lamp, width: 2));
+  static const _unmarked = BoxDecoration();
+
+  Widget _tile(Model m, int i, List<int> list) {
     final state = stateOf(s, m, i);
     final img = s.thumbs[m.thumb(i)];
     final f = s.frames!;
-    final inSection = i >= m.from && i < m.to;
     final t = i < f.time.length ? DateTime.fromMillisecondsSinceEpoch(f.time[i], isUtc: true) : null;
     final hm = t == null ? '' : '${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
     final why = state == PhotoState.review || state == PhotoState.outByApp ? reasonOf(f.verdicts[i]) : state.words;
@@ -295,16 +376,13 @@ class _PhotoManagerState extends State<PhotoManager> {
       selected: _chosen.contains(i),
       child: Material(
         color: _chosen.contains(i) ? Tone.twilight.withValues(alpha: 0.35) : Tone.dusk,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(5),
-          side: BorderSide(color: here ? Tone.lamp : Colors.transparent, width: 2),
-        ),
+        borderRadius: BorderRadius.circular(5),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _tap(i, list),
           onLongPress: onPhone ? () => _hold(i, list) : null,
           child: Opacity(
-            opacity: inSection ? 1 : 0.45,
+            opacity: m.inside(i) ? 1 : 0.45,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -373,7 +451,7 @@ class _PhotoManagerState extends State<PhotoManager> {
 
   Widget _gaps(Model m, List<Json> gaps) {
     if (gaps.isEmpty) return const Center(child: Quiet('No gaps: every photo in the section is used.'));
-    final auto = switch (m.edit['gap'] ?? (m.ai ? 'ai' : m.raw['gap_auto'])) {
+    final auto = switch (m.gapWay) {
       'ai' => 'AI',
       'motion' => 'motion',
       _ => 'fade',

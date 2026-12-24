@@ -1,7 +1,37 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' show Offset, Size;
 
+import 'package:flutter_test/flutter_test.dart';
+import 'package:opentimelapser/device.dart' show onPhone;
+import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
-import 'package:opentimelapser/session.dart' show num_;
+import 'package:opentimelapser/main.dart';
+import 'package:opentimelapser/session.dart' show Session, Take, num_;
+import 'package:opentimelapser/timeline.dart';
+
+/// Shows the app in a window of this size, with a project open in it unless told otherwise.
+Future<void> begin(WidgetTester t, FakeEngine e, {Size size = const Size(1480, 940), bool open = true}) async {
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = size;
+  addTearDown(t.view.reset);
+  await t.pumpWidget(App(e));
+  if (open) {
+    e.call('open', {'set': 'a'});
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+  }
+  e.calls.clear();
+}
+
+Session sessionOf(WidgetTester t) => t.widget<Editor>(find.byType(Editor)).session;
+TimelineViewState lanesOf(WidgetTester t) => t.state<TimelineViewState>(find.byType(TimelineView));
+
+/// Where a photo is in the lanes, [y] below their top.
+Offset inLanes(WidgetTester t, double photo, double y) {
+  final r = t.getRect(find.byType(TimelineView));
+  return Offset(r.left + (onPhone ? 40 : 94) + lanesOf(t).xOf(photo), r.top + y);
+}
 
 /// Answers like the real engine for a set of 100 photos and keeps every command.
 class FakeEngine extends Engine {
@@ -57,7 +87,7 @@ class FakeEngine extends Engine {
     'ease': 12.0,
     'keys': <Json>[],
     'view': {'projection': 'flat', 'aspect': 0.5625, 'yaw': 0.0, 'pitch': 10.0, 'fov': 80.0, 'level_pitch': 0.0, 'level_roll': 0.0},
-    'look': {'exposure': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0, 'tint': 0.0, 'shadows': 0.0, 'lut': null, 'lut_amount': 0.0},
+    'look': <String, dynamic>{'exposure': 0.0, 'contrast': 0.0, 'saturation': 0.0, 'warmth': 0.0, 'tint': 0.0, 'shadows': 0.0, 'lut': null, 'lut_amount': 0.0},
     'fx': {
       'star_trails': 0,
       'trail_growing': false,
@@ -106,6 +136,14 @@ class FakeEngine extends Engine {
 
   void emit(Json e) => _events.add(e);
 
+  /// How long the app waits for news of what a command did. The real engine always tells it after
+  /// the command has returned; without this it is told at once.
+  Duration? late;
+  void _tell(Json e) => late == null ? emit(e) : Timer(late!, () => emit(e));
+
+  /// How long commands take that may take a while.
+  Duration? slow;
+
   static const _whole = {'pace', 'anchor'};
   static void _patch(Json a, Json b) => b.forEach((k, v) {
     if (v == null && int.tryParse(k) != null) {
@@ -146,9 +184,11 @@ class FakeEngine extends Engine {
       case 'project' when !opened:
         throw EngineError('No timelapse is open.');
       case 'project':
+        final decided = edit['decisions'] as Map;
         return {
-          'id': 'a', 'edit': edit, 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
-          'review': review, 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
+          // As it is now, not as it will be.
+          'id': 'a', 'edit': jsonDecode(jsonEncode(edit)), 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
+          'review': [for (final i in review) if (!decided.containsKey('$i')) i], 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
           ],
@@ -158,7 +198,7 @@ class FakeEngine extends Engine {
           for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match', 'fix_pitch', 'fix_yaw', 'fix_roll', 'light_flicker', 'light_trend'])
             k: flat(1),
           'light_recipe': {'from': -60.0, 'to': -2.0, 'window': 4, 'trend': 'none', 'follow': 12.0, 'limit': 2.5, 'colour': true},
-          'used': [for (var i = 0; i < n; i++) i != n - 1 && !unreadable.contains(i)],
+          'used': [for (var i = 0; i < n; i++) !unreadable.contains(i) && ((edit['decisions'] as Map)['$i'] as bool? ?? i != n - 1)],
           'away': [...away],
           'time': [for (var i = 0; i < n; i++) 1775169092000 + i * 10000],
           'verdicts': [
@@ -180,7 +220,16 @@ class FakeEngine extends Engine {
         };
       case 'edit':
         _patch(edit, (args['patch'] as Map).cast<String, dynamic>());
-        emit({'event': 'edited', 'frames': true});
+        _tell({'event': 'edited', 'frames': true});
+      case 'take' when args['adjust'] != null:
+        final t = (edit['takes'] as List).cast<Map<dynamic, dynamic>>().firstWhere((t) => t['id'] == args['id']);
+        final was = Take(t.cast<String, dynamic>());
+        final adjust = {...was.adjust, ...args['adjust'] as Json};
+        final now = Take({...t.cast<String, dynamic>(), 'adjust': adjust});
+        t['adjust'] = adjust;
+        t['from'] = was.rawFrom - was.shift + now.shift + now.trim[0];
+        t['to'] = was.to + was.trim[1] - was.shift + now.shift - now.trim[1];
+        _tell({'event': 'edited', 'frames': false});
       case 'remote' when args['on'] == true:
         return {
           'url': 'http://192.168.1.20:5000/0123456789abcdef0123456789abcdef',
@@ -231,7 +280,7 @@ class FakeEngine extends Engine {
         return {'kind': 'video', 'frames': 300, 'fps': 30.0, 'w': 3840, 'h': 1920, 'free': 50000000000};
       case 'gap_look':
         return {
-          'files': {'blend': 'nowhere/b.jpg', 'motion': 'nowhere/m.jpg', if (ai) 'ai': 'nowhere/a.jpg'},
+          'files': {'blend': 'nowhere/b-${args['k']}.jpg', 'motion': 'nowhere/m-${args['k']}.jpg', if (ai) 'ai': 'nowhere/a-${args['k']}.jpg'},
         };
       case 'colours':
         return {
@@ -242,13 +291,18 @@ class FakeEngine extends Engine {
         return {'exposure': 1.2, 'contrast': 0.1, 'saturation': 0.05, 'warmth': 0.2, 'tint': -0.05, 'shadows': 0.1};
       case 'exclude_review':
         review = [];
-        emit({'event': 'edited', 'frames': true});
+        _tell({'event': 'edited', 'frames': true});
     }
     return null;
   }
 
   @override
-  Future<dynamic> callSlow(String op, [Json args = const {}]) async => call(op, args);
+  Future<dynamic> callSlow(String op, [Json args = const {}]) async {
+    final r = call(op, args);
+    if (slow case final d?) await Future<void>.delayed(d);
+    return r;
+  }
+
   @override
   void look(double yaw, double pitch, double roll, double fov) {
     calls.add({'op': 'look', 'yaw': yaw, 'pitch': pitch, 'fov': fov});

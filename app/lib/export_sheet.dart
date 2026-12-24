@@ -1,6 +1,7 @@
 /// Choosing what to export and watching it happen.
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -44,8 +45,17 @@ class _ExportSheetState extends State<ExportSheet> {
   void initState() {
     super.initState();
     _folder ??= defaultFolder();
-    // Results of an earlier export are old news.
-    if (!s.export.value.running) s.export.value = const ExportState();
+    s.exportOpen = true;
+  }
+
+  @override
+  void dispose() {
+    final s = this.s..exportOpen = false;
+    // Results that were shown are old news the next time.
+    scheduleMicrotask(() {
+      if (!s.export.value.running) s.export.value = const ExportState();
+    });
+    super.dispose();
   }
 
   Future<void> _pick() async {
@@ -172,7 +182,7 @@ class _ExportSheetState extends State<ExportSheet> {
             style: quiet.merge(digits),
           ),
         ],
-        for (final r in e.done) _Done(r),
+        for (final r in e.done) _Done(s, r),
         for (final f in e.failed)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -199,7 +209,8 @@ class _ExportSheetState extends State<ExportSheet> {
 }
 
 class _Done extends StatefulWidget {
-  const _Done(this.r);
+  const _Done(this.s, this.r);
+  final Session s;
   final Json r;
   @override
   State<_Done> createState() => _DoneState();
@@ -214,11 +225,9 @@ class _DoneState extends State<_Done> {
   @override
   void initState() {
     super.initState();
-    if (Platform.isAndroid) {
-      madeVideo(r['path'] as String).then((a) {
-        if (mounted) setState(() => _address = a);
-      });
-    }
+    widget.s.gallery[r['path']]?.then((a) {
+      if (mounted) setState(() => _address = a);
+    });
   }
 
   @override

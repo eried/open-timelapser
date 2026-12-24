@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'controller.dart' show Phone;
+import 'device.dart';
 import 'engine.dart';
 
 double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
@@ -94,6 +95,12 @@ class Model {
   int get to => (edit['section'] as List)[1] as int;
   Json get decisions => edit['decisions'] as Json;
 
+  /// How a gap is filled that has no choice of its own.
+  String get gapWay => (edit['gap'] ?? (ai ? 'ai' : raw['gap_auto'])) as String? ?? 'blend';
+
+  /// Whether a photo lies in the trimmed part.
+  bool inside(int i) => i >= from && i < to;
+
   String thumb(int i) => '$cache/t${'$i'.padLeft(5, '0')}.jpg';
   String preview(int i) => '$cache/p${'$i'.padLeft(5, '0')}.jpg';
 }
@@ -171,6 +178,12 @@ class ExportState {
   final int item, items;
   final List<Json> done;
   final List<String> failed;
+
+  /// How far all of them are, 0 to 1.
+  double get overall => ((item - 1 + progress) / math.max(1, items)).clamp(0, 1);
+
+  /// Nothing is being made, and nothing waits to be looked at.
+  bool get idle => !running && done.isEmpty && failed.isEmpty;
 }
 
 class Session extends ChangeNotifier {
@@ -201,9 +214,18 @@ class Session extends ChangeNotifier {
 
   /// More about the next notice, shown only when asked for. Set before [notice].
   String? noticeDetail;
+
+  /// A button for the next notice: its words, and what it does. Set before [notice].
+  (String, VoidCallback)? noticeAction;
   final status = ValueNotifier(const Status());
   final export = ValueNotifier(const ExportState());
   final ai = ValueNotifier(const AiState());
+
+  /// The window that shows the export is open. How it ends is told elsewhere when it is not.
+  bool exportOpen = false;
+
+  /// Finished videos on a phone, and their address in its gallery.
+  final gallery = <String, Future<String?>>{};
 
   /// The last news about a video being turned into photos.
   final video = ValueNotifier<Json>(const {});
@@ -247,6 +269,8 @@ class Session extends ChangeNotifier {
   // --- engine events ---------------------------------------------------------
 
   void _event(Json e) {
+    // What follows a change is about the project as it is after it.
+    if (_stale && e['event'] != 'edited') _read();
     switch (e['event']) {
       case 'sets':
         scanning = false;
@@ -278,7 +302,11 @@ class Session extends ChangeNotifier {
         working = null;
         _read(all: true);
       case 'edited':
-        _read(all: e['frames'] == true);
+        // One slider can bring many of these between two frames. The next one shows them all.
+        _stale = _untold = true;
+        _staleFrames |= e['frames'] == true;
+        _nextFrame();
+        return poke();
       case 'card_gone':
         cardGone = true;
       case 'card_back':
@@ -328,6 +356,8 @@ class Session extends ChangeNotifier {
             _read();
         }
     }
+    // Reading may still report for a moment after its project was closed.
+    if (model == null) working = null;
     notifyListeners();
     poke();
   }
@@ -353,9 +383,34 @@ class Session extends ChangeNotifier {
       'cancelled' => next(cancelled: true),
       _ => next(running: false, progress: 1),
     };
+    // The gallery shows a video only once it was told of it, so that never waits for a window.
+    if (e case {'state': 'done', 'report': {'path': final String path}} when onPhone) gallery[path] = madeVideo(path);
+    if (!export.value.running && !exportOpen) _ended(export.value);
+  }
+
+  /// Tells how an export ended whose window is closed. Its results wait there.
+  void _ended(ExportState x) {
+    if (x.idle) {
+      // Cancelled, by the user who knows it.
+      export.value = const ExportState();
+      return;
+    }
+    final path = x.done.lastOrNull?['path'] as String?;
+    if (path != null) {
+      noticeAction = onPhone ? ('Share', () => gallery[path]?.then((a) => a == null ? null : shareVideo(a))) : ('Show file', () => showVideo(path));
+    }
+    final text = [
+      if (x.done.length == 1) '${path!.split(RegExp(r'[/\\]')).last} is ready.',
+      if (x.done.length > 1) '${x.done.length} videos are ready.',
+      if (x.failed.isNotEmpty) '${x.done.isEmpty ? 'The video' : 'One video'} could not be made. ${x.failed.first}',
+    ].join(' ');
+    notice.value = text;
+    if (SchedulerBinding.instance.lifecycleState case final now? when now != AppLifecycleState.resumed) tellOutside(text);
   }
 
   void _read({bool all = false}) {
+    all |= _staleFrames;
+    _stale = _staleFrames = false;
     try {
       model = Model(engine.call('project') as Json);
       if (all || frames == null || model!.problem != null) {
@@ -370,6 +425,69 @@ class Session extends ChangeNotifier {
       curves = null;
     }
   }
+
+  // --- once per frame ------------------------------------------------------------
+
+  /// The project changed since it was read, and its photos' numbers with it, and the screen does
+  /// not know of it yet.
+  bool _stale = false, _staleFrames = false, _untold = false;
+
+  /// The newest step of a drag, waiting for the next frame. Nobody would see those before it.
+  (String, Json, String)? _step;
+
+  /// A step went out since the last frame, so the next ones wait.
+  bool _stepped = false;
+  bool _framed = false, _over = false;
+
+  void _nextFrame() {
+    if (_framed) return;
+    _framed = true;
+    SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _framed = false;
+      if (_over) return;
+      _stepped = _step != null;
+      if (_stepped) {
+        sendStep();
+        _stale = _untold = true;
+        _nextFrame();
+      }
+      if (!_untold) return;
+      _untold = false;
+      if (_stale) _read();
+      notifyListeners();
+    });
+  }
+
+  /// The project as it is by now, for a press that can't wait for the next frame.
+  Model? get newest {
+    sendStep();
+    if (_stale) _read();
+    return model;
+  }
+
+  /// Sends the step that still waits, if any. Everything else that is sent goes after it.
+  void sendStep() {
+    final step = _step;
+    if (step == null) return;
+    _step = null;
+    _run(step.$1, step.$2);
+  }
+
+  /// One step of a drag. The first goes out at once.
+  void _drag(String op, Json args, String label) {
+    if (_stepped) {
+      if (_step case (_, final before, final l)? when l != label || !_covers(args, before)) sendStep();
+      _step = (op, args, label);
+    } else {
+      run(op, args);
+      _stepped = true;
+    }
+    _nextFrame();
+  }
+
+  /// Whether [b] sets all that [a] does, so [a] need not be sent.
+  static bool _covers(Map<dynamic, dynamic> b, Map<dynamic, dynamic> a) =>
+      a.entries.every((e) => b.containsKey(e.key) && (e.value is! Map || b[e.key] is! Map || _covers(b[e.key] as Map, e.value as Map)));
 
   // --- the beat of the screen --------------------------------------------------
 
@@ -402,7 +520,8 @@ class Session extends ChangeNotifier {
       follow(false);
     }
     if (!s.same(status.value) || s.playing || s.recording) _quiet = 0;
-    status.value = s;
+    // Told only when there is something new, or the screen is built again for nothing.
+    if (!s.same(status.value) || s.drawn != status.value.drawn) status.value = s;
     if (++_quiet > 40) _ticker?.stop();
   }
 
@@ -410,6 +529,11 @@ class Session extends ChangeNotifier {
 
   /// Runs a command and shows its error, if any. Returns null on error.
   dynamic run(String op, [Json args = const {}]) {
+    sendStep();
+    return _run(op, args);
+  }
+
+  dynamic _run(String op, Json args) {
     try {
       final r = engine.call(op, args);
       poke();
@@ -420,7 +544,15 @@ class Session extends ChangeNotifier {
     }
   }
 
-  void edit(Json patch, {String? label}) => run('edit', {'patch': patch, 'label': ?label});
+  /// Changes the project. Changes with the same [label] in a row, such as the steps of a slider,
+  /// are one step for undo.
+  void edit(Json patch, {String? label}) => label == null ? run('edit', {'patch': patch}) : _drag('edit', {'patch': patch, 'label': label}, label);
+
+  /// Changes a recorded move. Dragging it in its lane and its sliders come in steps, as above.
+  void tune(int take, Json change) {
+    final args = {'id': take, ...change};
+    change.keys.any(const {'adjust', 'smoothing', 'strength'}.contains) ? _drag('take', args, 'take $take') : run('take', args);
+  }
 
   /// Marks the end of a drag, so the next one is its own undo step.
   void settle() => run('settle');
@@ -434,14 +566,23 @@ class Session extends ChangeNotifier {
     run('scan', {'folders': folders});
   }
 
-  /// The phone's Back: closes what is open on top, then the project.
-  void back() => managerOpen ? showManager(false) : closeProject();
+  /// The phone's Back: ends or closes what is on top, then the project.
+  void back() {
+    if (status.value.recording) return leave();
+    if (outlining.value) return endOutline();
+    managerOpen ? showManager(false) : leave();
+  }
+
+  /// Goes back to all projects. While a move is recorded this ends it instead, as it is easily pressed by accident.
+  void leave() => status.value.recording ? toggleRecord() : closeProject();
 
   /// Why the open project could not be saved when it was to be closed. Asked about by the editor.
   final unsaved = ValueNotifier<String?>(null);
 
   void closeProject({bool anyway = false}) {
     follow(false);
+    sendStep();
+    _rest?.cancel();
     try {
       engine.call('close', {if (anyway) 'anyway': true});
     } on EngineError catch (e) {
@@ -450,6 +591,7 @@ class Session extends ChangeNotifier {
     }
     unsaved.value = null;
     outlining.value = false;
+    peek.value = null;
     model = null;
     frames = null;
     curves = null;
@@ -469,6 +611,15 @@ class Session extends ChangeNotifier {
   /// The photo the manager scrolls to and picks, when opened from the timeline.
   int? managerPhoto;
 
+  /// The one photo picked in the manager, until the playhead goes elsewhere. X is about this one.
+  int? managerPick;
+
+  /// A photo that is not in the video, looked at by itself until the playhead goes elsewhere.
+  final peek = ValueNotifier<int?>(null);
+
+  /// Set by the open manager: goes on by photos and rows of its list. False when it lists none.
+  bool Function(int photos, int rows)? managerWalk;
+
   /// The panel asked for from the timeline, by name.
   final panelAsked = ValueNotifier<String?>(null);
 
@@ -487,6 +638,7 @@ class Session extends ChangeNotifier {
   int managerAsked = 0;
   void showManager(bool on, {String? show, int? photo}) {
     managerOpen = on;
+    if (!on) peek.value = null;
     managerPhoto = photo;
     if (show != null) {
       managerShow = show;
@@ -518,7 +670,10 @@ class Session extends ChangeNotifier {
   }
 
   /// The view stays looking down, to see the result; Back to the move returns.
-  void endOutline() => outlining.value = false;
+  void endOutline() {
+    settle();
+    outlining.value = false;
+  }
 
   /// After looking around: glide back to the move instead of keeping the change for this moment.
   final snapBack = ValueNotifier(false);
@@ -533,10 +688,12 @@ class Session extends ChangeNotifier {
     // Playing shows the planned move, not where the phone points.
     if (!status.value.recording) follow(false);
     if (changingMoment) stopLooking();
+    managerPick = peek.value = null;
     run('play', {'on': !status.value.playing});
   }
 
   void seekPhoto(double f) {
+    managerPick = peek.value = null;
     if (changingMoment) stopLooking();
     run('seek_photo', {'f': f});
   }
@@ -598,11 +755,18 @@ class Session extends ChangeNotifier {
     final n = engine.status();
     look(n.yaw, n.pitch, n.fov * k);
     final m = model;
-    if (m != null && m.keys.isEmpty && m.takes.every((t) => !t.enabled)) lookEnded();
+    if (m == null || m.keys.isNotEmpty || m.takes.any((t) => t.enabled)) return;
+    lookEnded(more: true);
+    _rest?.cancel();
+    _rest = Timer(const Duration(milliseconds: 600), settle);
   }
 
-  /// After looking around by hand. Without any move yet, this becomes the view.
-  void lookEnded() {
+  /// Ends a row of zooms from the keyboard.
+  Timer? _rest;
+
+  /// After looking around by hand. Without any move yet, this becomes the view: one step for undo,
+  /// unless there is [more] to come.
+  void lookEnded({bool more = false}) {
     final (m, s) = (model, status.value);
     if (m == null || s.recording) return;
     if (changingMoment && (snapBack.value || s.playing)) {
@@ -616,6 +780,7 @@ class Session extends ChangeNotifier {
         'view': {'yaw': now.yaw, 'pitch': (now.pitch + 180) % 360 - 180, 'fov': now.fov},
       }, label: 'view');
       run('look', {'cam': null});
+      if (!more) settle();
     }
   }
 
@@ -662,8 +827,10 @@ class Session extends ChangeNotifier {
 
   @override
   void dispose() {
+    _over = true;
     _sub.cancel();
     _held?.cancel();
+    _rest?.cancel();
     _ticker?.dispose();
     thumbs.clear();
     super.dispose();
@@ -690,12 +857,13 @@ class ThumbStore {
 
   Future<void> _load(String path) async {
     try {
-      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes(), targetHeight: 64);
+      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes());
       final image = (await codec.getNextFrame()).image;
       codec.dispose();
       if (!_have.containsKey(path)) return image.dispose();
       _have[path] = image;
-      while (_have.length > 600) {
+      // About 40 MB.
+      while (_have.length > 300) {
         _have.remove(_have.keys.first)?.dispose();
       }
     } on Exception {

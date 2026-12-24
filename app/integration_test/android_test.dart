@@ -104,14 +104,14 @@ void main() {
     Future<void> rate(String name) async {
       engine.call('seek', {'t': 0.0});
       await wait(500);
-      await tapIt(find.byTooltip('Play (Space)'));
+      await tapIt(find.byTooltip('Play'));
       expect(engine.status().playing, isTrue);
       await wait(1500);
       final (a, at) = (engine.status().drawn, DateTime.now());
       await wait(6000);
       final n = engine.status().drawn - a;
       say('plays $name: ${(n * 1000 / DateTime.now().difference(at).inMilliseconds).toStringAsFixed(1)} pictures a second');
-      await tapIt(find.byTooltip('Pause (Space)'));
+      await tapIt(find.byTooltip('Pause'));
       await wait(300);
     }
 

@@ -108,7 +108,7 @@ class _Review extends StatelessWidget {
               ),
               _Count(
                 out.isEmpty ? 'None left out' : '${out.length} left out',
-                'Black or damaged, or left out by you (X)',
+                'Black or damaged, or left out by you${shortcut('X')}',
                 Icons.block,
                 out.isEmpty || showing('out') ? null : () => s.showManager(true, show: 'out'),
               ),
@@ -628,7 +628,7 @@ class _Takes extends StatelessWidget {
               ValueListenableBuilder(
                 valueListenable: s.status,
                 builder: (context, st, _) => Tooltip(
-                  message: st.recording ? 'Stop (R)' : 'Record a move (R)',
+                  message: '${st.recording ? 'Stop' : 'Record a move'}${shortcut('R')}',
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
                     onPressed: s.toggleRecord,
@@ -703,7 +703,7 @@ class _TakeCard extends StatelessWidget {
     'add': 'Adds its turning to the moves below, from nothing at its start.',
   };
 
-  void _set(Json v) => s.run('take', {'id': t.id, ...v});
+  void _set(Json v) => s.tune(t.id, v);
 
   @override
   Widget build(BuildContext context) => Container(
@@ -848,8 +848,8 @@ class _Keys extends StatelessWidget {
         if (m.keys.isEmpty)
           Quiet(
             m.takes.any((t) => t.enabled)
-                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${onPhone ? '' : ' (K)'}.'
-                : 'Go to a moment, frame it by dragging, then Add keyframe${onPhone ? '' : ' (K)'}. The camera glides between keyframes.',
+                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${shortcut('K')}.'
+                : 'Go to a moment, frame it by dragging, then Add keyframe${shortcut('K')}. The camera glides between keyframes.',
           ),
         if (onPhone) Found(s, 'keyframe', align: 0, child: KeyCard(s)),
         for (final (i, k) in onPhone ? const <(int, Json)>[] : m.keys.indexed)
@@ -900,9 +900,6 @@ class _Keys extends StatelessWidget {
     ],
   );
 }
-
-/// Keyboard letters are shown only where there is a keyboard.
-String get keyHint => onPhone ? '' : ' (R)';
 
 /// Whether the playhead sits on a keyframe.
 bool keyHere(Session s) {
@@ -1515,7 +1512,7 @@ class _Look extends StatelessWidget {
           ColourHistogram(s, l),
           const SizedBox(height: 8),
           // Auto is worked out from the photos; the others are fixed looks.
-          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look')),
+          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]})),
           const SizedBox(height: 4),
           dial('Exposure', 'exposure', 3),
           dial('Contrast', 'contrast', 1),
@@ -1796,7 +1793,7 @@ class _OverlayState extends State<_Overlay> {
             onChanged: (v) => set({'place': v}, 'place'),
             onEditingComplete: () {
               s.settle();
-              FocusScope.of(context).unfocus();
+              FocusManager.instance.primaryFocus?.unfocus();
             },
           ),
         ]),
@@ -1899,7 +1896,7 @@ class _InfoPartState extends State<_InfoPart> {
             onChanged: _place,
             onEditingComplete: () {
               s.settle();
-              FocusScope.of(context).unfocus();
+              FocusManager.instance.primaryFocus?.unfocus();
             },
           ),
           Dial(
@@ -2162,7 +2159,7 @@ class _Mount extends StatelessWidget {
         runSpacing: 6,
         children: [
           SmallButton(drawn ? 'Change the outline' : 'Draw the outline', () => s.startOutline(), icon: Icons.draw_outlined),
-          if (corners > 0) SmallButton('Remove the outline', () => set({'mount_outline': <Object>[]}, 'outline')),
+          if (corners > 0) SmallButton('Remove the outline', () => set({'mount_outline': <Object>[]})),
         ],
       ),
       const SizedBox(height: 6),
@@ -2373,7 +2370,7 @@ class _CompareState extends State<_Compare> {
             'split' => 'Photo ${with_ + 1}, the B flag on the timeline, on the other side. Drag the divider.',
             'difference' => 'Black means the same as photo ${with_ + 1}, the B flag on the timeline.',
             'before' => 'The untouched photo on the ${how['down'] == true ? 'bottom' : 'right'}.',
-            _ => 'The picture next to another photo, or next to the untouched one.',
+            _ => 'The picture next to another photo, or next to the untouched one. Holding the picture shows the untouched photo too.',
           }),
           if (mode == 'split' || mode == 'before') ...[
             const SizedBox(height: 10),
@@ -2632,7 +2629,7 @@ class _ManagerTile extends StatelessWidget {
                     Icon(open ? Icons.grid_view_rounded : Icons.grid_view, size: 17, color: Tone.lamp),
                     const SizedBox(width: 8),
                     const Text('Photo manager', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                    if (keyHint.isNotEmpty) ...[const SizedBox(width: 10), const _Key('M')],
+                    if (!onPhone) ...[const SizedBox(width: 10), const _Key('M')],
                   ],
                 ),
               ),

@@ -41,6 +41,7 @@ class Working : Service() {
 
     companion object {
         private const val NOTE = 1
+        private const val OVER = 2
         private const val CHANNEL = "working"
         private var text = ""
         private var part: Double? = null
@@ -65,15 +66,20 @@ class Working : Service() {
             running = false
         }
 
+        /** Says how the work ended, for as long as nobody has read it. */
+        fun over(c: Context, what: String) = manager(c).notify(OVER, plain(c, what).setStyle(Notification.BigTextStyle().bigText(what)).setAutoCancel(true).build())
+
         private fun manager(c: Context) = c.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
-        private fun note(c: Context): Notification {
+        /** A line that opens the app when it is pressed. */
+        private fun plain(c: Context, title: String): Notification.Builder {
             manager(c).createNotificationChannel(NotificationChannel(CHANNEL, "Exports and imports", NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-            return Notification.Builder(c, CHANNEL)
-                .setSmallIcon(R.drawable.ic_note)
-                .setContentTitle(text)
-                .setContentIntent(open)
+            return Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle(title).setContentIntent(open)
+        }
+
+        private fun note(c: Context): Notification {
+            return plain(c, text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setProgress(1000, ((part ?: 0.0) * 1000).toInt(), part == null)
