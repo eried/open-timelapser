@@ -653,11 +653,9 @@ impl Inner {
             let (dir, at) = (d.path(), d.path().join("project.json"));
             let open = self.lock().as_ref().is_some_and(|o| o.dir == dir);
             let Some(p) = (!open && Project::saved(&at)).then(|| Project::load(&at).ok()).flatten() else { continue };
-            if p.set.files.first().is_none_or(|f| f.path.exists()) {
-                continue;
-            }
             let now: Option<Vec<PathBuf>> = p.set.files.iter().map(|f| found.get(&(f.path.file_name(), f.size)).map(|p| p.to_path_buf())).collect();
-            if let Some(now) = now {
+            // A look at a drive that is not there can take long, so it comes last.
+            if let Some(now) = now.filter(|_| p.set.files.first().is_some_and(|f| !f.path.exists())) {
                 // Copying that was cut short goes on from there.
                 let to = p.copying_to.clone();
                 any |= Project { copying_to: to, ..p.found_at(now) }.save(&at).is_ok();
