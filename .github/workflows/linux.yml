@@ -25,7 +25,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libudev-dev libasound2-dev ffmpeg desktop-file-utils xvfb mesa-vulkan-drivers libvulkan1
+          sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libudev-dev libasound2-dev ffmpeg desktop-file-utils mesa-vulkan-drivers libvulkan1
           rustup toolchain install 1.93.0 --profile minimal
           rustup default 1.93.0
           git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
