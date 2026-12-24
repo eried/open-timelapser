@@ -39,12 +39,18 @@ fn held(yaw: f32) -> Value {
     json!([c * h, s * h, s * h, c * h])
 }
 
-/// A project with these changes, on screen and at rest.
+/// A project with these changes.
 fn opened(n: usize, change: Value) -> Rig {
     let r = Rig::new(n);
     r.open(false);
     r.go(json!({"op": "edit", "patch": change}));
     r.go(json!({"op": "size", "w": 320, "h": 180}));
+    r
+}
+
+/// The same with its first picture shown, for tests that watch it move.
+fn shown(n: usize, change: Value) -> Rig {
+    let r = opened(n, change);
     r.still();
     r
 }
@@ -69,7 +75,7 @@ impl Rig {
 #[test]
 fn a_move_plays_while_a_phone_looks_on() {
     let _lock = crate::test_lock::timing();
-    let r = opened(20, json!({"pace": {"length": 6.0}, "keys": [{"f": 0.0, "yaw": 10.3}, {"f": 19.0, "yaw": 47.7}]}));
+    let r = shown(20, json!({"pace": {"length": 6.0}, "keys": [{"f": 0.0, "yaw": 10.3}, {"f": 19.0, "yaw": 47.7}]}));
     let mut w = Phone::link(&r);
     let planned = || {
         let s = r.now();
@@ -113,7 +119,7 @@ fn what_a_phone_does_wakes_the_window() {
 #[test]
 fn playing_goes_on_for_a_phone_while_the_window_is_hidden() {
     let _lock = crate::test_lock::timing();
-    let r = opened(20, json!({"pace": {"length": 20.0}}));
+    let r = shown(20, json!({"pace": {"length": 20.0}}));
     let mut w = Phone::link(&r);
     w.say(json!({"play": true}));
     // Nobody asks for the next picture.
@@ -150,10 +156,10 @@ fn a_view_turned_from_outside_becomes_the_framing() {
     turn(40.0);
     r.go(json!({"op": "steer", "aim": false}));
     assert!((r.view()[0] - 41.0).abs() < 0.2, "{:?}", r.view());
-    r.still();
     assert!(!r.now().looking && (r.now().cam.yaw - 41.0).abs() < 0.2, "{:?}", r.now());
+    // One step back, and the phone goes on from there, whether that was drawn yet or not.
     r.go(json!({"op": "undo"}));
-    assert_eq!(r.view()[0], 1.0);
+    assert_eq!((r.view()[0], r.now().cam.yaw), (1.0, 1.0));
     // Exported or played while it is still being turned, it is in there too.
     turn(-20.0);
     r.go(json!({"op": "export", "presets": [], "folder": r.dir.path().join("out")}));
@@ -211,7 +217,7 @@ fn a_finger_past_the_side_of_a_flat_photo_comes_back_at_once() {
 #[test]
 fn a_recording_ends_where_its_phone_went() {
     let _lock = crate::test_lock::timing();
-    let r = opened(20, json!({"pace": {"length": 12.0}}));
+    let r = shown(20, json!({"pace": {"length": 12.0}}));
     let mut w = Phone::link(&r);
     let film = |w: &mut Phone, from: i32| {
         for k in 0..30 {
@@ -248,7 +254,7 @@ fn a_recording_ends_where_its_phone_went() {
 #[test]
 fn a_recording_begun_on_the_computer_goes_on_when_a_phone_leaves() {
     let _lock = crate::test_lock::timing();
-    let r = opened(20, json!({"pace": {"length": 20.0}}));
+    let r = shown(20, json!({"pace": {"length": 20.0}}));
     let w = Phone::link(&r);
     r.go(json!({"op": "record", "on": true}));
     r.run(0.2);

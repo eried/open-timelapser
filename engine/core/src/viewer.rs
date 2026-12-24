@@ -80,6 +80,20 @@ struct State {
     shown: Option<(Shot, f32)>,
 }
 
+impl State {
+    /// Puts what was just asked for into the status. Whoever reads that next and writes it back,
+    /// as after a drag, must not get what was there before.
+    fn answer(&mut self) {
+        let Some(c) = &self.scene else { return };
+        let (tl, n) = (&c.timeline, &mut self.now);
+        n.duration = tl.duration();
+        n.t = n.t.clamp(0.0, n.duration);
+        n.photo = tl.photo_at(n.t);
+        n.cam = self.aim.map_or_else(|| tl.camera(n.photo), |a| tl.within(a));
+        n.looking = self.aim.is_some();
+    }
+}
+
 /// A small copy of the picture for a phone, made only when asked for.
 #[derive(Default)]
 pub struct Tap {
@@ -170,6 +184,7 @@ impl Viewer {
                 s.asked &= new.is_some();
             }
             s.scene = new;
+            s.answer();
             s.dirty = true;
         })
     }
@@ -183,6 +198,7 @@ impl Viewer {
             s.now.playing = on && s.scene.is_some();
             if on && s.scene.as_ref().is_some_and(|c| s.now.t >= c.timeline.duration() - 0.02) {
                 s.now.t = 0.0;
+                s.answer();
             }
             s.dirty = true;
         })
@@ -195,6 +211,7 @@ impl Viewer {
         self.with(|s| {
             if s.rec.is_none() && t.is_finite() {
                 s.now.t = t.max(0.0);
+                s.answer();
                 s.dirty = true;
             }
         })
@@ -211,10 +228,7 @@ impl Viewer {
     pub fn look(&self, aim: Option<Camera>) {
         self.with(|s| {
             s.aim = aim.map(|c| Camera { pitch: crate::rot::tilt(c.pitch), fov: c.fov.clamp(2.0, 170.0), ..c });
-            // Told at once, so turns that come faster than pictures add up.
-            if let Some(c) = &s.scene {
-                (s.now.cam, s.now.looking) = (s.aim.map_or_else(|| c.timeline.camera(s.now.photo), |a| c.timeline.within(a)), s.aim.is_some());
-            }
+            s.answer();
             s.dirty = true;
         })
     }
@@ -274,6 +288,7 @@ impl Viewer {
                     }
                     s.rec = Some(vec![]);
                     s.now.playing = true;
+                    s.answer();
                 }
             } else if !on && s.rec.is_some() {
                 s.now.playing = false;
