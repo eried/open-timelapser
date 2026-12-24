@@ -68,6 +68,8 @@ struct State {
     tick: bool,
     dirty: bool,
     lean: bool,
+    /// A phone looks on, so playing goes on also while a hidden window asks for no pictures.
+    watched: bool,
     /// A project being left, and where its opening picture goes.
     farewell: Option<(Scene, PathBuf)>,
     /// A song read a moment ago, kept until its project comes to use it.
@@ -118,6 +120,7 @@ impl Viewer {
             tick: false,
             dirty: false,
             lean: false,
+            watched: false,
             farewell: None,
             song: None,
             quit: false,
@@ -208,8 +211,16 @@ impl Viewer {
     pub fn look(&self, aim: Option<Camera>) {
         self.with(|s| {
             s.aim = aim.map(|c| Camera { pitch: crate::rot::tilt(c.pitch), fov: c.fov.clamp(2.0, 170.0), ..c });
+            // Told at once, so turns that come faster than pictures add up.
+            if let Some(c) = &s.scene {
+                (s.now.cam, s.now.looking) = (s.aim.map_or_else(|| c.timeline.camera(s.now.photo), |a| c.timeline.within(a)), s.aim.is_some());
+            }
             s.dirty = true;
         })
+    }
+    /// Whether a phone gets the pictures too.
+    pub fn watched(&self, on: bool) {
+        self.with(|s| s.watched = on)
     }
     /// The direction under a spot of the preview (0 to 1 across and down), as the camera sees
     /// it: degrees round and degrees from straight down.
@@ -359,6 +370,8 @@ fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), room: u32) -> Renderer {
 
 /// How long a project waits for the window to say its size.
 const UNASKED: Duration = Duration::from_millis(500);
+/// How long playing waits for a window to ask for the next picture while a phone looks on.
+const UNASKED_NEXT: Duration = Duration::from_millis(40);
 
 const IDLE: Duration = Duration::from_millis(180);
 
@@ -459,7 +472,13 @@ impl Painter {
                         break;
                     }
                     s.tick = false;
-                    if s.scene.is_some() && !sharp && !s.now.playing {
+                    if s.watched && s.now.playing {
+                        let left = UNASKED_NEXT.saturating_sub(last.elapsed());
+                        if left.is_zero() {
+                            break;
+                        }
+                        s = c.wait_timeout(s, left).unwrap().0;
+                    } else if s.scene.is_some() && !sharp && !s.now.playing {
                         let r = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(4))).unwrap();
                         s = r.0;
                         waited = still.elapsed() >= IDLE;

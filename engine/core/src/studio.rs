@@ -76,7 +76,9 @@ struct Inner {
     /// Whether photos lie on a camera's card. Tests answer this themselves.
     card: Mutex<fn(&Path) -> bool>,
     remote: Mutex<Option<Remote>>,
-    steer: Mutex<Steer>,
+    outside: Mutex<Outside>,
+    /// Another program is in front, and what a controller does is meant for that one.
+    away: AtomicBool,
     /// The sky of every photo, kept for the sky strip.
     dome: Mutex<Option<(u64, Arc<tools::SkyDome>)>>,
     export: Mutex<Option<Arc<AtomicBool>>>,
@@ -93,6 +95,28 @@ struct Inner {
     me: OnceLock<Weak<Inner>>,
     quit: AtomicBool,
 }
+
+/// What is steered from outside the window: by a linked phone, by turning the phone the app runs
+/// on, or with a controller.
+#[derive(Default)]
+struct Outside {
+    steer: Steer,
+    /// The view it was turned to last, and when.
+    turned: Option<(Camera, Instant)>,
+    /// When the window was last told.
+    told: Option<Instant>,
+    /// A linked phone began the recording.
+    recording: bool,
+    /// The photo that was shown when a phone last said something.
+    word: f32,
+    /// When the last phone went.
+    left: Option<Instant>,
+}
+
+/// A view turned from outside is kept once it rests for this long.
+const RESTS: Duration = Duration::from_millis(600);
+/// A phone that lost the network for a moment goes on where it was.
+const COMES_BACK: Duration = Duration::from_secs(5);
 
 /// AI pictures being made in the background.
 #[derive(Default)]
@@ -147,6 +171,7 @@ impl Studio {
                 std::thread::spawn(move || {
                     let i = l.lock().unwrap().upgrade();
                     if let Some(i) = i {
+                        i.recorded();
                         i.add_take(s, None);
                     }
                 });
@@ -166,7 +191,8 @@ impl Studio {
             strips: Default::default(),
             card: Mutex::new(on_card),
             remote: Default::default(),
-            steer: Default::default(),
+            outside: Default::default(),
+            away: Default::default(),
             dome: Default::default(),
             export: Default::default(),
             importing: Default::default(),
@@ -186,7 +212,10 @@ impl Studio {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(700));
             match w.upgrade() {
-                Some(i) if !i.quit.load(Ordering::Relaxed) => i.keep_saved(),
+                Some(i) if !i.quit.load(Ordering::Relaxed) => {
+                    i.tend();
+                    i.keep_saved();
+                }
                 _ => return,
             }
         });
@@ -453,12 +482,13 @@ impl Inner {
                     Ok(())
                 })?;
             }
-            "play" => self.viewer.play(arg(v, "on")?),
+            "play" => self.play(arg(v, "on")?, false),
             "seek" => self.viewer.seek(arg(v, "t")?),
             "seek_photo" => self.viewer.seek_photo(arg(v, "f")?),
             "rate" => self.viewer.rate(arg(v, "v")?),
             "look" => self.viewer.look(arg::<Option<Camera>>(v, "cam")?),
-            "record" => self.viewer.record(arg(v, "on")?),
+            "record" => self.record(arg(v, "on")?, false),
+            "pad" => self.away.store(!arg::<bool>(v, "on")?, Ordering::Relaxed),
             "size" => self.viewer.size(arg(v, "w")?, arg(v, "h")?),
             "compare" => self.viewer.compare(arg::<Compare>(v, "how")?),
             "bench" => return Ok(bench_report(self.viewer.bench(arg(v, "on")?))),
@@ -668,10 +698,14 @@ impl Inner {
 
     /// Puts the project away. One that can't be saved stays open, unless it is to go `anyway`.
     fn close(self: &Arc<Self>, anyway: bool) -> Result<()> {
-        // A move that is still being recorded is kept.
-        if let Some(r) = self.viewer.cut().filter(|r| r.len() > 2) {
-            self.add_take(r, None);
+        // A move that is still being recorded is kept, and so is a view just turned from outside.
+        if let Some(r) = self.viewer.cut() {
+            self.recorded();
+            if r.len() > 2 {
+                self.add_take(r, None);
+            }
         }
+        self.keep_view();
         let saved = self.save();
         if !anyway {
             saved?;
@@ -684,6 +718,7 @@ impl Inner {
             g.failed.clear();
             g.stopped_at = None;
         }
+        *self.outside.lock().unwrap() = Default::default();
         let mut left = self.lock().take();
         if let Some(o) = &mut left {
             o.cancel.store(true, Ordering::Relaxed);
@@ -1272,6 +1307,8 @@ impl Inner {
     }
 
     fn export(self: &Arc<Self>, presets: Vec<(Preset, Option<(u32, u32)>, Option<String>)>, folder: PathBuf) -> Result<()> {
+        // The video shows what the screen shows.
+        self.keep_view();
         let (p, a, cache, want) = self.with(|o| {
             if o.busy {
                 bail!("Photos are still being read. Export works when that is done.");
@@ -1573,15 +1610,17 @@ impl Inner {
 
 /// Reads a game controller while the app runs, and tells the app when one comes or goes.
 fn pad_loop(w: std::sync::Weak<Inner>) {
-    use crate::pad::{Pad, Press, Reader};
+    use crate::pad::{Pad, Reader};
     let Some(mut reader) = Reader::new() else { return };
     let mut pad = Pad::default();
     let mut name: Option<String> = None;
     let mut last = std::time::Instant::now();
+    let mut away = false;
     loop {
-        // Polled often while in use, rarely while nothing is connected.
-        std::thread::sleep(Duration::from_millis(if name.is_some() { 8 } else { 500 }));
+        // Polled often while in use, rarely while nothing is connected or nobody means us.
+        std::thread::sleep(Duration::from_millis(if name.is_some() && !away { 8 } else { 500 }));
         let Some(i) = w.upgrade().filter(|i| !i.quit.load(Ordering::Relaxed)) else { return };
+        away = i.away.load(Ordering::Relaxed);
         let read = reader.read();
         let now_name = read.as_ref().map(|r| r.0.clone());
         if now_name != name {
@@ -1591,34 +1630,46 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
         let dt = last.elapsed().as_secs_f32().min(0.1);
         last = std::time::Instant::now();
         let Some((_, input)) = read else { continue };
-        let v = &i.viewer;
+        i.pad(&mut pad, &input, dt);
+    }
+}
+
+/// Steering from outside the window.
+impl Inner {
+    /// Does what a controller asks for, `dt` seconds after it was last read.
+    fn pad(self: &Arc<Self>, pad: &mut crate::pad::Pad, input: &crate::pad::Input, dt: f32) {
+        use crate::pad::Press;
+        let v = &self.viewer;
         let now = v.status();
-        if now.duration <= 0.0 {
-            continue;
+        let (view, presses) = pad.step(input, dt, now.cam);
+        // Heard all the same, so a button that is still held later does not count as pressed then.
+        if now.duration <= 0.0 || self.away.load(Ordering::Relaxed) {
+            return;
         }
-        let (view, presses) = pad.step(&input, dt, now.cam);
         if let Some(c) = view {
-            v.look(Some(c));
+            let mut g = self.outside.lock().unwrap();
+            // A phone goes on from there.
+            g.steer.from(c);
+            self.turn(&mut g, c);
+        }
+        if !presses.is_empty() {
+            self.wake(&mut self.outside.lock().unwrap());
         }
         for p in presses {
             match p {
-                Press::Record => v.record(!now.recording),
-                Press::Play => {
-                    // Playing drops a look-around that was not kept, as the app does.
-                    if !now.playing && now.looking && !now.recording {
-                        v.look(None);
-                    }
-                    v.play(!now.playing);
-                }
+                Press::Record => self.record(!now.recording, false),
+                Press::Play => self.play(!now.playing, true),
                 Press::Keyframe if !now.recording => {
-                    if let Err(e) = i.key_here() {
-                        i.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+                    if let Err(e) = self.key_here() {
+                        self.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
                     }
                 }
                 Press::BackToMove if !now.recording => v.look(None),
                 Press::Recentre => {
-                    if let Ok(c) = i.with(|o| Ok(o.timeline()?.camera(now.photo))) {
-                        v.look(Some(c));
+                    if let Ok(c) = self.with(|o| Ok(o.timeline()?.camera(now.photo))) {
+                        let mut g = self.outside.lock().unwrap();
+                        g.steer.from(c);
+                        self.turn(&mut g, c);
                     }
                 }
                 Press::Slower => v.rate(now.rate * 0.5),
@@ -1627,6 +1678,121 @@ fn pad_loop(w: std::sync::Weak<Inner>) {
                 Press::Forward => v.seek_photo(now.photo.round() + 1.0),
                 _ => {}
             }
+        }
+    }
+
+    /// The window moves the preview on, and rests when all is still. This wakes it.
+    fn wake(&self, g: &mut Outside) {
+        if g.told.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+            g.told = Some(Instant::now());
+            self.emit(json!({"event": "awake"}));
+        }
+    }
+
+    /// Turns the view, and notes that it was not the window.
+    fn turn(&self, g: &mut Outside, c: Camera) {
+        self.viewer.look(Some(c));
+        g.turned = Some((self.viewer.status().cam, Instant::now()));
+        self.wake(g);
+    }
+
+    /// Without a move, a view turned from outside becomes the framing, as one turned with the
+    /// mouse does when it is let go. Beside a move it stays a look-around.
+    fn keep_view(self: &Arc<Self>) {
+        let s = self.viewer.status();
+        if s.recording {
+            return;
+        }
+        let Some((c, _)) = self.outside.lock().unwrap().turned.take() else { return };
+        // Turned on by the mouse since, or gone back to the move.
+        if !s.looking || s.cam != c {
+            return;
+        }
+        let view = |p: &Project| (p.keys.is_empty() && p.takes.iter().all(|t| !t.enabled)).then(|| p.view.clone());
+        let Ok(Some(v)) = self.with(|o| Ok(view(&o.history.now))) else { return };
+        let half = |d: f32| (d + 180.0).rem_euclid(360.0) - 180.0;
+        let (yaw, pitch) = (half(c.yaw), half(c.pitch));
+        let same = half(yaw - v.yaw).abs().max(half(pitch - v.pitch).abs()).max((c.fov - v.fov).abs()) < 0.05;
+        // The whole 360 has no framing.
+        if !same && v.projection != crate::project::Projection::Full {
+            let kept = self.edit("view", |p| {
+                (p.view.yaw, p.view.pitch, p.view.fov) = (yaw, pitch, c.fov);
+                Ok(())
+            });
+            if kept.is_err() {
+                return;
+            }
+            let _ = self.with(|o| {
+                o.history.settle();
+                Ok(())
+            });
+        }
+        let g = self.outside.lock().unwrap();
+        // Unless it was turned on meanwhile.
+        if g.turned.is_none() && self.viewer.status().cam == c {
+            self.viewer.look(None);
+        }
+    }
+
+    /// Playing shows the planned move, not where a phone still points. With `drop`, a look-around
+    /// that was not kept goes first, as the app does it for its own buttons.
+    fn play(self: &Arc<Self>, on: bool, drop: bool) {
+        if on && !self.viewer.status().recording {
+            self.outside.lock().unwrap().steer.aim = false;
+            self.keep_view();
+            if drop {
+                self.viewer.look(None);
+            }
+        }
+        self.viewer.play(on);
+    }
+
+    /// Starts or ends a recording. One that a linked phone begins follows it.
+    fn record(self: &Arc<Self>, on: bool, phone: bool) {
+        let new = on && !self.viewer.status().recording;
+        if new {
+            self.keep_view();
+        }
+        {
+            let mut g = self.outside.lock().unwrap();
+            if new {
+                g.recording = phone;
+            }
+            if phone {
+                g.steer.aim = on;
+                g.steer.from(self.viewer.status().cam);
+            }
+        }
+        self.viewer.record(on);
+    }
+
+    /// However a recording ended, the move can then be watched in peace.
+    fn recorded(&self) {
+        let mut g = self.outside.lock().unwrap();
+        (g.recording, g.turned) = (false, None);
+        if std::mem::take(&mut g.steer.aim) {
+            self.viewer.look(None);
+        }
+    }
+
+    /// Now and then: keeps a view that came to rest, and ends what a phone left behind.
+    fn tend(self: &Arc<Self>) {
+        let (rests, lost) = {
+            let mut g = self.outside.lock().unwrap();
+            let gone = g.left.is_some_and(|t| t.elapsed() > COMES_BACK);
+            if gone {
+                (g.left, g.steer.aim) = (None, false);
+            }
+            (g.turned.is_some_and(|t| t.1.elapsed() > RESTS), (gone && g.recording).then_some(g.word))
+        };
+        if let Some((word, mut r)) = lost.and_then(|w| Some((w, self.viewer.cut()?))) {
+            // The view stood still since then.
+            r.retain(|s| s.f <= word);
+            self.recorded();
+            self.viewer.look(None);
+            self.add_take(r, None);
+        } else if rests {
+            self.keep_view();
         }
     }
 }
@@ -1656,49 +1822,55 @@ impl Desk for Link {
     fn said(&self, s: Said) {
         let Some(i) = self.0.upgrade() else { return };
         let v = &i.viewer;
+        {
+            let mut g = i.outside.lock().unwrap();
+            g.word = v.status().photo;
+            // An answer to a picture asks for nothing, and must not touch the view.
+            if s == (Said { got: s.got, ..Default::default() }) {
+                return;
+            }
+            i.wake(&mut g);
+        }
         if let Some(r) = s.rate {
             v.rate(r);
         }
-        if s.got == Some(true) && !v.status().playing {
-            // Standing still, the next picture comes only when something changes.
-            return;
-        }
-        let now = v.status();
-        let mut g = i.steer.lock().unwrap();
-        // Starts from what is on screen unless the view is already being steered.
-        if !now.looking {
-            g.from(now.cam);
-        }
-        if let Some(on) = s.play.filter(|on| !on || !now.recording) {
-            v.play(on);
-            // Playing shows the planned move, not where the phone points.
+        if let Some(on) = s.play.filter(|on| !on || !v.status().recording) {
+            i.play(on, true);
             if on {
-                g.aim = false;
-                v.look(None);
                 return;
             }
         }
+        if let Some(on) = s.record {
+            return i.record(on, true);
+        }
+        let now = v.status();
+        let mut g = i.outside.lock().unwrap();
+        // Starts from what is on screen unless the phone itself brought the view there.
+        let fresh = !now.looking || g.turned.is_none_or(|t| t.0 != now.cam);
+        if fresh || s.aim.is_some() {
+            g.steer.from(now.cam);
+        }
         if let Some(on) = s.aim {
-            g.aim = on;
-            g.from(now.cam);
+            g.steer.aim = on;
         }
         if s.recentre == Some(true) {
             let home = i.with(|o| Ok(o.timeline()?.camera(now.photo)));
-            g.from(home.unwrap_or(now.cam));
-            g.aim = true;
-            v.look(Some(g.cam));
+            g.steer.from(home.unwrap_or(now.cam));
+            g.steer.aim = true;
         }
-        if let Some(on) = s.record {
-            // Recording follows the phone. Afterwards the take can be watched in peace.
-            g.aim = on;
-            if on {
-                g.from(now.cam);
-            }
-            v.record(on);
-            return;
+        let follows = g.steer.aim && s.q.is_some();
+        // The view is the phone's from the first moment on, or it would start anew each time.
+        let begins = s.aim == Some(true) || s.recentre == Some(true) || follows && fresh;
+        if g.steer.apply(&s) || begins {
+            let c = g.steer.cam;
+            i.turn(&mut g, c);
+        } else if let Some(t) = g.turned.as_mut().filter(|_| follows) {
+            // Held still it is still in use.
+            t.1 = Instant::now();
         }
-        if g.apply(&s) {
-            v.look(Some(g.cam));
+        drop(g);
+        if s.aim == Some(false) {
+            i.keep_view();
         }
     }
 
@@ -1706,12 +1878,21 @@ impl Desk for Link {
         let none = Told { open: false, playing: false, recording: false, aim: false, rate: 1.0, t: 0.0, duration: 0.0, aspect: 0.0 };
         let Some(i) = self.0.upgrade() else { return none };
         let s = i.viewer.status();
-        let aim = i.steer.lock().unwrap().aim;
+        let aim = i.outside.lock().unwrap().steer.aim;
         Told { open: s.duration > 0.0, playing: s.playing, recording: s.recording, aim, rate: s.rate, t: s.t as f32, duration: s.duration as f32, ..none }
     }
 
     fn linked(&self, on: bool) {
         let Some(i) = self.0.upgrade() else { return };
+        {
+            let mut g = i.outside.lock().unwrap();
+            g.left = (!on).then(Instant::now);
+            // Whichever phone comes, it points elsewhere than the last one did.
+            if on {
+                g.steer.from(i.viewer.status().cam);
+            }
+        }
+        i.viewer.watched(on);
         i.viewer.redraw();
         i.emit(json!({"event": "remote", "linked": on}));
     }
