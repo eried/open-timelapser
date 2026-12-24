@@ -40,6 +40,8 @@ struct Open {
     go_on: bool,
     /// The anchor the matches belong to, or are being worked out for.
     anchor: Anchor,
+    /// The song that was looked for last, and whether it is there.
+    song: Option<(String, bool)>,
 }
 
 impl Open {
@@ -764,6 +766,7 @@ impl Inner {
             _lock: lock,
             go_on: false,
             anchor: Anchor::Ground,
+            song: None,
             history: History::new(p),
         });
         self.emit(json!({"event": "opened"}));
@@ -985,6 +988,7 @@ impl Inner {
 
     /// After an edit: recompute, tell the screens, and align again if the anchor changed.
     fn changed(self: &Arc<Self>, frames: bool) -> Result<()> {
+        self.look_for_song();
         self.refresh(false)?;
         self.emit(json!({"event": "edited", "frames": frames}));
         let job = self.with(|o| {
@@ -1063,6 +1067,29 @@ impl Inner {
             Ok(new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align)
         })?;
         self.changed(frames)
+    }
+
+    /// Finds out whether the song is still where it was. A drive that is away can take long to
+    /// answer, so nobody waits for it.
+    fn look_for_song(self: &Arc<Self>) {
+        let new = self.with(|o| {
+            let path = o.history.now.music.path.clone();
+            let known = o.song.as_ref().map(|s| &s.0) == path.as_ref();
+            if !known {
+                o.song = path.clone().map(|p| (p, true));
+            }
+            Ok(path.filter(|_| !known))
+        });
+        let Ok(Some(path)) = new else { return };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if !Path::new(&path).exists() {
+                let ours = me.with(|o| Ok(o.song.as_mut().filter(|s| s.0 == path).map(|s| s.1 = false).is_some()));
+                if ours.unwrap_or(false) {
+                    me.emit(json!({"event": "edited", "frames": false}));
+                }
+            }
+        });
     }
 
     /// Finds the beats again when that is tuned, and keeps the Timing lane with the song.
@@ -1238,6 +1265,7 @@ impl Inner {
             let mut v = json!({
                 "edit": e, "set": set_facts(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
                 "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(), "ai": self.maker.lock().unwrap().is_some(),
+                "song_gone": o.song.as_ref().is_some_and(|s| !s.1 && Some(&s.0) == p.music.path.as_ref()),
             });
             match &o.timeline {
                 Ok(t) => {
@@ -1571,6 +1599,11 @@ impl Inner {
                         let mut taken = Ok(());
                         let begun = &mut || {
                             me.viewer.song(f.clone(), song.clone());
+                            // It is there, even if one of this name was missing before.
+                            let _ = me.with(|o| {
+                                o.song = Some((f.clone(), true));
+                                Ok(())
+                            });
                             taken = me.edit("song", |p| {
                                 let m = &mut p.music;
                                 m.path = Some(f.clone());

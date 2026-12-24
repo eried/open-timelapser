@@ -3,6 +3,7 @@ use crate::rot::Pose;
 use crate::synth::{frame, Scene as Pretend};
 use crate::viewer::Memory;
 
+mod song;
 mod steering;
 
 struct Rig {
