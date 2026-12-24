@@ -379,6 +379,12 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('3 picked'), findsOneWidget);
     expect(t.takeException(), isNull);
+    // After none, picking begins anew.
+    await t.tap(find.text('Pick none'));
+    await t.pump();
+    await t.longPress(photos.at(4));
+    await t.pump();
+    expect(find.text('1 picked'), findsOneWidget);
   });
 
   testWidgets('home shows every way in, the timelapses below, and the remote', (t) async {

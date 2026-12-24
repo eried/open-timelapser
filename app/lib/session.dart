@@ -94,6 +94,12 @@ class Model {
   int get to => (edit['section'] as List)[1] as int;
   Json get decisions => edit['decisions'] as Json;
 
+  /// How a gap is filled that has no choice of its own.
+  String get gapWay => (edit['gap'] ?? (ai ? 'ai' : raw['gap_auto'])) as String? ?? 'blend';
+
+  /// Whether a photo lies in the trimmed part.
+  bool inside(int i) => i >= from && i < to;
+
   String thumb(int i) => '$cache/t${'$i'.padLeft(5, '0')}.jpg';
   String preview(int i) => '$cache/p${'$i'.padLeft(5, '0')}.jpg';
 }
@@ -539,6 +545,7 @@ class Session extends ChangeNotifier {
     }
     unsaved.value = null;
     outlining.value = false;
+    peek.value = null;
     model = null;
     frames = null;
     curves = null;
@@ -558,6 +565,15 @@ class Session extends ChangeNotifier {
   /// The photo the manager scrolls to and picks, when opened from the timeline.
   int? managerPhoto;
 
+  /// The one photo picked in the manager, until the playhead goes elsewhere. X is about this one.
+  int? managerPick;
+
+  /// A photo that is not in the video, looked at by itself until the playhead goes elsewhere.
+  final peek = ValueNotifier<int?>(null);
+
+  /// Set by the open manager: goes on by photos and rows of its list. False when it lists none.
+  bool Function(int photos, int rows)? managerWalk;
+
   /// The panel asked for from the timeline, by name.
   final panelAsked = ValueNotifier<String?>(null);
 
@@ -576,6 +592,7 @@ class Session extends ChangeNotifier {
   int managerAsked = 0;
   void showManager(bool on, {String? show, int? photo}) {
     managerOpen = on;
+    if (!on) peek.value = null;
     managerPhoto = photo;
     if (show != null) {
       managerShow = show;
@@ -625,10 +642,12 @@ class Session extends ChangeNotifier {
     // Playing shows the planned move, not where the phone points.
     if (!status.value.recording) follow(false);
     if (changingMoment) stopLooking();
+    managerPick = peek.value = null;
     run('play', {'on': !status.value.playing});
   }
 
   void seekPhoto(double f) {
+    managerPick = peek.value = null;
     if (changingMoment) stopLooking();
     run('seek_photo', {'f': f});
   }
@@ -792,12 +811,13 @@ class ThumbStore {
 
   Future<void> _load(String path) async {
     try {
-      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes(), targetHeight: 64);
+      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes());
       final image = (await codec.getNextFrame()).image;
       codec.dispose();
       if (!_have.containsKey(path)) return image.dispose();
       _have[path] = image;
-      while (_have.length > 600) {
+      // About 40 MB.
+      while (_have.length > 300) {
         _have.remove(_have.keys.first)?.dispose();
       }
     } on Exception {

@@ -3,8 +3,11 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'device.dart' show onPhone;
 
 /// The app's colours: Night, or Day for bright rooms.
 enum Palette {
@@ -58,6 +61,17 @@ const padGuide = [
   ('LB and RB', 'Half or double speed'),
   ('D-pad', 'Photo before or after'),
 ];
+
+/// The key held for shortcuts, and for picking one more: Ctrl, or its like on a Mac.
+String get ctrlKey => defaultTargetPlatform == TargetPlatform.macOS ? '⌘' : 'Ctrl';
+
+/// The key's name at the end of a hint, such as ` (Ctrl+Z)`. A Mac may have another key for it,
+/// [mac]. Nothing where there is no keyboard.
+String shortcut(String key, {bool ctrl = false, String? mac}) {
+  if (onPhone) return '';
+  final own = defaultTargetPlatform == TargetPlatform.macOS;
+  return ' (${own && mac != null ? mac : '${ctrl ? '$ctrlKey${own ? '' : '+'}' : ''}$key'})';
+}
 
 /// Text on the main colour.
 Color get onLamp => Tone.day ? Colors.white : const Color(0xFF2A1C05);
