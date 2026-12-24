@@ -4,7 +4,7 @@ struct Params {
   view: array<vec4f, 3>,   // output camera to level world
   level: array<vec4f, 3>,  // level world to reference world
   size: vec4f,             // width, height, half extents of the image plane
-  mode: vec4u,             // projection, layer count, compare mode, unused
+  mode: vec4u,             // projection, layer count, compare mode (1: two photos, 2: difference, 3: before and after), unused
   look0: vec4f,            // exposure, contrast, saturation, shadows
   look1: vec4f,            // warmth, tint, LUT amount, LUT size
   fx0: vec4f,              // covered angle below, trail on, cleanup width, smallest passing change (0: off)
@@ -259,7 +259,14 @@ fn tap(i: u32, s: Spot, bias: f32) -> vec3f {
   let gy = wrap(to_uv(turn(l.r, dy)) - uv) * k;
   // Past the side of a plain photo its edge goes on, instead of the other side.
   if (plain()) { return textureSampleGrad(photos, clampy, uv, l.info.x, gx, gy).rgb * l.gain.rgb; }
-  return textureSampleGrad(photos, smp, uv, l.info.x, gx, gy).rgb * l.gain.rgb;
+  // Near straight up and down a 360 photo is stretched sideways, more than the 8 to 1 the sampler
+  // can follow. It would take a smaller copy, which is as coarse up and down. Neighbours sideways
+  // show the same bit of sky there, so nothing is lost by looking at fewer.
+  let along = max(abs(gx.y), abs(gy.y));
+  let far = max(abs(gx.x), abs(gy.x)) > 4.0 * along;
+  let hx = select(gx, vec2f(4.0 * along, 0.0), far);
+  let hy = select(gy, vec2f(0.0, along), far);
+  return textureSampleGrad(photos, smp, uv, l.info.x, hx, hy).rgb * l.gain.rgb;
 }
 
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
@@ -279,19 +286,22 @@ fn mixed(s: Spot, kind: u32) -> vec3f {
 // Averages neighbours that show the same thing. Moving things keep their own pixels.
 fn cleaned(s: Spot, base: vec3f) -> vec3f {
   if (!CLEAN || P.fx0.z <= 0.0) { return base; }
+  // As wide in the picture whatever its size, so the preview shows what the video will be.
+  let blur = 2.5 + log2(max(P.size.x, P.size.y) / 1920.0);
   var soft = vec3f(0.0);
   for (var i = 0u; i < P.mode.y; i++) {
-    if (L[i].info.z == 0u) { soft += tap(i, s, 2.5) * L[i].r[0].w; }
+    if (L[i].info.z == 0u) { soft += tap(i, s, blur) * L[i].r[0].w; }
   }
   var sum = base;
   var n = 1.0;
   let width = P.fx0.z * (luma(soft) + 0.004);
   for (var i = 0u; i < P.mode.y; i++) {
     if (L[i].info.z != 1u) { continue; }
-    let e = (tap(i, s, 2.5) - soft) / width;
-    let own = (tap(i, s, 0.0) - base) / (width * 4.0);
+    let here = tap(i, s, 0.0);
+    let e = (tap(i, s, blur) - soft) / width;
+    let own = (here - base) / (width * 4.0);
     let w = exp(-dot(e, e) - dot(own, own));
-    sum += tap(i, s, 0.0) * w;
+    sum += here * w;
     n += w;
   }
   return sum / n;
@@ -347,11 +357,11 @@ fn look(linear: vec3f) -> vec3f {
   let l = P.level;
   // Steps towards the middle, so a full 360 picture never steps over a pole.
   let down = select(1.0, -1.0, px.y > P.size.y * 0.5);
-  let c0 = ray(px);
-  let k0 = to_camera(c0);
-  let k1 = to_camera(ray(px + vec2f(1.0, 0.0)));
-  let k2 = to_camera(ray(px + vec2f(0.0, down)));
-  var s = Spot(turn(l, c0), turn(l, ray(px + vec2f(1.0, 0.0))), turn(l, ray(px + vec2f(0.0, down))), 0.0);
+  let raw = Spot(ray(px), ray(px + vec2f(1.0, 0.0)), ray(px + vec2f(0.0, down)), 0.0);
+  let k0 = to_camera(raw.d);
+  let k1 = to_camera(raw.dx);
+  let k2 = to_camera(raw.dy);
+  var s = Spot(turn(l, raw.d), turn(l, raw.dx), turn(l, raw.dy), 0.0);
   let q = covered(k0);
   if (q < 1.0) {
     s = Spot(from_camera(cover(k0)), from_camera(cover(k1)), from_camera(cover(k2)), 0.0);
@@ -395,14 +405,22 @@ fn look(linear: vec3f) -> vec3f {
   if (P.fx2.y == 3.0 && q < 1.0) {
     o = mix(o * 0.12, o, smoothstep(0.5, 1.0, q));
   }
-  if (COMPARE && P.mode.z == 1u) {
+  var t = textureSampleLevel(overlay, clampy, px / P.size.xy, 0.0);
+  if (COMPARE && P.mode.z != 0u) {
+    // Before is the photo as the camera took it: not steadied, straightened, coloured or written on.
+    let before = P.mode.z == 3u;
+    let c = mixed(Spot(select(s.d, raw.d, before), select(s.dx, raw.dx, before), select(s.dy, raw.dy, before), select(s.bias, 0.0, before)), 3u);
+    let other = select(look(c), encode(c), before);
     let x = select(px.x - P.fx1.x * P.size.x, px.y - P.fx1.x * P.size.y, P.fx1.z > 0.5);
-    if (x > 0.0) { o = look(mixed(s, 3u)); }
-    if (abs(x) < max(1.0, max(P.size.x, P.size.y) / 900.0)) { o = vec3f(1.0); }
-  } else if (COMPARE && P.mode.z == 2u) {
-    o = clamp(abs(o - look(mixed(s, 3u))) * P.fx1.y, vec3f(0.0), vec3f(1.0));
+    if (P.mode.z == 2u) {
+      o = clamp(abs(o - other) * P.fx1.y, vec3f(0.0), vec3f(1.0));
+    } else if (x > 0.0) {
+      o = other;
+      t *= select(1.0, 0.0, before);
+    }
+    // Shown whole there is nothing to divide.
+    if (P.mode.z != 2u && P.fx1.x > 0.0 && P.fx1.x < 1.0 && abs(x) < max(1.0, max(P.size.x, P.size.y) / 900.0)) { o = vec3f(1.0); }
   }
-  let t = textureSampleLevel(overlay, clampy, px / P.size.xy, 0.0);
   o = o * (1.0 - t.a) + t.rgb;
   // A fixed fine pattern hides bands in dark skies.
   let n = fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715)))) - 0.5;

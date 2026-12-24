@@ -249,6 +249,8 @@ const NONE: u32 = u32::MAX;
 /// Photos joined into one star trail block.
 const BLOCK: usize = 16;
 const TRAIL_SIZE: (u32, u32) = (2560, 1280);
+/// Motions kept between photos: those of a second ahead, and some more.
+const FLOWS: u32 = 40;
 
 fn span_of(s: Span, slide: [f32; 2]) -> [f32; 4] {
     match s {
@@ -283,9 +285,17 @@ fn edge_spots(s: &Shot, angle: f32) -> [[f32; 2]; 24] {
     })
 }
 
+/// There is no edge that way.
+const FAR: f32 = 1e6;
+
+/// The 48 directions in which the shader knows how far an outline reaches.
+fn ways() -> impl Iterator<Item = [f32; 2]> {
+    (0..48).map(|i| i as f32 * std::f32::consts::TAU / 48.0).map(|th| [th.cos(), th.sin()])
+}
+
 /// How far from `o` along `dir` the outline `g` is first crossed.
 fn hit(g: &[[f32; 2]], o: [f32; 2], dir: [f32; 2]) -> f32 {
-    let mut best = 1e6f32;
+    let mut best = FAR;
     for i in 0..g.len() {
         let a = g[i];
         let b = g[(i + 1) % g.len()];
@@ -472,7 +482,7 @@ fn extras_of(s: &Shot) -> usize {
     if s.cleanup > 0.0 {
         e |= CLEAN;
     }
-    if matches!(s.compare.mode(), 1 | 2) {
+    if s.compare.mode() != 0 {
         e |= COMPARE;
     }
     e
@@ -495,7 +505,7 @@ impl Renderer {
         use wgpu::TextureFormat as F;
         Renderer {
             photos: Pool::new(&gpu, size, room, F::Rgba8UnormSrgb, true),
-            flows: Pool::new(&gpu, (crate::flow::FLOW_W as u32, crate::flow::FLOW_H as u32), 24, F::Rg16Float, false),
+            flows: Pool::new(&gpu, (crate::flow::FLOW_W as u32, crate::flow::FLOW_H as u32), FLOWS, F::Rg16Float, false),
             blocks: Pool::new(&gpu, (1, 1), 1, F::Rgba8UnormSrgb, false),
             trail: target(1, 1, F::Rgba8UnormSrgb),
             trail_key: 0,
@@ -592,7 +602,7 @@ impl Renderer {
         if self.trail_key == t.key {
             return vec![];
         }
-        let done = |c: &[shot::TrailFrame]| c.len() >= t.block_len(c[0].index / BLOCK) && self.blocks.has(shot::hash(&c));
+        let done = |c: &[shot::TrailFrame]| c.len() >= t.block_len(c[0].index / BLOCK) && self.blocks.has(t.block_key(c));
         t.frames.chunk_by(|a, b| a.index / BLOCK == b.index / BLOCK).filter(|c| !done(c)).flatten().map(|f| f.index).collect()
     }
 
@@ -632,7 +642,7 @@ impl Renderer {
             // A block holds its photos faded as seen from its newest one, so it is kept while the
             // trail moves on; laying it fades it further by its age. Fading by powers lets this add up exactly.
             let newest = c.last().unwrap().index;
-            let key = shot::hash(&(&c, t.fade, t.filter));
+            let key = t.block_key(c);
             if !self.blocks.has(key) {
                 let ids: Vec<usize> = c.iter().map(|f| f.index).collect();
                 small.load(&self.gpu, &ids, get);
@@ -674,7 +684,9 @@ impl Renderer {
     fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, filter: Option<[f32; 3]>, span: Span, clear: bool) {
         let mut p = Params::zeroed();
         p.size = [self.trail_size.0 as f32, self.trail_size.1 as f32, 1.0, 1.0];
-        p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2], 1.0]);
+        // The ring is measured on a trail picture of the usual size.
+        let ring = self.trail_size.0 as f32 / TRAIL_SIZE.0 as f32;
+        p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2] * ring, 1.0]);
         p.mode[1] = l.len() as u32;
         p.span = span_of(span, [0.0; 2]);
         // The trail picture is the target here, so a blank stands in for it.
@@ -774,9 +786,8 @@ impl Renderer {
         };
         let mut p = p;
         if let Some((g, mid, side)) = s.outline_ground() {
-            for i in 0..48 {
-                let th = i as f32 * std::f32::consts::TAU / 48.0;
-                p.rim[i / 4][i % 4] = hit(&g, mid, [th.cos(), th.sin()]);
+            for (i, d) in ways().enumerate() {
+                p.rim[i / 4][i % 4] = hit(&g, mid, d);
             }
             p.fx5 = [g.len() as f32, mid[0], mid[1], 0.0];
             // The settings' shape is set aside: round, as wide as fits, not tipped.

@@ -54,8 +54,9 @@ impl Compare {
     pub(super) fn mode(&self) -> u32 {
         match self {
             Compare::Off => 0,
-            Compare::Split { .. } | Compare::Before { .. } => 1,
+            Compare::Split { .. } => 1,
             Compare::Difference { .. } => 2,
+            Compare::Before { .. } => 3,
         }
     }
     pub(super) fn values(&self) -> [f32; 4] {
@@ -96,6 +97,10 @@ pub struct Trail {
 impl Trail {
     pub(super) fn block_len(&self, b: usize) -> usize {
         self.lens[b]
+    }
+    /// Names a block of photos laid together, seen from its newest one.
+    pub(super) fn block_key(&self, c: &[TrailFrame]) -> u64 {
+        hash(&(c, self.fade, self.filter))
     }
 }
 
@@ -191,17 +196,25 @@ impl Shot {
         if self.outline.len() < 3 {
             return None;
         }
-        let g: Vec<[f32; 2]> = self
+        let mut g: Vec<[f32; 2]> = self
             .outline
             .iter()
-            .take(16)
             .map(|p| {
                 let (a, r) = (p[0].to_radians(), (0.5 * p[1].clamp(0.0, 170.0).to_radians()).tan());
                 [a.sin() * r, a.cos() * r]
             })
             .collect();
-        let n = g.len() as f32;
-        let mid = [g.iter().map(|p| p[0]).sum::<f32>() / n, g.iter().map(|p| p[1]).sum::<f32>() / n];
+        let middle = |g: &[[f32; 2]]| [0, 1].map(|k| g.iter().map(|p| p[k]).sum::<f32>() / g.len() as f32);
+        let mut mid = middle(&g);
+        // Bent inwards or clicked out of order, it has no edge in some directions, and everything
+        // there would be covered. Its outermost corners go all the way round.
+        if super::ways().any(|d| super::hit(&g, mid, d) >= super::FAR) {
+            g = hull(g);
+            if g.len() < 3 {
+                return None;
+            }
+            mid = middle(&g);
+        }
         let side = (0..g.len())
             .map(|i| {
                 let (a, b) = (g[i], g[(i + 1) % g.len()]);
@@ -224,6 +237,29 @@ impl Shot {
         v.dedup();
         v
     }
+}
+
+/// The outermost of these points, one after the other all the way round.
+fn hull(mut p: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let half = |p: &mut dyn Iterator<Item = [f32; 2]>| {
+        let mut o: Vec<[f32; 2]> = vec![];
+        for c in p {
+            // Drops the ones before it that would make a bend inwards.
+            while let [.., a, b] = o[..] {
+                if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0 {
+                    break;
+                }
+                o.pop();
+            }
+            o.push(c);
+        }
+        o.pop();
+        o
+    };
+    let mut o = half(&mut p.iter().copied());
+    o.extend(half(&mut p.iter().rev().copied()));
+    o
 }
 
 pub(crate) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
