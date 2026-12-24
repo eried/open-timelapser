@@ -1150,17 +1150,13 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn fonts_are_listed_by_the_names_people_know() {
-        let begun = std::time::Instant::now();
         let all = fonts();
-        eprintln!("{} fonts in {:?}", all.len(), begun.elapsed());
         let has = |n: &str| all.iter().any(|f| f.0 == n);
         assert!(has("Arial") && has("Arial Bold") && has("Georgia"), "{:?}", all.iter().map(|f| &f.0).take(40).collect::<Vec<_>>());
         // Files that hold several fonts are read too: most Japanese, Chinese and Korean ones are such.
         let many = all.iter().find(|f| f.1.to_lowercase().ends_with(".ttc")).expect("a file with several fonts");
         assert!(font(&many.1).glyph_count() != font("").glyph_count(), "{many:?}");
-        let begun = std::time::Instant::now();
         assert_eq!(fonts(), all);
-        eprintln!("and again in {:?}", begun.elapsed());
     }
 
     /// A font with one letter, a box, that calls itself `name`. As a file of several, it is the first in there.

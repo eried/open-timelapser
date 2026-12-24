@@ -119,6 +119,8 @@ mod tests {
             note(&format!("entry {k} {}", "x".repeat(60_000)));
         }
         assert!(read().len() <= MOST as usize && read().contains("entry 39 "));
+        // Other tests crash on purpose.
+        *AT.lock().unwrap() = None;
     }
 
     #[test]

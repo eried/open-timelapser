@@ -7,7 +7,7 @@ use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
 use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
-use crate::render::{Compare, Gpu, Graphics};
+use crate::render::{Compare, Gpu};
 use crate::timeline::{speed_at, Camera, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
 use crate::{analyze, tools};
@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
@@ -60,7 +60,7 @@ pub struct Studio(Arc<Inner>);
 
 struct Inner {
     root: PathBuf,
-    graphics: Arc<Graphics>,
+    graphics: Arc<crate::render::Graphics>,
     viewer: Viewer,
     emit: Emit,
     sets: Mutex<Vec<SetInfo>>,
@@ -140,8 +140,8 @@ impl Studio {
         let (l, e) = (late.clone(), emit.clone());
         // The same card is opened again together.
         let one = Arc::ptr_eq(&near, &gpu);
-        let graphics = Graphics::of(gpu);
-        let near = if one { graphics.clone() } else { Graphics::of(near) };
+        let graphics = crate::render::Graphics::of(gpu);
+        let near = if one { graphics.clone() } else { crate::render::Graphics::of(near) };
         let viewer = Viewer::new(near, out, photo, room, move |n| match n {
             Note::Farewell => e(json!({"event": "projects"})),
             Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
@@ -1439,7 +1439,7 @@ impl Inner {
                     let _one = loop {
                         match self.making.try_lock() {
                             Ok(g) => break g,
-                            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
                             Err(_) => self.go_on()?,
                         }
                         std::thread::sleep(Duration::from_millis(20));

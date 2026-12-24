@@ -1270,7 +1270,8 @@ fn an_export_that_loses_the_graphics_card_ends_and_the_next_one_works() {
     r.wait("idle", |v| v["event"] == "export" && v["state"] == "idle");
     r.forget();
     r.go(json!({"op": "edit", "patch": {"pace": {"length": 1.0}}}));
-    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
+    // In another folder, as what wrote the first may not have let go of its file yet.
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out.join("next")}));
     let end = r.wait("the next one", |v| v["event"] == "export" && (v["state"] == "failed" || v["state"] == "done"));
     assert_eq!(end["state"], "done", "{end}");
     // The preview works again as well.
