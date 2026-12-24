@@ -99,6 +99,8 @@ ThemeData appTheme() {
     snackBarTheme: SnackBarThemeData(
       backgroundColor: Tone.ridge,
       contentTextStyle: TextStyle(color: Tone.snow),
+      actionTextColor: Tone.day ? Tone.snow : Tone.lamp,
+      closeIconColor: Tone.fog,
       behavior: SnackBarBehavior.floating,
     ),
     dialogTheme: DialogThemeData(

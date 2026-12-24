@@ -1,11 +1,14 @@
 /// A video is made while the user goes on editing. How it ended is told all the same.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/export_sheet.dart';
+import 'package:opentimelapser/style.dart';
 
 import 'fake.dart';
 
@@ -105,6 +108,32 @@ void main() {
     await t.tap(find.text('Done'));
     await t.pumpAndSettle();
     expect(find.text('Export'), findsOneWidget);
+  });
+
+  test('the button of a notice can be read on it, in both colours', () {
+    addTearDown(() => palette.value = Palette.night);
+    for (final p in Palette.values) {
+      palette.value = p;
+      final n = appTheme().snackBarTheme;
+      final (a, b) = (n.actionTextColor!.computeLuminance(), n.backgroundColor!.computeLuminance());
+      expect((math.max(a, b) + 0.05) / (math.min(a, b) + 0.05), greaterThan(4.5), reason: p.name);
+    }
+  });
+
+  testWidgets('on a phone the notice makes way for the tabs, and the button above still says it', (t) async {
+    onPhone = true;
+    addTearDown(() => onPhone = false);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('opentimelapser/files'), (_) async => null);
+    await away(t, size: const Size(411, 890));
+    done('/storage/emulated/0/Movies/a.mp4');
+    idle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('a.mp4 is ready.'), findsOneWidget);
+    await t.pump(const Duration(seconds: 11));
+    await t.pumpAndSettle();
+    expect(find.text('a.mp4 is ready.'), findsNothing);
+    expect(find.byTooltip('Video ready'), findsOneWidget);
   });
 
   testWidgets('on a phone the gallery hears of the video, whatever is on the screen', (t) async {

@@ -144,12 +144,6 @@ class FakeEngine extends Engine {
   /// How long commands take that may take a while.
   Duration? slow;
 
-  /// Why there is no video, such as every photo left out.
-  String? problem;
-
-  /// How often the screen asked for the next picture.
-  int ticks = 0;
-
   static const _whole = {'pace', 'anchor'};
   static void _patch(Json a, Json b) => b.forEach((k, v) {
     if (v == null && int.tryParse(k) != null) {
@@ -194,7 +188,7 @@ class FakeEngine extends Engine {
         return {
           // As it is now, not as it will be.
           'edit': jsonDecode(jsonEncode(edit)), 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
-          'review': [for (final i in review) if (!decided.containsKey('$i')) i], 'problem': ?problem, 'duration': problem == null ? 3.3 : 0.0, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
+          'review': [for (final i in review) if (!decided.containsKey('$i')) i], 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},
           ],
@@ -320,7 +314,7 @@ class FakeEngine extends Engine {
   @override
   Future<int?> texture() async => null;
   @override
-  void tick() => ticks++;
+  void tick() {}
   @override
   void stop() => calls.add({'op': 'stop'});
 }

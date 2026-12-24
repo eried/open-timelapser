@@ -756,8 +756,9 @@ class _NoticesState extends State<Notices> {
           SnackBar(
             content: Text(text),
             width: 460,
-            duration: const Duration(seconds: 6),
-            // One with a button stays until it is closed.
+            duration: Duration(seconds: button == null ? 6 : 10),
+            // One with a button stays until it is closed, but on a phone it would cover the tabs.
+            persist: button != null && !onPhone,
             showCloseIcon: button != null,
             action: button == null ? null : SnackBarAction(label: button.$1, onPressed: button.$2),
           ),
