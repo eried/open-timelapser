@@ -3,11 +3,16 @@
 param([string]$Zip)
 $ErrorActionPreference = 'Stop'
 $url = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip'
+$sum = 'D8E4D772D26CD8006EF0AD0BC82EB191B53C68677D1AE2F42506D74CBBBEA606'
 $out = Join-Path $PSScriptRoot '..\third_party\rife'
 if (-not $Zip) {
     $Zip = Join-Path ([IO.Path]::GetTempPath()) 'rife-ncnn-vulkan-20221029-windows.zip'
+    # One that was cut off is fetched again.
+    if ((Test-Path $Zip) -and (Get-FileHash $Zip).Hash -ne $sum) { Remove-Item $Zip }
     if (-not (Test-Path $Zip)) { Invoke-WebRequest $url -OutFile $Zip }
 }
+# The program goes into every package, so it has to be the one that was tried.
+if ((Get-FileHash $Zip).Hash -ne $sum) { throw "Not the file that was tried: $Zip" }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Force (Join-Path $out 'rife-v4.6') | Out-Null
 $keep = 'rife-ncnn-vulkan.exe', 'vcomp140.dll', 'LICENSE', 'rife-v4.6/flownet.bin', 'rife-v4.6/flownet.param'

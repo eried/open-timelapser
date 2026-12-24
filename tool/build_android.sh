@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 . tool/android_env.sh
-(cd engine && cargo build --release -p otl-ffi --target aarch64-linux-android)
+(cd engine && cargo build --release --locked -p otl-ffi --target aarch64-linux-android)
 lib=app/android/app/src/main/jniLibs/arm64-v8a
 mkdir -p "$lib"
 "$strip" -o "$lib/libotl.so" engine/target/aarch64-linux-android/release/libotl.so
