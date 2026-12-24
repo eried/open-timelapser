@@ -342,12 +342,9 @@ pub(crate) mod mf {
                 }
                 r.SetCurrentMediaType(stream, None, &t)
             };
-            let hdr = match native.GetUINT32(&MF_MT_TRANSFER_FUNCTION).map(|v| MFVideoTransferFunction(v as i32)) {
-                Ok(MFVideoTransFunc_HLG) => Some(Hdr::Hlg),
-                Ok(MFVideoTransFunc_2084) => Some(Hdr::Pq),
-                _ => None,
-            }
-            .filter(|_| ask(&MFVideoFormat_P010, None).is_ok());
+            let curve = MFVideoTransferFunction(native.GetUINT32(&MF_MT_TRANSFER_FUNCTION).unwrap_or(0) as i32);
+            let kinds = [(MFVideoTransFunc_HLG, Hdr::Hlg), (MFVideoTransFunc_2084, Hdr::Pq)];
+            let hdr = kinds.into_iter().find(|k| k.0 == curve).map(|k| k.1).filter(|_| ask(&MFVideoFormat_P010, None).is_ok());
             if hdr.is_none() {
                 // Without the size, rows that are not shown would come out black.
                 let size = shown.map(|[_, _, w, h]| if turn.rem_euclid(180) == 90 { [h, w] } else { [w, h] });

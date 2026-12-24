@@ -23,8 +23,8 @@ class FakeEngine extends Engine {
   Json media = {'ready': true, 'install': null};
   String? fail;
 
-  /// Why no video can be read, if so.
-  String? unreadable;
+  /// Why no video can be opened, if so.
+  String? noVideo;
 
   static const n = 100;
   static Json set({bool card = false}) => {
@@ -214,7 +214,7 @@ class FakeEngine extends Engine {
           {'name': 'Arial', 'path': r'C:\Windows\Fonts\arial.ttf'},
         ];
       case 'video_info':
-        if (unreadable case final why?) throw EngineError(why);
+        if (noVideo case final why?) throw EngineError(why);
         if ((args['path'] as String).endsWith('short.OSV')) {
           return {
             'kind': 'osv',

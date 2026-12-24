@@ -217,15 +217,15 @@ void main() {
   testWidgets('a video Windows lacks the part for leads to the Store', (t) async {
     await start(t, open: false);
     final s = t.widget<Home>(find.byType(Home)).session;
-    e.unreadable = 'Windows needs the HEVC Video Extensions from the Microsoft Store to read this video.';
+    e.noVideo = 'Windows needs the HEVC Video Extensions from the Microsoft Store to read this video.';
     unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
     await t.pumpAndSettle();
-    expect(find.text(e.unreadable!), findsOneWidget);
+    expect(find.text(e.noVideo!), findsOneWidget);
     expect(find.text('Open the Store'), findsOneWidget);
     expect(find.text('Import and convert'), findsNothing);
     Navigator.of(t.element(find.byType(VideoImport))).pop();
     await t.pumpAndSettle();
-    e.unreadable = 'nowhere.mp4 could not be opened as a video.';
+    e.noVideo = 'nowhere.mp4 could not be opened as a video.';
     unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
     await t.pumpAndSettle();
     expect(find.text('Open the Store'), findsNothing);

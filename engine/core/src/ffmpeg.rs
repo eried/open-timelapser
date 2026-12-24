@@ -31,7 +31,20 @@ pub fn ready() -> bool {
 
 /// The command that installs FFmpeg on this system, when its family is known.
 pub fn install() -> Option<&'static str> {
-    install_for(&std::fs::read_to_string("/etc/os-release").ok()?)
+    install_for(&release())
+}
+
+fn release() -> String {
+    std::fs::read_to_string("/etc/os-release").unwrap_or_default()
+}
+
+/// Who has an FFmpeg with HEVC, for systems that leave it out of theirs.
+fn complete_one(release: &str) -> Option<&'static str> {
+    match install_for(release)? {
+        c if c.contains("dnf") => Some("RPM Fusion"),
+        c if c.contains("zypper") => Some("Packman"),
+        _ => None,
+    }
 }
 
 fn install_for(release: &str) -> Option<&'static str> {
@@ -125,7 +138,8 @@ fn coder_for(s: &Spec) -> Result<&'static str> {
     tool("ffmpeg")?;
     let Some(c) = coders(s.codec).into_iter().find(|c| works(c, s)) else {
         let name = if s.codec == Codec::Hevc { "HEVC" } else { "H.264" };
-        bail!("This computer's FFmpeg could not start a {name} encoder for {} x {}.", s.w, s.h)
+        let other = complete_one(&release()).filter(|_| s.codec == Codec::Hevc).map_or(String::new(), |o| format!(" The one from {o} can."));
+        bail!("This computer's FFmpeg could not start a {name} encoder for {} x {}.{other}", s.w, s.h)
     };
     known.push((key, c));
     Ok(c)
@@ -241,22 +255,15 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok())
 }
 
-/// The part of `ffmpeg -decoders` that names what it reads: a line for each, after its abilities.
+/// Whether `ffmpeg -decoders` names one for this. It has a line for each, with its abilities first.
 fn listed(decoders: &str, codec: &str) -> bool {
     decoders.lines().filter_map(|l| l.split_whitespace().nth(1)).any(|n| n == codec || n.strip_prefix(codec).is_some_and(|r| r.starts_with('_')))
 }
 
-/// Some systems leave HEVC out of their FFmpeg. Says where there is one with it.
+/// What to say when an FFmpeg that reads these does not read HEVC.
 fn lacks_hevc(decoders: &str, release: &str) -> Option<String> {
-    if listed(decoders, "hevc") {
-        return None;
-    }
-    let from = match install_for(release) {
-        Some(c) if c.contains("dnf") => "The one from RPM Fusion does.",
-        Some(c) if c.contains("zypper") => "The one from Packman does.",
-        _ => "Install a complete one.",
-    };
-    Some(format!("This computer's FFmpeg does not read HEVC video, which this is. {from}"))
+    let from = || complete_one(release).map_or("Install a complete one.".into(), |o| format!("The one from {o} does."));
+    (!listed(decoders, "hevc")).then(|| format!("This computer's FFmpeg does not read HEVC video, which this is. {}", from()))
 }
 
 /// Says what to do when FFmpeg is missing, or lacks what it takes to read videos of this kind.
@@ -264,7 +271,7 @@ pub fn can_read(codec: &str) -> Result<()> {
     let mut c = tool("ffmpeg")?;
     if codec == "hevc" {
         let o = c.arg("-decoders").stdin(Stdio::null()).output().context("FFmpeg could not start.")?;
-        if let Some(why) = lacks_hevc(&String::from_utf8_lossy(&o.stdout), &std::fs::read_to_string("/etc/os-release").unwrap_or_default()) {
+        if let Some(why) = lacks_hevc(&String::from_utf8_lossy(&o.stdout), &release()) {
             bail!(why);
         }
     }
