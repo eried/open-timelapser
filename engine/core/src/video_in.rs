@@ -187,14 +187,14 @@ pub(crate) fn tidy(out: &Path) {
     }
 }
 
-/// The folder in one of these places with the most photos made earlier from the clip or video of
-/// this name and stamp, and how many there are.
-pub(crate) fn made_before(places: &[PathBuf], name: &str, stamp: &str) -> Option<(PathBuf, usize)> {
+/// The one of these folders with the most photos made from the clip or video of this name and
+/// stamp, and how many there are.
+pub(crate) fn made_before(folders: &[PathBuf], name: &str, stamp: &str) -> Option<(PathBuf, usize)> {
     let name = format!("{name} {stamp}");
     let ours = |d: &str| d.strip_prefix(&name).is_some_and(|n| n.is_empty() || n.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()));
     let photos = |d: &Path| std::fs::read_dir(d).map_or(0, |d| d.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "jpg")).count());
-    let all = places.iter().filter_map(|p| std::fs::read_dir(p).ok()).flat_map(|d| d.flatten()).filter(|d| ours(&d.file_name().to_string_lossy())).map(|d| d.path());
-    all.map(|d| (photos(&d), d)).filter(|(n, _)| *n > 0).max_by_key(|x| x.0).map(|(n, d)| (d, n))
+    let all = folders.iter().filter(|d| ours(&d.file_name().unwrap_or_default().to_string_lossy()));
+    all.map(|d| (photos(d), d)).filter(|(n, _)| *n > 0).max_by_key(|x| x.0).map(|(n, d)| (d.clone(), n))
 }
 
 /// What a video holds, read without decoding it.

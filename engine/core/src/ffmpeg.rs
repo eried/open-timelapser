@@ -343,7 +343,8 @@ pub struct Reader {
     size: usize,
     points: usize,
     /// When each picture is shown. FFmpeg says so among its messages, just before it hands it over.
-    times: Receiver<f64>,
+    /// None once it did not, so that it is not waited for again.
+    times: Option<Receiver<f64>>,
     /// When the next one is due, for one without a time of its own, and how far apart they are.
     due: f64,
     apart: f64,
@@ -383,7 +384,7 @@ impl Reader {
             wrong
         });
         let size = look.hdr.map_or(look.w as usize * look.h as usize * points, |h| Layout::packed(look.w as usize, look.h as usize, look.full, h).bytes());
-        Ok(Reader { from: c.stdout.take().unwrap(), c, look, size, points, times, due: 0.0, apart, said: Some(said) })
+        Ok(Reader { from: c.stdout.take().unwrap(), c, look, size, points, times: Some(times), due: 0.0, apart, said: Some(said) })
     }
 
     /// The next picture in colours, and when it is shown.
@@ -397,7 +398,11 @@ impl Reader {
             }
             return Ok(None);
         }
-        let at = self.times.recv_timeout(Duration::from_secs(5)).ok().filter(|t| t.is_finite()).unwrap_or(self.due).max(0.0);
+        let at = self.times.as_ref().and_then(|t| t.recv_timeout(Duration::from_secs(5)).ok());
+        if at.is_none() {
+            self.times = None;
+        }
+        let at = at.filter(|t| t.is_finite()).unwrap_or(self.due).max(0.0);
         self.due = at + self.apart;
         if let Some(h) = self.look.hdr {
             let l = Layout::packed(self.look.w as usize, self.look.h as usize, self.look.full, h);

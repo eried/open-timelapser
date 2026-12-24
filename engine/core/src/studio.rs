@@ -265,7 +265,8 @@ impl Inner {
                 self.work(nothing, move |me| {
                     let s = catalog::scan(&dirs);
                     let list: Vec<Value> = s.iter().map(|s| me.set_model(s)).collect();
-                    let clips: Vec<Result<Value>> = catalog::clips(&dirs).iter().map(|p| me.clip_model(p)).collect();
+                    let made = me.import_folders(None);
+                    let clips: Vec<Result<Value>> = catalog::clips(&dirs).iter().map(|p| me.clip_model(p, &made)).collect();
                     // Recordings that broke off, as with an empty battery. They can't be read, but are told of.
                     let cut_off = clips.iter().filter(|c| c.as_ref().is_err_and(|e| e.is::<crate::osv::CutOff>())).count();
                     let clips: Vec<Value> = clips.into_iter().flatten().collect();
@@ -338,14 +339,14 @@ impl Inner {
                         "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s, "guessed": c.guessed,
                         "start": crate::osv::start_text(&c), "bytes_per_photo": crate::osv::BYTES_PER_PHOTO, "free": free,
                     });
-                    return Ok(self.with_imported(i, &path, crate::osv::stamp(&c), Some(to)));
+                    return Ok(with_imported(i, &path, crate::osv::stamp(&c), &self.import_folders(Some(to))));
                 }
                 let i = crate::video_in::info(&path)?;
                 let stamp = crate::video_in::stamp(&path, &i);
                 let mut i = json!(i);
                 i["kind"] = json!("video");
                 i["free"] = json!(free);
-                return Ok(self.with_imported(i, &path, stamp, Some(to)));
+                return Ok(with_imported(i, &path, stamp, &self.import_folders(Some(to))));
             }
             "media" => {
                 #[cfg(target_os = "linux")]
@@ -1740,6 +1741,25 @@ impl Inner {
         }
     }
 
+    /// The folders in all those places. A drive that is asleep or gone may take long to say so, and
+    /// is not waited for.
+    fn import_folders(&self, to: Option<PathBuf>) -> Vec<PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for p in self.import_places().into_iter().chain(to) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let all = std::fs::read_dir(p).into_iter().flatten().flatten().map(|d| d.path());
+                let _ = tx.send(all.collect::<Vec<_>>());
+            });
+        }
+        drop(tx);
+        let (mut all, end) = (vec![], Instant::now() + Duration::from_millis(700));
+        while let Ok(more) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            all.extend(more);
+        }
+        all
+    }
+
     /// Clears what imports left behind when the app ended in the middle of them.
     fn tidy_imports(&self) {
         self.import_places().iter().for_each(|p| crate::video_in::tidy(p));
@@ -1762,20 +1782,8 @@ impl Inner {
         all.filter_map(|d| std::fs::read(d.path().join("project.json")).ok()).any(|b| String::from_utf8_lossy(&b).contains(name))
     }
 
-    /// Adds how many photos were made from a clip or video before, and where they are.
-    fn with_imported(&self, mut m: Value, video: &Path, stamp: String, to: Option<PathBuf>) -> Value {
-        let places: Vec<PathBuf> = self.import_places().into_iter().chain(to).collect();
-        if let Some((dir, n)) = crate::video_in::made_before(&places, &video.file_stem().unwrap_or_default().to_string_lossy(), &stamp) {
-            m["imported"] = n.into();
-            m["folder"] = json!(dir);
-        }
-        // As the set made from it has it.
-        m["stamp"] = stamp.into();
-        m
-    }
-
     /// A camera clip for the start screen, with a small picture of it kept in the library.
-    fn clip_model(&self, p: &Path) -> Result<Value> {
+    fn clip_model(&self, p: &Path, made: &[PathBuf]) -> Result<Value> {
         let c = crate::osv::read(p)?;
         let dir = self.root.join("strips").join("osv");
         let _ = std::fs::create_dir_all(&dir);
@@ -1785,8 +1793,19 @@ impl Inner {
             "path": p, "name": p.file_name().unwrap_or_default().to_string_lossy(), "frames": c.frames, "interval_s": c.interval_s, "guessed": c.guessed,
             "start": crate::osv::start_text(&c), "thumb": thumb,
         });
-        Ok(self.with_imported(m, p, crate::osv::stamp(&c), None))
+        Ok(with_imported(m, p, crate::osv::stamp(&c), made))
     }
+}
+
+/// Adds how many photos were made from a clip or video before, and where they are.
+fn with_imported(mut m: Value, video: &Path, stamp: String, made: &[PathBuf]) -> Value {
+    if let Some((dir, n)) = crate::video_in::made_before(made, &video.file_stem().unwrap_or_default().to_string_lossy(), &stamp) {
+        m["imported"] = n.into();
+        m["folder"] = json!(dir);
+    }
+    // As the set made from it has it.
+    m["stamp"] = stamp.into();
+    m
 }
 
 fn set_facts(s: &SetInfo) -> Value {

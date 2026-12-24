@@ -363,7 +363,7 @@ fn unlike(got: &Rgb, want: &Rgb, even: bool) -> Vec<f32> {
     got.px.iter().zip(&want.px).enumerate().map(|(i, (a, b))| *a as f32 * to[i % 3].0 + to[i % 3].1 - *b as f32).collect()
 }
 
-/// How far our stitch is from the camera's pictures, on average per value, each way.
+/// How far our stitch is from the camera's pictures, on average per value: as they are, or evened.
 fn scores<const N: usize>(work: &Work, r: &Rig, level: usize, even: [bool; N]) -> [f64; N] {
     let mut sum = [0.0; N];
     for (f, p) in work {
@@ -374,10 +374,6 @@ fn scores<const N: usize>(work: &Work, r: &Rig, level: usize, even: [bool; N]) -
     }
     sum
 }
-/// As they are, and evened.
-const BOTH: [bool; 2] = [false, true];
-/// Evened, the colours of a clip have to come this much closer to be taken for flat ones.
-const FLATTER: f64 = 0.5;
 
 /// How far the stitch with these lens values is from the camera's own pictures.
 pub fn off(r: &Rig, frames: &[([Rgb; 2], Rgb)]) -> f64 {
@@ -460,32 +456,25 @@ pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Ri
         return borrowed;
     }
     let (k, work) = prepare(frames);
-    let score = |r: &Rig, even: bool| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(&work, r, 1, [even])[0] };
-    let rough = |r: &Rig| if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, r, 0, BOTH) };
+    let score = |work: &Work, r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(work, r, level, [false])[0] };
     let base = scaled(&borrowed, k);
     let at = |w: &crate::rot::M3| turned(&base, w);
     // Every way round, 45 degrees apart; another stance only when it is clearly better.
     let still = view(0.0, 0.0, 0.0);
-    let mut best = rough(&at(&still)).map(|s| (s, still));
-    let keep = best.map(|b| b.0 * 0.9);
+    let mut best = (score(&work, &at(&still), 0), still);
+    let keep = best.0 * 0.9;
     for pitch in [-90.0, -45.0, 0.0, 45.0, 90.0] {
         for yaw in (0..8).map(|i| i as f32 * 45.0) {
             for roll in (0..8).map(|i| i as f32 * 45.0) {
                 let w = view(yaw, pitch, roll);
-                let s = rough(&at(&w));
-                for i in 0..2 {
-                    if s[i] < best[i].0.min(keep[i]) {
-                        best[i] = (s[i], w);
-                    }
+                let s = score(&work, &at(&w), 0);
+                if s < best.0.min(keep) {
+                    best = (s, w);
                 }
             }
         }
     }
-    let [plain, flat] = BOTH.map(|even| {
-        let (r, w) = settle(&base, best[even as usize].1, false, &|r| score(r, even));
-        (score(&r, even), w)
-    });
-    let w = if flat.0 < plain.0 * FLATTER { flat.1 } else { plain.1 };
+    let (_, w) = settle(&base, best.1, false, &|r| score(&work, r, 1));
     let mut r = turned(&borrowed, &w);
     for l in &mut r.lenses {
         l.turn = l.turn.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0);
@@ -513,7 +502,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
                 r.lenses[0].turn = [0.0; 3];
                 r.lenses[1].turn = [180.0, 0.0, apart];
                 let r = turned(&r, &view(yaw, pitch, roll));
-                rough.push((if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, &r, 0, BOTH) }, r));
+                rough.push((if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, &r, 0, [false, true]) }, r));
             }
         }
     }
@@ -533,7 +522,8 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
         (low, best)
     };
     let (low, mut best) = settled(false, 6);
-    let even = settled(true, 2).0 < low * FLATTER;
+    // So much closer once evened, it is in flat colours.
+    let even = settled(true, 2).0 < low * 0.5;
     if even {
         best = settled(true, 6).1;
     }
@@ -666,34 +656,18 @@ pub(crate) mod tests {
         r
     }
 
-    /// A clip in the flat colours of a log profile, dark parts lifted and bright ones held back, with
-    /// its cover in ordinary ones.
-    fn graded(rig: &Rig) -> [([Rgb; 2], Rgb); 1] {
-        let (mut fish, preview) = crate::synth::fisheye_pair(rig, 1024);
-        for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
-            *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
-        }
-        [(fish, preview)]
-    }
-
     #[test]
     fn a_clip_in_flat_colours_is_lined_up_on_a_cover_in_ordinary_ones() {
         let _lock = crate::test_lock::heavy();
         let t = true_rig();
-        let seen = graded(&t);
-        let got = fit(seed([&seen[0].0[0], &seen[0].0[1]]), &seen, &AtomicBool::new(false));
+        let (mut fish, preview) = crate::synth::fisheye_pair(&t, 1024);
+        // Dark parts lifted and bright ones held back, as a log profile does.
+        for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
+            *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
+        }
+        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)], &AtomicBool::new(false));
         for (g, t) in got.lenses.iter().zip(t.lenses) {
             assert!(apart(g, &t) < 0.3, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
-        }
-    }
-
-    #[test]
-    fn level_finds_how_the_camera_stood_in_flat_colours_too() {
-        let _lock = crate::test_lock::heavy();
-        let t = tilted(true_rig(), [25.0, -35.0, 10.0]);
-        let got = level(true_rig(), &graded(&t), &AtomicBool::new(false));
-        for (g, t) in got.lenses.iter().zip(t.lenses) {
-            assert!(apart(g, &t) < 0.5, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
         }
     }
 
