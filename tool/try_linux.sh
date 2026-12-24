@@ -30,6 +30,7 @@ grep -q "bench done" app.log
 if grep -E "panicked|No live picture" app.log; then exit 1; fi
 # Some of it is too slow to be measured without a graphics card ("engine null"), but not all.
 grep -q "engine {" app.log
-# FFmpeg may stop reading early, and that must not end the app: signal 13 is left alone.
+# FFmpeg may stop before it was given everything. Writing to it then must not end the app, so
+# signal 13 has to be ignored.
 [ $(($(sed -n 's/^SigIgn:\s*/0x/p' /proc/$app/status) & 0x1000)) -ne 0 ]
 kill $app
