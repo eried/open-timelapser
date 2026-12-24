@@ -52,6 +52,7 @@ void main() {
     final folder = Directory.systemTemp.createTempSync('otl');
     addTearDown(folder.deleteSync);
     await start(t);
+    expect(find.textContaining('or drop it here'), findsOneWidget);
     await window(t, 'drop', [folder.path]);
     expect(e.made('scan').single['folders'], [folder.path]);
     // While it looks, the next one waits.
