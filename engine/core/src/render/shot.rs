@@ -292,10 +292,16 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
     };
     let mut look = p.look.clone();
     look.warmth += cam.warmth;
+    let lean = Pose::new(0.0, 0.0, p.view.level_roll).mat();
     Shot {
         layers,
         view,
-        level: if plain { rot::IDENT } else { mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, p.view.level_roll).mat()) },
+        level: match projection {
+            // The whole of a plain photo is shown as it was taken.
+            Projection::Full if plain => rot::IDENT,
+            _ if plain => lean,
+            _ => mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &lean),
+        },
         projection,
         fov,
         look,

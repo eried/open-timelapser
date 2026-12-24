@@ -72,8 +72,11 @@ fn to_camera(c: vec3f) -> vec3f { return tip(turn(L[0].r, turn(P.level, c)), 1.0
 fn from_camera(p: vec3f) -> vec3f { return untrn(L[0].r, tip(p, -1.0)); }
 
 fn plain() -> bool { return P.span.x > 0.0; }
-// How far a direction is above the horizon.
-fn above(d: vec3f) -> f32 { return d.y - P.fx3.z * d.z; }
+// How far a direction is above the horizon. That of a plain photo is straightened with it.
+fn above(d: vec3f) -> f32 {
+  let u = select(d, untrn(P.level, d), plain());
+  return u.y - P.fx3.z * u.z;
+}
 
 fn to_uv(d: vec3f) -> vec2f {
   if (plain()) { return vec2f(0.5) + vec2f(0.5, -0.5) * d.xy / max(d.z, 1e-3) / P.span.xy; }

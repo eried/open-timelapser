@@ -367,9 +367,9 @@ class _Steady extends StatelessWidget {
               onEnd: s.settle,
             ),
         ]),
-        if (m.is360) const Divider(),
-        if (m.is360)
-          Part('Horizon', [
+        const Divider(),
+        Part('Horizon', [
+          if (m.is360) ...[
             SmallButton('Level the horizon', () => s.tool('level', 'Looking for the horizon'), icon: Icons.straighten),
             Dial(
               label: 'Lean forward or back',
@@ -383,19 +383,21 @@ class _Steady extends StatelessWidget {
               }, label: 'lp'),
               onEnd: s.settle,
             ),
-            Dial(
-              label: 'Lean left or right',
-              value: num_(m.view['level_roll']),
-              min: -20,
-              max: 20,
-              reset: 0,
-              show: _deg,
-              onChanged: (v) => s.edit({
-                'view': {'level_roll': v},
-              }, label: 'lr'),
-              onEnd: s.settle,
-            ),
-          ]),
+          ],
+          Dial(
+            label: 'Lean left or right',
+            value: num_(m.view['level_roll']),
+            min: -20,
+            max: 20,
+            reset: 0,
+            show: _deg,
+            onChanged: (v) => s.edit({
+              'view': {'level_roll': v},
+            }, label: 'lr'),
+            onEnd: s.settle,
+          ),
+          if (!m.is360) const Quiet('For a crooked tripod. Zooms in just enough to hide the corners.'),
+        ]),
         if (s.frames case final f?) ...[
           const Divider(),
           Part('Measured movement', [
