@@ -16,7 +16,19 @@ pub enum Anchor {
     /// Scenery around the horizon, ignoring the mount below.
     Outside,
     /// A drawn area, as fractions of the 360 picture. `x0 > x1` crosses the seam.
-    Area { x0: f32, y0: f32, x1: f32, y1: f32 },
+    Area {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        /// The number of the photo it was drawn on.
+        #[serde(default, skip_serializing_if = "is_first")]
+        photo: u32,
+    },
+}
+
+fn is_first(photo: &u32) -> bool {
+    *photo == 0
 }
 
 impl Anchor {
@@ -38,7 +50,7 @@ impl Anchor {
             Anchor::Ground => (-60.0..=4.0).contains(&lat),
             Anchor::Mount => lat <= -35.0,
             Anchor::Outside => (-25.0..=15.0).contains(&lat),
-            Anchor::Area { x0, y0, x1, y1 } => {
+            Anchor::Area { x0, y0, x1, y1, .. } => {
                 let x = if x0 <= x1 { (x0..=x1).contains(&u) } else { u >= x0 || u <= x1 };
                 x && (y0.min(y1)..=y0.max(y1)).contains(&v)
             }
@@ -96,10 +108,15 @@ fn pyramid(g: &Gray) -> Vec<Gray> {
 
 impl Reference {
     pub fn new(g: &Gray, anchor: &Anchor, span: Span) -> Self {
-        let levels = pyramid(g).into_iter().map(|tex| Level { pts: pick(&tex, anchor, span), tex }).collect();
+        Self::turned(g, anchor, span, &Pose::default())
+    }
+
+    /// For a photo that is turned by `pose` against the one an area was drawn on.
+    pub fn turned(g: &Gray, anchor: &Anchor, span: Span, pose: &Pose) -> Self {
+        let levels = pyramid(g).into_iter().map(|tex| Level { pts: pick(&tex, anchor, span, pose), tex }).collect();
         let far = (span != Span::Sphere).then(|| {
             let tex = tiny(g);
-            Level { pts: pick(&tex, anchor, span), tex }
+            Level { pts: pick(&tex, anchor, span, pose), tex }
         });
         Reference { span, levels, far }
     }
@@ -111,11 +128,13 @@ impl Reference {
 
     pub fn align(&self, whole: &Gray, guess: Pose) -> Match {
         let cur = pyramid(whole);
-        let coarse = &self.levels[0];
+        // The smallest one with enough to compare. Of a drawn area there may be next to nothing in it.
+        let small = self.levels.iter().position(|l| l.pts.len() >= 200).unwrap_or(2);
+        let (coarse, seen) = (&self.levels[small], &cur[small]);
         let ncc = |pts: &[Point], cur: &Gray, r: &M3| ncc(self.span, pts, cur, r);
         let mut best = guess;
-        let mut score = ncc(&coarse.pts, &cur[0], &guess.mat());
-        let zero = ncc(&coarse.pts, &cur[0], &Pose::default().mat());
+        let mut score = ncc(&coarse.pts, seen, &guess.mat());
+        let zero = ncc(&coarse.pts, seen, &Pose::default().mat());
         if zero > score {
             (best, score) = (Pose::default(), zero);
         }
@@ -136,15 +155,15 @@ impl Reference {
                     }
                 }
                 let p = Pose::of(&refine(self.span, &far.pts, &t, top.1.mat()));
-                if ncc(&coarse.pts, &cur[0], &p.mat()) > score + 0.05 {
+                if ncc(&coarse.pts, seen, &p.mat()) > score + 0.05 {
                     best = p;
                 }
             } else {
-                let step = 360.0 / cur[0].w as f32;
+                let step = 360.0 / seen.w as f32;
                 let few: Vec<Point> = coarse.pts.iter().step_by(4).map(|p| Point { d: p.d, val: p.val }).collect();
-                for i in 0..cur[0].w {
+                for i in 0..seen.w {
                     let p = Pose::new(0.0, i as f32 * step - 180.0, 0.0);
-                    let s = ncc(&few, &cur[0], &p.mat());
+                    let s = ncc(&few, seen, &p.mat());
                     if s > score + 0.05 {
                         (best, score) = (p, s);
                     }
@@ -164,8 +183,17 @@ impl Reference {
 }
 
 /// The most detailed spots, spread evenly so one bright corner cannot dominate.
-fn pick(t: &Gray, anchor: &Anchor, span: Span) -> Vec<Point> {
+fn pick(t: &Gray, anchor: &Anchor, span: Span, pose: &Pose) -> Vec<Point> {
     let cell = (t.w / 64).max(4);
+    // An area is a thing out there, so it is elsewhere on a photo that is turned.
+    let back = (matches!(anchor, Anchor::Area { .. }) && *pose != Pose::default()).then(|| crate::rot::transpose(&pose.mat()));
+    let holds = |x: usize, y: usize| {
+        let (u, v) = ((x as f32 + 0.5) / t.w as f32, (y as f32 + 0.5) / t.h as f32);
+        let Some(back) = &back else { return anchor.holds(span, u, v) };
+        let (x, y) = span.pixel(apply(back, span.dir(x as f32, y as f32, t.w, t.h)), t.w, t.h);
+        // Contrast next to the sides of a plain photo is measured with the other side mixed in.
+        (span == Span::Sphere || (0.02..=0.98).contains(&u)) && anchor.contains((x + 0.5) / t.w as f32, (y + 0.5) / t.h as f32)
+    };
     let mut out = Vec::new();
     for cy in 0..t.h / cell {
         // Cells shrink on the sphere towards the poles, so take fewer points there.
@@ -176,7 +204,7 @@ fn pick(t: &Gray, anchor: &Anchor, span: Span) -> Vec<Point> {
             let mut c: Vec<(f32, usize, usize)> = Vec::with_capacity(cell * cell);
             for y in (cy * cell).max(1)..((cy + 1) * cell).min(t.h - 1) {
                 for x in cx * cell..(cx + 1) * cell {
-                    if !anchor.holds(span, (x as f32 + 0.5) / t.w as f32, (y as f32 + 0.5) / t.h as f32) {
+                    if !holds(x, y) {
                         continue;
                     }
                     let i = y * t.w;
@@ -360,7 +388,18 @@ mod tests {
 
     #[test]
     fn area_can_cross_the_seam() {
-        let a = Anchor::Area { x0: 0.9, y0: 0.4, x1: 0.1, y1: 0.6 };
+        let a = Anchor::Area { x0: 0.9, y0: 0.4, x1: 0.1, y1: 0.6, photo: 0 };
         assert!(a.contains(0.95, 0.5) && a.contains(0.05, 0.5) && !a.contains(0.5, 0.5));
+    }
+
+    #[test]
+    fn a_later_photo_is_searched_for_the_same_things() {
+        // The box is a thing in the first photo. This one was taken after a knock.
+        let a = Anchor::Area { x0: 0.5, y0: 0.55, x1: 0.6, y1: 0.7, photo: 0 };
+        let p = Pose::new(0.0, 25.0, 0.0);
+        let r = Reference::turned(&gray(&Scene { pose: p, ..Default::default() }), &a, Span::Sphere, &p);
+        let back = crate::rot::transpose(&p.mat());
+        let on: Vec<f32> = r.levels[2].pts.iter().map(|t| crate::rot::pixel_of(apply(&back, t.d), W, W / 2).0 / W as f32).collect();
+        assert!(on.len() > 500 && on.iter().all(|x| (0.499..0.601).contains(x)), "{} {:?}", on.len(), on.first());
     }
 }

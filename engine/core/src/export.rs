@@ -86,7 +86,12 @@ fn timed<T>(to: &mut f64, f: impl FnOnce() -> T) -> T {
 }
 
 pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
-    let p = jpeg::decode(b)?;
+    rgba_held(b, size, 0)
+}
+
+/// `held` as in [`jpeg::decode_held`].
+pub fn rgba_held(b: &[u8], size: (u32, u32), held: u32) -> Result<Image> {
+    let p = jpeg::decode_held(b, held)?;
     let p = if (p.w as u32, p.h as u32) == size {
         p
     } else if (p.w as u32) < size.0 || (p.h as u32) < size.1 {
@@ -98,9 +103,9 @@ pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
 }
 
 /// The whole photo, ready to hand to the GPU.
-fn full(g: &Gpu, up: &Arc<Uploads>, f: &Path, size: (u32, u32)) -> Result<Upload> {
+fn full(g: &Gpu, up: &Arc<Uploads>, f: &Path, size: (u32, u32), held: u32) -> Result<Upload> {
     let b = std::fs::read(f).with_context(|| format!("The photo {} is gone.", f.display()))?;
-    up.fill(g, &rgba(&b, size).with_context(|| format!("The photo {} could not be read.", f.display()))?)
+    up.fill(g, &rgba_held(&b, size, held).with_context(|| format!("The photo {} could not be read.", f.display()))?)
 }
 
 pub fn preview_image(cache: &Path, i: usize, size: (u32, u32)) -> Result<Image> {
@@ -303,8 +308,8 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
                 let w = wanted.entry(i).or_default();
                 *w += 1;
                 if *w == 1 && !r.photos.has(i as u64) {
-                    let (f, g, u) = (source(&p.set, job.cache, i, true), gpu.clone(), uploads.clone());
-                    photos.start(i, move || full(&g, &u, &f, size));
+                    let (f, g, u, held) = (source(&p.set, job.cache, i, true), gpu.clone(), uploads.clone(), p.set.held(i));
+                    photos.start(i, move || full(&g, &u, &f, size, held));
                 }
             }
             for (x, y) in s.flows() {
@@ -331,7 +336,7 @@ fn write(gpu: &Arc<Gpu>, job: &Job, part: &Path, cancel: &AtomicBool, progress: 
             let img = match timed(&mut waits.photos, || photos.take(i)) {
                 Some(v) => v?,
                 // Was in the store when planned, and has been replaced since.
-                None => full(gpu, &uploads, &source(&p.set, job.cache, i, true), size)?,
+                None => full(gpu, &uploads, &source(&p.set, job.cache, i, true), size, p.set.held(i))?,
             };
             let keep: Vec<u32> = ids.iter().filter_map(|i| r.photos.layer(*i as u64)).collect();
             timed(&mut waits.upload, || {
@@ -407,7 +412,7 @@ pub(crate) mod tests {
 
     #[test]
     fn flat_is_always_plain_and_vertical_keeps_the_chosen_lens() {
-        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: vec![], interval_s: 10.0, is_360: true, fov: 0.0 };
+        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files: vec![], interval_s: 10.0, is_360: true, fov: 0.0, turned: 0 };
         for from in [Projection::Wide, Projection::Planet, Projection::Full, Projection::Flat] {
             let mut p = Project::new(set.clone());
             p.view.projection = from;

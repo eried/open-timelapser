@@ -13,6 +13,11 @@ pub struct Rgb {
 
 /// Fails on damaged or cut-off files instead of returning half a picture.
 pub fn decode(bytes: &[u8]) -> Result<Rgb> {
+    decode_held(bytes, 0)
+}
+
+/// The same for a photo that was held another way than it says, 1 to 8 as EXIF counts. 0: as it says.
+pub fn decode_held(bytes: &[u8], held: u32) -> Result<Rgb> {
     if !has_end(bytes) {
         bail!("the photo is cut off");
     }
@@ -35,7 +40,7 @@ pub fn decode(bytes: &[u8]) -> Result<Rgb> {
     if px.len() != w * h * 3 {
         bail!("the photo is incomplete");
     }
-    Ok(Rgb { w, h, px }.turned(orientation(bytes)))
+    Ok(Rgb { w, h, px }.turned(if held > 0 { held } else { orientation(bytes) }))
 }
 
 /// How the camera was held, 1 to 8 as EXIF counts. 1 is upright.
@@ -90,13 +95,18 @@ pub const EMBEDDED_HEAD: u64 = 5_000_000;
 
 /// The working preview of any photo, from the embedded picture when there is one.
 pub fn preview(b: &[u8]) -> Result<Rgb> {
+    preview_held(b, 0)
+}
+
+/// See [`decode_held`].
+pub fn preview_held(b: &[u8], held: u32) -> Result<Rgb> {
     if !has_end(b) {
         bail!("the photo is cut off");
     }
     if let Some(p) = embedded_preview(b) {
         return Ok(p);
     }
-    let full = decode(b)?;
+    let full = decode_held(b, held)?;
     let k = (PREVIEW.0 as f32 / full.w.max(full.h) as f32).min(1.0);
     let side = |v: usize| ((v as f32 * k).round() as usize).max(1);
     Ok(full.resize(side(full.w), side(full.h)))
@@ -255,6 +265,22 @@ impl Rgb {
             }
         }
         Rgb { w, h, px }
+    }
+
+    /// The average colours of `w` by `h` equal parts, with their fractions.
+    pub fn means(&self, w: usize, h: usize) -> Vec<[f32; 3]> {
+        let part = |i: usize, n: usize, of: usize| (i * of / n, ((i + 1) * of / n).max(i * of / n + 1));
+        let mean = |i: usize| {
+            let ((x0, x1), (y0, y1)) = (part(i % w, w, self.w), part(i / w, h, self.h));
+            let mut s = [0u32; 3];
+            for y in y0..y1 {
+                for p in self.px[(y * self.w + x0) * 3..(y * self.w + x1) * 3].chunks_exact(3) {
+                    (0..3).for_each(|c| s[c] += p[c] as u32);
+                }
+            }
+            s.map(|s| s as f32 / ((x1 - x0) * (y1 - y0)) as f32)
+        };
+        (0..w * h).map(mean).collect()
     }
 
     pub fn gray(&self) -> Gray {

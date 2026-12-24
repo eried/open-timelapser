@@ -35,9 +35,8 @@ fn row_lat(y: usize) -> (f32, f32) {
 }
 
 pub fn measure(p: &Rgb) -> FrameStats {
-    let small = p.resize(CELLS_X * 8, CELLS_Y * 8);
-    let c = small.resize(CELLS_X, CELLS_Y);
-    let cells: Vec<[f32; 3]> = c.px.chunks_exact(3).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
+    // On dark ground a whole step is as large as the flicker, so two decimals are kept.
+    let cells: Vec<[f32; 3]> = p.means(CELLS_X, CELLS_Y).into_iter().map(|c| c.map(|v| (v * 100.0).round() / 100.0)).collect();
     let region = |lo: f32, hi: f32| {
         let (mut s, mut n) = (0.0, 1e-6);
         for y in 0..CELLS_Y {
@@ -423,5 +422,17 @@ mod tests {
         let (flicker, trend) = light_steps(&s, &used, &LightRecipe { trend: Trend::Level, ..Default::default() });
         assert_eq!((flicker.len(), trend.len()), (40, 40));
         assert!(flicker[0] < 0.85);
+    }
+
+    /// A night without a moon: the ground is at about 8 of 255, less than the noise.
+    #[test]
+    fn faint_flicker_on_dark_ground_is_evened_out() {
+        let light = |i: usize| 0.085 * (0.97 + 0.005 * (i * 7919 % 13) as f32);
+        let s: Vec<FrameStats> = (0..30).map(|i| measure(&frame(&Scene { light: light(i), noise: 3.0, seed: i as u32, ..Default::default() }, 1280, 640))).collect();
+        assert!((6.0..10.0).contains(&s[0].ground), "{}", s[0].ground);
+        let g = gains(&s, &all(30), LightPreset::Starlight, 1.0);
+        let flicker = |f: &dyn Fn(usize) -> f32| (1..30).map(|i| (f(i) / f(i - 1) - 1.0).abs()).sum::<f32>() / 29.0 * 100.0;
+        let (before, after) = (flicker(&light), flicker(&|i| light(i) * g[i][1]));
+        assert!(before > 1.5 && after < 0.8, "{before:.1}% became {after:.1}%");
     }
 }

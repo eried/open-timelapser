@@ -171,7 +171,7 @@ pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicB
     let _ = std::fs::remove_file(&part);
     maker(fa, fb, t, &part, stop)?;
     // The in-betweener does not look at how the camera was held.
-    let held = jpeg::orientation(&std::fs::read(fa)?);
+    let held = if set.turned > 0 && !cfg!(target_os = "android") { set.turned } else { jpeg::orientation(&std::fs::read(fa)?) };
     if held > 1 {
         let p = jpeg::decode(&std::fs::read(&part)?)?.turned(held);
         std::fs::write(&part, jpeg::encode(&p.px, p.w, p.h, 95)?)?;
@@ -197,7 +197,7 @@ pub(crate) mod tests {
     }
 
     fn set(files: Vec<FileInfo>) -> SetInfo {
-        SetInfo { id: "s".into(), camera: String::new(), stamp: String::new(), files, interval_s: 5.0, is_360: true, fov: 0.0 }
+        SetInfo { id: "s".into(), camera: String::new(), stamp: String::new(), files, interval_s: 5.0, is_360: true, fov: 0.0, turned: 0 }
     }
 
     /// Mixes the two photos by `t`, as a stand-in for the network.

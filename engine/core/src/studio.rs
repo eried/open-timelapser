@@ -1,13 +1,14 @@
 //! One running app: the open project, background work, and the commands the screens send.
 //! Commands and answers are JSON, so every platform uses the same small interface.
 
-use crate::align::Anchor;
+use crate::align::{Anchor, Match, WEAK};
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
 use crate::project::{History, Key, Project, Sample, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
+use crate::rot::Pose;
 use crate::timeline::{speed_at, Camera, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
 use crate::{analyze, tools};
@@ -16,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -259,14 +260,14 @@ impl Inner {
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
                 self.strips.lock().unwrap().0.clear();
-                let nothing = |me: &Arc<Inner>| me.emit(json!({"event": "sets", "sets": [], "clips": []}));
+                let nothing = |me: &Arc<Inner>| me.emit(json!({"event": "sets", "sets": [], "clips": [], "others": {}}));
                 self.work(nothing, move |me| {
-                    let s = catalog::scan(&dirs);
+                    let (s, others) = catalog::look(&dirs);
                     let list: Vec<Value> = s.iter().map(|s| me.set_model(s)).collect();
                     let clips: Vec<Value> = catalog::clips(&dirs).iter().filter_map(|p| me.clip_model(p)).collect();
                     me.find_again(&s);
                     *me.sets.lock().unwrap() = s;
-                    me.emit(json!({"event": "sets", "sets": list, "clips": clips}));
+                    me.emit(json!({"event": "sets", "sets": list, "clips": clips, "others": others}));
                 });
             }
             "import_video" => {
@@ -377,7 +378,7 @@ impl Inner {
                     let at = home.join(&set.id).join("project.json");
                     let mut p = match Project::saved(&at).then(|| Project::load(&at)) {
                         // An edit from before goes on with the photos just found, not with its own copies.
-                        Some(Ok(p)) => p.found_at(set),
+                        Some(Ok(p)) => p.found_at(set.files.into_iter().map(|f| f.path).collect()),
                         Some(Err(e)) if e.to_string() == crate::project::DAMAGED => {
                             // Kept beside the new one, as somebody may still get something out of it.
                             let _ = std::fs::rename(&at, at.with_extension("damaged"));
@@ -637,7 +638,7 @@ impl Inner {
         let n = set.files.len();
         for i in (0..8).map(|k| k * n.saturating_sub(1) / 7) {
             // What the list of projects shows. Not worth a word when it fails.
-            let _ = ingest::prepare(&set.files[i], &dir.join("cache"), i, None);
+            let _ = ingest::prepare(&set, &dir.join("cache"), i, None);
         }
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         Project::new(set).save(&dir.join("project.json"))
@@ -665,20 +666,22 @@ impl Inner {
     /// same names and sizes, moved to another folder or on a drive with another letter.
     fn find_again(&self, sets: &[SetInfo]) {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        // The photos count, and not their set: those were not always put together as they are now.
+        let mut found = HashMap::new();
+        for f in sets.iter().flat_map(|s| &s.files) {
+            found.entry((f.path.file_name(), f.size)).or_insert(&f.path);
+        }
         let mut any = false;
-        let known: Vec<PathBuf> = std::fs::read_dir(self.root.join("projects")).map_or(vec![], |d| d.flatten().map(|e| e.path()).collect());
-        let of = |s: &SetInfo, d: &Path| {
-            let rest = d.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(&s.id));
-            rest.is_some_and(|r| r.is_empty() || r.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok()))
-        };
-        for (s, dir) in sets.iter().flat_map(|s| known.iter().filter(move |d| of(s, d)).map(move |d| (s, d))) {
-            let at = dir.join("project.json");
-            let open = self.lock().as_ref().is_some_and(|o| o.dir == *dir);
+        for d in std::fs::read_dir(self.root.join("projects")).into_iter().flatten().flatten().filter(|_| !found.is_empty()) {
+            let (dir, at) = (d.path(), d.path().join("project.json"));
+            let open = self.lock().as_ref().is_some_and(|o| o.dir == dir);
             let Some(p) = (!open && Project::saved(&at)).then(|| Project::load(&at).ok()).flatten() else { continue };
-            if !p.set.files[0].path.exists() {
+            let now: Option<Vec<PathBuf>> = p.set.files.iter().map(|f| found.get(&(f.path.file_name(), f.size)).map(|p| p.to_path_buf())).collect();
+            // A look at a drive that is not there can take long, so it comes last.
+            if let Some(now) = now.filter(|_| p.set.files.first().is_some_and(|f| !f.path.exists())) {
                 // Copying that was cut short goes on from there.
                 let to = p.copying_to.clone();
-                any |= Project { copying_to: to, ..p.found_at(s.clone()) }.save(&at).is_ok();
+                any |= Project { copying_to: to, ..p.found_at(now) }.save(&at).is_ok();
             }
         }
         if any {
@@ -844,12 +847,28 @@ impl Inner {
             }
         };
         let mut told: Option<Instant> = None;
+        let first = !dir.join("cache").join("analysis.json").exists();
+        // How one photo was turned when last told.
+        let mut turned: Option<(usize, Pose)> = None;
         let a = ingest::run_copying(set, &dir.join("cache"), card.then_some(&copy as ingest::Copier), cancel, &mut |s| {
             let Step::Ready { done, total, analysis } = s;
             if done < total && told.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
                 return;
             }
-            if self.mine(cancel, |o| o.analysis = Arc::new(analysis.clone())).is_some() {
+            let now = |i: usize| Some((i, analysis.matches.get(i).copied()??.pose));
+            let taken = self.mine(cancel, |o| {
+                // At the end the width of the photos may be known, and turns are counted from their middle. What was
+                // framed until then goes along.
+                if analysis.fov > 0.0 && o.history.now.set.fov != analysis.fov {
+                    o.history.set_width(analysis.fov);
+                }
+                if let Some(((_, was), (_, is))) = turned.and_then(|t| Some((t, now(t.0)?))).filter(|(was, is)| was != is) {
+                    o.history.recount(was, is);
+                }
+                turned = (0..analysis.matches.len()).find_map(now);
+                o.analysis = Arc::new(analysis.clone());
+            });
+            if taken.is_some() {
                 let _ = self.refresh(told.is_none());
                 told = Some(Instant::now());
                 self.emit(json!({"event": "progress", "done": done, "total": total}));
@@ -865,16 +884,22 @@ impl Inner {
                 }
             }
         }
-        self.mine(cancel, |o| {
+        // Photos that were developed again are found by their new size from now on.
+        copies.files.iter_mut().zip(&a.sizes).for_each(|(f, size)| f.size = *size);
+        let loose = first && a.matches.iter().all(Option::is_none) && a.stats.iter().any(|s| s.ok);
+        let steady = self.mine(cancel, |o| {
             o.analysis = Arc::new(a);
-            if card {
+            if card || copies.files != set.files {
+                copies.fov = o.history.now.set.fov;
                 o.history.relink(&Arc::new(copies));
             }
-            if o.analysis.fov > 0.0 && o.history.now.set.fov != o.analysis.fov {
-                o.history.set_width(o.analysis.fov);
-            }
+            o.history.read();
             o.unsaved = true;
+            o.history.now.align.on
         });
+        if loose && steady == Some(true) {
+            self.emit(json!({"event": "trouble", "message": "There is too little detail in these photos to line them up, so they are not steadied."}));
+        }
         Ok(())
     }
 
@@ -998,7 +1023,9 @@ impl Inner {
         let file = cache.join(format!("match-{:x}.json", crc32fast::hash(&serde_json::to_vec(want)?)));
         let current = || self.mine(cancel, |o| o.anchor == *want && o.history.now.align.on).unwrap_or(false);
         let n = a.stats.len();
-        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n);
+        // One that fits only itself holds nothing in place.
+        let holds = |m: &Vec<Option<Match>>| m.iter().flatten().filter(|m| m.conf >= WEAK).count() > 1;
+        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<_>>(&b).ok()).filter(|m| m.len() == n && holds(m));
         let m = match known {
             Some(m) => m,
             None => {
@@ -1018,6 +1045,13 @@ impl Inner {
                     return Ok(());
                 }
                 let m = r?;
+                if !holds(&m) {
+                    // The photos stay lined up as they were, and this is not tried again at the next edit.
+                    self.emit(json!({"event": "aligning", "done": n, "total": n}));
+                    let what = if matches!(want, Anchor::Area { .. }) { "There is too little detail in this area to hold on to. Draw a larger one." } else { "There is too little detail there to hold on to. The photos stay lined up as they were." };
+                    self.emit(json!({"event": "trouble", "message": what}));
+                    return Ok(());
+                }
                 std::fs::write(&file, serde_json::to_vec(&m)?)?;
                 m
             }

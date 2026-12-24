@@ -1102,6 +1102,8 @@ fn a_video_is_imported_as_a_set() {
     assert!(f["message"].as_str().unwrap().contains("could not be opened"), "{f}");
 }
 
+mod finding;
+
 fn osv_at(dir: &Path, name: &str, frames: u32, preview: bool) -> PathBuf {
     // Started 2026-09-24 20:06:39 UTC, 5 s a photo.
     let created = crate::catalog::days_from_civil(2026, 9, 24) as u64 * 86400 + 20 * 3600 + 6 * 60 + 39 + crate::osv::FROM_1904;

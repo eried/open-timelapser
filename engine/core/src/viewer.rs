@@ -1,6 +1,6 @@
 //! The live preview: its own thread that plays, scrubs, records moves and draws.
 
-use crate::export::{motion, preview_image, rgba};
+use crate::export::{motion, preview_image, rgba_held};
 use crate::flow::Flow;
 use crate::ingest::Analysis;
 use crate::overlay;
@@ -755,8 +755,8 @@ impl Painter {
             for i in miss {
                 let key = (1, i, 0);
                 if !self.broken.contains(&key) && self.loading.insert(key) {
-                    let path = crate::export::source(&c.project.set, &c.cache, i, true);
-                    self.start(move |turn, g, u| Done::Full(turn, i, std::fs::read(&path).map_err(Into::into).and_then(|b| rgba(&b, size)).and_then(|p| u.fill(g, &p))));
+                    let (path, held) = (crate::export::source(&c.project.set, &c.cache, i, true), c.project.set.held(i));
+                    self.start(move |turn, g, u| Done::Full(turn, i, std::fs::read(&path).map_err(Into::into).and_then(|b| rgba_held(&b, size, held)).and_then(|p| u.fill(g, &p))));
                 }
             }
         }
