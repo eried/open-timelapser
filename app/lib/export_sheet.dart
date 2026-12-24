@@ -2,27 +2,46 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import 'device.dart';
 import 'editor.dart' show asShot, shapeOf;
 import 'engine.dart';
+import 'main.dart' show saveSettings;
 import 'media_note.dart';
 import 'session.dart';
 import 'style.dart';
+
+/// What was chosen last, remembered for next time: the short side, pictures a second, the folder
+/// (empty is the usual one), and also the raw video: the whole 360, without framing or camera moves.
+int exportShort = 1080, exportFps = 30;
+String exportTo = '';
+bool exportRaw = false;
 
 /// Where videos go unless the user picks another place.
 String defaultFolder() {
   if (Platform.environment['OTL_EXPORTS'] case final set? when set.isNotEmpty) return set;
   if (phoneMovies.isNotEmpty) return phoneMovies;
-  final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+  final env = Platform.environment;
+  if (videosFolder(env) case final known?) return known;
+  final home = env['USERPROFILE'] ?? env['HOME'];
   if (home == null) return Directory.systemTemp.path;
   for (final name in const ['Videos', 'Movies']) {
     final v = Directory('$home${Platform.pathSeparator}$name');
     if (v.existsSync()) return v.path;
   }
   return home;
+}
+
+/// How many times larger a video with [long] pixels on its longer side is than what the photos
+/// show there. The view is [fov] degrees wide on that side; the photos have [pixels] for [sees]
+/// degrees, all around or on a flat picture.
+double enlarged(int long, double fov, double pixels, double sees, {required bool round}) {
+  double half(double deg) => math.tan(deg.clamp(1, 170) * math.pi / 360);
+  final each = long / 2 / half(fov);
+  return each / (round ? pixels / sees * 180 / math.pi : pixels / 2 / half(sees));
 }
 
 class ExportSheet extends StatefulWidget {
@@ -33,24 +52,67 @@ class ExportSheet extends StatefulWidget {
 }
 
 class _ExportSheetState extends State<ExportSheet> {
-  static int _short = 1080;
-  static String? _folder;
-
-  /// Also the raw video: the whole 360, without framing or camera moves.
-  static bool _raw = false;
+  // A folder chosen before may be gone, or on a drive that is not there.
+  late String _folder = exportTo.isNotEmpty && Directory(exportTo).existsSync() ? exportTo : defaultFolder();
   Session get s => widget.s;
+
+  /// What the engine last said about the size of the videos, and what it was asked.
+  Json? _size;
+  String? _asked;
+
+  /// The picture saved here last or why it was not, and whether one is being saved.
+  String? _picture, _trouble;
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _folder ??= defaultFolder();
     // Results of an earlier export are old news.
     if (!s.export.value.running) s.export.value = const ExportState();
   }
 
+  /// Changes a choice, which stays for next time.
+  void _choice(VoidCallback f) {
+    setState(f);
+    saveSettings();
+  }
+
   Future<void> _pick() async {
     final d = await pickFolder(button: 'Save here', from: _folder);
-    if (d != null && mounted) setState(() => _folder = d);
+    if (d != null && mounted) _choice(() => _folder = exportTo = d);
+  }
+
+  /// How large the videos will be, and what is free where they go. An engine that can't say is
+  /// not waited for.
+  Json? _sizeOf(List<Object> items) {
+    final m = s.model!;
+    final ask = '$items $_folder ${m.duration} ${m.from} ${m.to}';
+    if (ask != _asked) {
+      _asked = ask;
+      try {
+        _size = s.engine.call('export_size', {'presets': items, 'folder': _folder}) as Json?;
+      } on EngineError {
+        _size = null;
+      }
+    }
+    return _size;
+  }
+
+  /// Saves the picture at the playhead. A phone keeps pictures apart from videos.
+  Future<void> _save(int w, int h) async {
+    setState(() {
+      _saving = true;
+      _picture = _trouble = null;
+    });
+    final to = phonePictures.isEmpty || _folder != phoneMovies ? _folder : File(phonePictures).parent.path;
+    try {
+      final r = await s.engine.callSlow('save_picture', {'w': w, 'h': h, 'folder': to}) as Json;
+      _picture = r['path'] as String;
+      if (Platform.isAndroid) await madeVideo(_picture!);
+    } on EngineError catch (e) {
+      _trouble = e.message;
+    }
+    if (mounted) setState(() => _saving = false);
   }
 
   @override
@@ -83,7 +145,7 @@ class _ExportSheetState extends State<ExportSheet> {
     if (m == null) return const SizedBox();
     final shape = shapeOf(m);
     final full = shape == 'Full 360';
-    final (w, h) = sizeFor(shape, num_(m.view['aspect'], 9 / 16), _short);
+    final (w, h) = sizeFor(shape, num_(m.view['aspect'], 9 / 16), exportShort);
     final name = switch (shape) {
       'Tiny planet' => 'planet',
       'Wide lens' => 'wide',
@@ -92,10 +154,18 @@ class _ExportSheetState extends State<ExportSheet> {
     };
     // The video as framed, and if wanted the raw one: everything set here but the
     // framing, the camera moves and the clock, to reframe in another app.
+    final rate = {if (exportFps != 30) 'fps': exportFps};
+    final whole = rate.isEmpty ? 'full360' : {'preset': 'full360', ...rate};
     final items = <Object>[
-      if (full) 'full360' else {'preset': shape == 'Tiny planet' ? 'planet' : 'vertical', 'w': w, 'h': h, 'name': name},
-      if (!full && _raw && m.is360) 'full360',
+      if (full) whole else {'preset': shape == 'Tiny planet' ? 'planet' : 'vertical', 'w': w, 'h': h, 'name': name, ...rate},
+      if (!full && exportRaw && m.is360) whole,
     ];
+    final size = _sizeOf(items);
+    final (bytes, free) = (num_(size?['bytes']), size?['free'] as num?);
+    final fits = free == null || bytes <= free;
+    // Zoomed in on the photos, a larger video gets no sharper.
+    final soft = m.view['projection'] == 'flat' && enlarged(math.max(w, h), s.status.value.fov, num_(m.set[m.is360 || m.photoAspect >= 1 ? 'width' : 'height']), m.is360 ? 360 : m.photoFov, round: m.is360) > 1.5;
+    final (pw, ph) = full ? ((m.set['width'] as num).round(), (m.set['height'] as num).round()) : (w, h);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -104,25 +174,33 @@ class _ExportSheetState extends State<ExportSheet> {
         Quiet('${clock(m.duration)} long, photos ${m.from + 1} to ${m.to}.'),
         const SizedBox(height: 12),
         if (full)
-          Quiet(onPhone ? 'The whole 360, as large as this phone can save it, for reframing in another app.' : 'The whole 360 at the photos\' own size, for reframing in DJI Studio or another app.')
+          Quiet('The whole 360, ${onPhone ? 'as large as this phone can save it' : 'at the photos\' own size'}. Without framing, camera moves or clock.')
         else ...[
           const Text('Size', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 6),
-          Choice<int>(_shorts, _short, (v) => setState(() => _short = v)),
+          Choice<int>(_shorts, exportShort, (v) => _choice(() => exportShort = v)),
+          if (soft) const Quiet('The photos are not this sharp at this zoom.'),
+        ],
+        const SizedBox(height: 10),
+        const Text('Pictures a second', style: TextStyle(fontSize: 13)),
+        const SizedBox(height: 6),
+        Choice<int>(const {30: '30', 60: '60'}, exportFps, (v) => _choice(() => exportFps = v)),
+        if (!full) ...[
           if (m.is360) ...[
             const SizedBox(height: 6),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
               dense: true,
-              value: _raw,
-              onChanged: (v) => setState(() => _raw = v!),
+              value: exportRaw,
+              onChanged: (v) => _choice(() => exportRaw = v!),
               title: const Text('Also the raw 360 video', style: TextStyle(fontSize: 14)),
               subtitle: Text('Everything set here, but no framing, camera moves or clock. To reframe in DJI Studio or another app.', style: quiet),
             ),
           ],
         ],
         const SizedBox(height: 8),
+        if (bytes > 0) Text(fits ? 'About ${_big(bytes)}' : '${_big(bytes)}, and ${_big(free)} is free', style: fits ? quiet : quiet.copyWith(color: Tone.brake)),
         Row(
           children: [
             Expanded(
@@ -132,18 +210,45 @@ class _ExportSheetState extends State<ExportSheet> {
           ],
         ),
         MediaNote(s, onReady: () => setState(() {})),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        if (_picture case final at?)
+          Row(
+            children: [
+              Icon(Icons.check_circle_outline, size: 18, color: Tone.aurora),
+              const SizedBox(width: 10),
+              Expanded(child: Text(at.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13.5), overflow: TextOverflow.ellipsis)),
+              if (!onPhone) TextButton(onPressed: () => showVideo(at), child: const Text('Show file')),
+            ],
+          ),
+        if (_trouble case final why?) Text(why, style: TextStyle(color: Tone.brake, fontSize: 13)),
+        const SizedBox(height: 12),
+        // Beside each other where there is room.
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 4,
           children: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-            const SizedBox(width: 8),
-            FilledButton(onPressed: mediaMissing(s) == null ? () => s.startExport(items, _folder!) : null, child: Text(items.length > 1 ? 'Export ${items.length} videos' : 'Export video')),
+            Tooltip(
+              message: 'The picture at the playhead, at this size',
+              child: TextButton(onPressed: _saving ? null : () => _save(pw, ph), child: Text(_saving ? 'Saving the picture' : 'Save this picture')),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: mediaMissing(s) == null && fits ? () => s.startExport(items, _folder) : null,
+                  child: Text(items.length > 1 ? 'Export ${items.length} videos' : 'Export video'),
+                ),
+              ],
+            ),
           ],
         ),
       ],
     );
   }
+
+  static String _big(num bytes) => bytes < 1e9 ? '${(bytes / 1e6).ceil()} MB' : '${(bytes / 1e9).toStringAsFixed(1)} GB';
 
   Widget _progress(BuildContext context, ExportState e) {
     final left = e.left.round();
@@ -155,7 +260,7 @@ class _ExportSheetState extends State<ExportSheet> {
           e.running
               ? 'Exporting'
               : e.failed.isNotEmpty
-              ? 'Not everything worked'
+              ? (e.done.isEmpty ? 'The export failed' : 'Not everything worked')
               : e.cancelled
               ? 'Export cancelled'
               : 'Export ready',
@@ -179,16 +284,15 @@ class _ExportSheetState extends State<ExportSheet> {
             child: Text(f, style: TextStyle(color: Tone.brake, fontSize: 13)),
           ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
           children: [
             if (e.running) ...[
               TextButton(onPressed: () => s.run('export_cancel'), child: const Text('Cancel export')),
-              const SizedBox(width: 8),
               FilledButton.tonal(onPressed: () => Navigator.pop(context), child: const Text('Keep editing')),
             ] else ...[
               TextButton(onPressed: () => s.export.value = const ExportState(), child: const Text('Export another')),
-              const SizedBox(width: 8),
               FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
             ],
           ],
@@ -224,6 +328,9 @@ class _DoneState extends State<_Done> {
   @override
   Widget build(BuildContext context) {
     final path = r['path'] as String;
+    final poor = [for (final n in r['poor'] as List? ?? const []) n as int];
+    final many = poor.length > 1;
+    final size = r['w'] == null ? '' : '${r['w']} x ${r['h']}${num_(r['fps'], 30) > 31 ? ', ${num_(r['fps']).round()} a second' : ''}, ';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -235,7 +342,16 @@ class _DoneState extends State<_Done> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(path.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 13.5)),
-                Text('${num_(r['seconds']).toStringAsFixed(1)} s, ${(num_(r['bytes']) / 1e6).toStringAsFixed(0)} MB, made in ${num_(r['took']).round()} s', style: quiet),
+                Text('$size${num_(r['seconds']).toStringAsFixed(1)} s, ${(num_(r['bytes']) / 1e6).toStringAsFixed(0)} MB, made in ${num_(r['took']).round()} s', style: quiet),
+                if (poor.isNotEmpty)
+                  Text(
+                    '${!many
+                        ? 'Photo ${poor.first}'
+                        : poor.length < 5
+                        ? 'Photos ${poor.take(poor.length - 1).join(', ')} and ${poor.last}'
+                        : '${poor.length} photos'} could not be read in full, so ${many ? 'their small previews are' : 'its small preview is'} used.',
+                    style: quiet.copyWith(color: Tone.lamp),
+                  ),
               ],
             ),
           ),

@@ -203,7 +203,7 @@ void main() {
     await tapIt(find.text('Export video'));
     await wait(1500);
     await snap('exporting');
-    await until('the export from its sheet', () => find.text('Export ready').evaluate().isNotEmpty || find.text('Not everything worked').evaluate().isNotEmpty, seconds: 600);
+    await until('the export from its sheet', () => find.text('Export ready').evaluate().isNotEmpty || find.text('The export failed').evaluate().isNotEmpty, seconds: 600);
     expect(find.text('Export ready'), findsOneWidget);
     await until('the gallery', () => find.text('Share').evaluate().isNotEmpty, seconds: 20);
     await snap('export-ready');
