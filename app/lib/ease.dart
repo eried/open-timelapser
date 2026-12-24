@@ -8,10 +8,17 @@ import 'package:material_ui/material_ui.dart';
 import 'style.dart';
 
 /// For the Timing lane. Null follows the lane's default.
-const eases = <String?, String>{null: 'Lane default', 'smooth': 'Smooth curve', 'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Block', 'hold': 'Jump'};
+const eases = <String?, String>{null: 'Lane default', 'smooth': 'Smooth curve', ..._shared};
 
 /// For keyframes of the framing.
-const keyEases = <String?, String>{null: 'Smooth curve', 'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Stay, then move', 'hold': 'Stay, then cut'};
+const keyEases = <String?, String>{null: 'Smooth curve', 'through': 'Glide through', ..._shared};
+const _shared = {'linear': 'Straight', 'in': 'Slow start', 'out': 'Slow end', 'block': 'Stay, then glide', 'hold': 'Stay, then jump'};
+
+/// Extra turns that can be chosen on the way to the next keyframe, which has [now] already.
+Map<int, String> turnsBeside(int now) => {if (now != 1) 1: 'Once around, right', if (now != -1) -1: 'Once around, left', if (now != 0) 0: 'No extra turn'};
+
+/// The icon for turning so many times around.
+IconData turnIcon(int turns) => turns == 0 ? Icons.block : (turns > 0 ? Icons.rotate_right : Icons.rotate_left);
 
 /// How far along the value is, 0 to 1, for a share of the way.
 double easeAt(String? ease, double x) => switch (ease) {
@@ -20,6 +27,8 @@ double easeAt(String? ease, double x) => switch (ease) {
   'out' => 1 - math.pow(1 - x, 3).toDouble(),
   'block' => x < 0.55 ? 0 : _smooth((x - 0.55) / 0.45),
   'hold' => x < 0.7 ? 0 : 1,
+  // Does not come to rest at its ends.
+  'through' => x + math.sin(x * 2 * math.pi) * 0.13,
   _ => _smooth(x),
 };
 double _smooth(double x) => x * x * (3 - 2 * x);

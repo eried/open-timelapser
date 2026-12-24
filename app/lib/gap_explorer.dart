@@ -6,10 +6,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
+import 'panels.dart' show gapNames;
 import 'session.dart';
 import 'style.dart';
-
-const _names = {'blend': 'Fade', 'motion': 'Motion', 'ai': 'AI'};
 
 class GapExplorer extends StatefulWidget {
   const GapExplorer(this.s, this.gap, {super.key});
@@ -45,7 +44,7 @@ class _GapExplorerState extends State<GapExplorer> {
       final r = await widget.s.engine.callSlow('gap_look', {'at': widget.gap['at'], 'k': _k, 'w': w, 'h': h}) as Json;
       _files = Map<String, String>.from(r['files'] as Map);
       final why = r['ai_problem'];
-      _problem = why == null ? null : 'The AI picture could not be made, so only Fade and Motion are shown. $why';
+      _problem = why == null ? null : 'The AI picture could not be made, so only ${gapNames['blend']} and ${gapNames['motion']} are shown. $why';
       _detail = r['ai_detail'] as String?;
     } on EngineError catch (e) {
       _problem = e.message;
@@ -70,7 +69,7 @@ class _GapExplorerState extends State<GapExplorer> {
   Widget build(BuildContext context) {
     final (a, n) = ((widget.gap['at'] as int) + 1, widget.gap['len'] as int);
     final ways = [
-      for (final k in _names.keys)
+      for (final k in gapNames.keys)
         if (_files.containsKey(k) || (_files.isEmpty && k != 'ai')) k,
     ];
     return Dialog(
@@ -128,7 +127,7 @@ class _GapExplorerState extends State<GapExplorer> {
       key: ValueKey('pick-$k'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(inUse ? '${_names[k]}  (in use)' : _names[k]!, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        Text(inUse ? '${gapNames[k]}  (in use)' : gapNames[k]!, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         const SizedBox(height: 6),
         ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 420),

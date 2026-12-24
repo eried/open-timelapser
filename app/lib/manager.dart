@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'device.dart';
 import 'engine.dart';
 import 'gap_explorer.dart';
-import 'panels.dart' show AiProgress, reasonOf;
+import 'panels.dart' show AiProgress, gapNames, reasonOf;
 import 'session.dart';
 import 'style.dart';
 
@@ -373,15 +373,11 @@ class _PhotoManagerState extends State<PhotoManager> {
 
   Widget _gaps(Model m, List<Json> gaps) {
     if (gaps.isEmpty) return const Center(child: Quiet('No gaps: every photo in the section is used.'));
-    final auto = switch (m.edit['gap'] ?? (m.ai ? 'ai' : m.raw['gap_auto'])) {
-      'ai' => 'AI',
-      'motion' => 'motion',
-      _ => 'fade',
-    };
+    final auto = gapNames[m.edit['gap'] ?? (m.ai ? 'ai' : m.raw['gap_auto'])] ?? gapNames['blend'];
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        Quiet('Where photos were left out. Automatic fills up to 3 missing photos by $auto, and skips longer gaps. Change the default in the Photos panel.'),
+        Quiet('Where photos were left out. Auto fills up to 3 missing photos ($auto) and skips longer gaps.'),
         AiProgress(s),
         const SizedBox(height: 8),
         for (final g in gaps)
@@ -409,7 +405,13 @@ class _PhotoManagerState extends State<PhotoManager> {
                   ],
                 ),
                 Choice<String?>(
-                  {null: 'Automatic', 'blend': 'Fade', 'motion': 'Motion', if (m.ai) 'ai': 'AI', 'hold': 'Hold', 'close': 'Skip'},
+                  {
+                    null: 'Auto',
+                    for (final e in gapNames.entries)
+                      if (e.key != 'ai' || m.ai) e.key: e.value,
+                    'hold': 'Hold',
+                    'close': 'Skip',
+                  },
                   g['how'] as String?,
                   (v) => s.edit({
                     'gaps': {'${g['at']}': v},

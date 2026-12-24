@@ -10,17 +10,7 @@ import 'ease.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
-import 'timing_editor.dart' show NumberField;
-
-/// Where in [list] the playhead stands, the nearest within half a photo, or -1.
-int atPlayhead(List<Json> list, double photo) {
-  var (best, far) = (-1, 0.5);
-  for (final (i, p) in list.indexed) {
-    final d = (num_(p['f']) - photo).abs();
-    if (d <= far) (best, far) = (i, d);
-  }
-  return best;
-}
+import 'timing_editor.dart' show atPlayhead, laneSpeed;
 
 /// The point of the Timing lane at the playhead.
 class PointCard extends StatelessWidget {
@@ -49,12 +39,9 @@ class PointCard extends StatelessWidget {
       says: (p) => times(num_(p['speed'], 1)),
       add: () {
         final f = s.status.value.photo.roundToDouble().clamp(m.from.toDouble(), m.to - 1.0);
-        // It starts at the speed the curve has there, so adding it changes nothing yet.
-        final c = s.curves?.speed;
-        final v = c == null || c.isEmpty ? 1.0 : c[(f / math.max(1, m.count - 1) * (c.length - 1)).round().clamp(0, c.length - 1)];
         save([
           ...list,
-          {'f': f, 'speed': v.clamp(0.05, 20.0)},
+          {'f': f, 'speed': laneSpeed(s, f)},
         ]);
         s.seekPhoto(f);
       },
@@ -90,12 +77,13 @@ class KeyCard extends StatefulWidget {
 class _KeyCardState extends State<KeyCard> {
   /// Which part of the view the slider changes.
   String _part = 'yaw';
-  static String _deg(double v) => '${v.toStringAsFixed(1)}°';
-  static final _parts = <String, (String, double, double, String Function(double))>{
+  static const _deg = Unit('°', digits: 1);
+  static const _parts = <String, (String, double, double, Unit)>{
     'yaw': ('Sideways', -180, 180, _deg),
     'pitch': ('Up, down', -90, 90, _deg),
     'roll': ('Tilt', -180, 180, _deg),
-    'zoom': ('Zoom', -3, 3, (v) => times(exp2(v))),
+    'zoom': ('Zoom', -3, 3, Unit('x', digits: 2, power: true)),
+    'warmth': ('Warmth', -1, 1, Unit('', of: 100)),
   };
 
   @override
@@ -112,11 +100,11 @@ class _KeyCardState extends State<KeyCard> {
         save(l);
         s.settle();
       },
-      says: (k) => '${_deg(num_(k['yaw']))}, ${_deg(num_(k['pitch']))}',
+      says: (k) => '${_deg.text(num_(k['yaw']))}, ${_deg.text(num_(k['pitch']))}',
       add: () => s.run('key_here'),
-      here: ('Use this view', Icons.center_focus_strong_outlined),
+      here: ('Update keyframe', Icons.center_focus_strong_outlined),
       below: (i) {
-        final (label, min, max, show) = _parts[_part]!;
+        final (label, min, max, unit) = _parts[_part]!;
         return Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Column(
@@ -129,7 +117,7 @@ class _KeyCardState extends State<KeyCard> {
                 min: min,
                 max: max,
                 reset: 0,
-                show: show,
+                unit: unit,
                 onChanged: (v) => save([...list]..[i] = {...list[i], _part: v}),
                 onEnd: s.settle,
               ),
@@ -139,33 +127,6 @@ class _KeyCardState extends State<KeyCard> {
       },
     );
   }
-}
-
-/// Asks for a number in a small window. Null when it is left.
-Future<double?> askNumber(BuildContext context, String title, double now, {int digits = 0, String? suffix}) {
-  final text = now.toStringAsFixed(digits);
-  final c = TextEditingController(text: text)..selection = TextSelection(baseOffset: 0, extentOffset: text.length);
-  return showDialog<double>(
-    context: context,
-    builder: (d) {
-      void done() => Navigator.pop(d, double.tryParse(c.text.replaceAll(',', '.')));
-      return AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: c,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: NumberField.only,
-          decoration: InputDecoration(suffixText: suffix),
-          onSubmitted: (_) => done(),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
-          FilledButton(onPressed: done, child: const Text('Set')),
-        ],
-      );
-    },
-  );
 }
 
 class _Card extends StatefulWidget {
@@ -268,6 +229,8 @@ class _CardState extends State<_Card> {
 
   Widget _which(int i, bool here) => Combo<int>(
     tip: 'Go to another ${widget.name}',
+    // Between two of them, the one that counts is on, but the playhead is not there.
+    again: true,
     label: Text('${i + 1}/${list.length}', style: digitsAt13.copyWith(color: here ? Tone.lamp : null)),
     lines: [
       for (final (k, p) in list.indexed) (value: k, child: Text('${k + 1}.  photo ${num_(p['f']).round() + 1},  ${widget.says(p)}'), on: k == i),
@@ -313,13 +276,27 @@ class _CardState extends State<_Card> {
   Widget _ramp(int i) {
     final last = i == list.length - 1;
     final now = list[i]['ease'] as String?;
-    return Combo<(String?,)>(
+    // Only a keyframe can also turn around on the way.
+    final turns = widget.eases == keyEases && !last ? num_(list[i]['turns']).round() : null;
+    void set(String k, Object? v) {
+      final p = {...list[i]};
+      v == null ? p.remove(k) : p[k] = v;
+      widget.save([...list]..[i] = p);
+    }
+
+    return Combo<(String?, int?)>(
       tip: last ? 'The last one counts to the end' : 'How it gets to the next one',
-      label: EaseIcon(now, last: last, color: last ? null : Tone.snow),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          EaseIcon(now, last: last, color: last ? null : Tone.snow),
+          if (turns != null && turns != 0) Icon(turnIcon(turns), size: 16, color: Tone.lamp),
+        ],
+      ),
       lines: [
         for (final e in widget.eases.entries)
           (
-            value: (e.key,),
+            value: (e.key, null),
             child: Row(
               children: [
                 EaseIcon(e.key, color: e.key == now ? Tone.lamp : null),
@@ -329,14 +306,21 @@ class _CardState extends State<_Card> {
             ),
             on: e.key == now,
           ),
+        if (turns != null)
+          for (final e in turnsBeside(turns).entries)
+            (
+              value: (null, e.key),
+              child: Row(
+                children: [
+                  SizedBox(width: 20, child: Icon(turnIcon(e.key), size: 17, color: Tone.fog)),
+                  const SizedBox(width: 10),
+                  Text(e.value),
+                ],
+              ),
+              on: false,
+            ),
       ],
-      onPicked: last
-          ? null
-          : (v) {
-              final p = {...list[i]};
-              v.$1 == null ? p.remove('ease') : p['ease'] = v.$1;
-              widget.save([...list]..[i] = p);
-            },
+      onPicked: last ? null : (v) => v.$2 == null ? set('ease', v.$1) : set('turns', v.$2 == 0 ? null : v.$2),
     );
   }
 }

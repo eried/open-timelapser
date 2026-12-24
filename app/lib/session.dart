@@ -141,8 +141,15 @@ class Frames {
 }
 
 class Curves {
-  Curves(Json j) : yaw = Frames._col(j['yaw']), pitch = Frames._col(j['pitch']), fov = Frames._col(j['fov']), speed = Frames._col(j['speed']);
-  final Float32List yaw, pitch, fov, speed;
+  Curves(Json j)
+    : yaw = Frames._col(j['yaw']),
+      pitch = Frames._col(j['pitch']),
+      fov = Frames._col(j['fov']),
+      speed = Frames._col(j['speed']),
+      track = Frames._col(j['track'] ?? j['speed']);
+
+  /// The whole speed, and what the Timing lane alone makes of it.
+  final Float32List yaw, pitch, fov, speed, track;
 }
 
 /// AI pictures being made in the background.
@@ -307,6 +314,7 @@ class Session extends ChangeNotifier {
           selectedTake = model?.takes.lastOrNull?.id;
         }
       case 'tool':
+        helping.remove(e['name']);
         working = null;
         if (e['message'] != null) notice.value = e['message'] as String;
       case 'trouble':
@@ -453,6 +461,7 @@ class Session extends ChangeNotifier {
       return;
     }
     unsaved.value = null;
+    helping.clear();
     outlining.value = false;
     model = null;
     frames = null;
@@ -637,12 +646,18 @@ class Session extends ChangeNotifier {
     return f == null || i >= f.used.length || f.used[i];
   }
 
+  /// Helpers at work now. Each does one thing at a time.
+  final helping = <String>{};
+
   void tool(String name, String doing, [Json args = const {}]) {
+    // Another song may be chosen while one is read.
+    if (!helping.add(name) && args.isEmpty) return;
     working = doing;
     notifyListeners();
     if (run('tool', {'name': name, ...args}) == null) {
       // Started, or refused with a notice already shown.
       if (notice.value != null) {
+        helping.remove(name);
         working = null;
         notifyListeners();
       }
