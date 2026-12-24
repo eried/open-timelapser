@@ -67,12 +67,16 @@ void main() {
       }
     }
     if (find.byTooltip('Stop comparing').evaluate().isNotEmpty) await tapIt(find.byTooltip('Stop comparing'));
-    await tapIt(find.descendant(of: find.byType(Editor), matching: find.byIcon(PanelKind.photos.icon)).last);
-    final exact = find.byTooltip('Exact values');
-    for (var i = 0; i < exact.evaluate().length; i++) {
-      await tapIt(find.byTooltip('Exact values').at(i));
+    // The windows with every point. They are there once the project has some.
+    for (final (k, button) in [(PanelKind.move, 'Edit all'), (PanelKind.speed, 'Edit the points')]) {
+      await tapIt(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+      if (find.text(button).evaluate().isEmpty) {
+        stdout.writeln('No picture of "$button": this project has no points there.');
+        continue;
+      }
+      await tapIt(find.text(button));
       await wait(800);
-      await snap('exact-$i');
+      await snap('points-${k.name}');
       await tapIt(find.text('Done').last);
       await wait(500);
     }
