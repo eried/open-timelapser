@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -139,7 +140,11 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
   Uint8List? _pic;
   String? _trouble;
   bool _gone = false;
-  Timer? _again;
+
+  /// Another phone steers now. This one comes back only when asked to, or both would go on
+  /// throwing each other out.
+  bool _taken = false;
+  Timer? _again, _silence;
   double _scale = 1;
   DateTime? _pressed;
 
@@ -158,9 +163,12 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // The move ends here, not at the end of the video.
+    if (_recording) _say(const {'record': false});
     _gone = true;
     WidgetsBinding.instance.removeObserver(this);
     _again?.cancel();
+    _silence?.cancel();
     _hold?.cancel();
     _ws?.close();
     super.dispose();
@@ -173,16 +181,19 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
   }
 
   Future<void> _link() async {
+    WebSocket? ws;
     try {
-      final ws = await (widget.connect ?? (u) => WebSocket.connect('$u').timeout(const Duration(seconds: 6)))(widget.address.socket);
+      ws = await (widget.connect ?? (u) => WebSocket.connect('$u').timeout(const Duration(seconds: 6)))(widget.address.socket);
       if (_gone) {
         await ws.close();
         return;
       }
       _ws = ws;
       setState(() => _trouble = null);
+      _heard();
       await for (final m in ws) {
-        if (_gone) return;
+        if (_gone || _ws != ws) return;
+        _heard();
         if (m is String) {
           setState(() => _now = jsonDecode(m) as Json);
         } else if (m is List<int>) {
@@ -197,10 +208,44 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
         return;
       }
     }
+    if (_ws == ws) _lost(ws?.closeCode);
+  }
+
+  /// A computer that sleeps says no goodbye. One that is there tells how it goes every two seconds.
+  void _heard() {
+    _silence?.cancel();
+    _silence = Timer(const Duration(seconds: 6), _lost);
+  }
+
+  void _lost([int? code]) {
     if (_gone) return;
+    _silence?.cancel();
+    final old = _ws;
     _ws = null;
-    setState(() => _trouble = 'The computer does not answer. Check that both are on the same network. Trying again.');
-    _again = Timer(const Duration(seconds: 2), _link);
+    old?.close();
+    setState(() {
+      _taken = code == 4000;
+      _trouble = _taken ? 'Another phone took over.' : 'The computer does not answer. Check that both are on the same network. Trying again.';
+    });
+    if (!_taken) _again = Timer(const Duration(seconds: 2), _link);
+  }
+
+  void _back() {
+    setState(() {
+      _taken = false;
+      _trouble = null;
+      _now = const {};
+    });
+    _link();
+  }
+
+  /// The longer side of the picture as it is fitted into this room. A finger moves in parts of
+  /// it, so the spot under it stays there.
+  double _long(Size room) {
+    final shape = num_(_now['aspect']);
+    if (shape <= 0) return room.longestSide;
+    final wide = math.min(room.width, room.height * shape);
+    return math.max(wide, wide / shape);
   }
 
   void _say(Json o) {
@@ -228,14 +273,14 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final open = _now['open'] == true;
+    final open = _trouble == null && _now['open'] == true;
     final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
     final picture = LayoutBuilder(
       builder: (context, c) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onScaleStart: (_) => _scale = 1,
         onScaleUpdate: (d) {
-          final long = c.biggest.longestSide;
+          final long = _long(c.biggest);
           _say({
             'drag': [d.focalPointDelta.dx / long, d.focalPointDelta.dy / long],
             if (d.scale != _scale) 'zoom': d.scale / _scale,
@@ -243,13 +288,19 @@ class _ControllerState extends State<Controller> with WidgetsBindingObserver {
           _scale = d.scale;
         },
         child: Center(
-          child: _trouble != null || !open || _pic == null
+          child: !open || _pic == null
               ? Padding(
                   padding: const EdgeInsets.all(28),
-                  child: Text(
-                    _trouble ?? (_now.isEmpty ? 'Connecting' : 'Open a timelapse on the computer.'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Tone.fog, fontSize: 15),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _trouble ?? (_now.isEmpty ? 'Connecting' : 'Open a timelapse on the computer.'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Tone.fog, fontSize: 15),
+                      ),
+                      if (_taken) ...[const SizedBox(height: 16), FilledButton(onPressed: _back, child: const Text('Steer from here'))],
+                    ],
                   ),
                 )
               : Image.memory(_pic!, gaplessPlayback: true, fit: BoxFit.contain, width: c.maxWidth, height: c.maxHeight, semanticLabel: 'Live picture'),
