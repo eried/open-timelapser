@@ -14,7 +14,7 @@ jobs:
   build:
     # The oldest there is, so the app also runs on older systems.
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     permissions:
       contents: write
     steps:
@@ -25,7 +25,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libudev-dev libasound2-dev ffmpeg desktop-file-utils xvfb mesa-vulkan-drivers libvulkan1 imagemagick x11-utils
+          sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libudev-dev libasound2-dev ffmpeg desktop-file-utils xvfb mesa-vulkan-drivers libvulkan1
           rustup toolchain install 1.93.0 --profile minimal
           rustup default 1.93.0
           git clone --quiet --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
@@ -37,7 +37,10 @@ jobs:
       # Those that draw a lot need a graphics card, so they run at home.
       - name: Engine tests
         working-directory: engine
-        run: cargo test --release --locked -p otl-core -- ffmpeg video_in opus
+        env:
+          OTL_NEEDS: ffmpeg,rife
+          OTL_RIFE: ${{ github.workspace }}/third_party/rife/linux/rife-ncnn-vulkan
+        run: cargo test --release --locked -p otl-core -- ffmpeg video_in opus real_rife
 
       - name: App tests
         working-directory: app
@@ -47,18 +50,45 @@ jobs:
         run: |
           sh tool/package_linux.sh --build
           desktop-file-validate packaging/linux/opentimelapser.desktop
+          dpkg-deb -c out/linux/*.deb > files.txt
+          grep licences.txt files.txt
+          dpkg-deb -x out/linux/*.deb unpacked
+          readelf -S unpacked/usr/lib/opentimelapser/lib/libotl.so > parts.txt
+          ! grep debug_info parts.txt
 
-      - name: The installed app opens
+      # Forty photos cut from the README's picture, each a little further to the right.
+      - name: A video of photos
         run: |
-          sudo apt-get install -y -q ./out/linux/*.deb
-          Xvfb :9 -screen 0 1600x1000x24 &
-          sleep 2
-          DISPLAY=:9 opentimelapser > app.log 2>&1 &
-          sleep 25
-          cat app.log
-          DISPLAY=:9 xwininfo -root -tree | grep "Open Timelapser"
-          DISPLAY=:9 import -window root window.png
-          kill -0 $!
+          mkdir photos made
+          ffmpeg -v error -loop 1 -i docs/main.jpg -vf "crop=1350:900:5*(n+1):40" -frames:v 40 -q:v 3 photos/IMG_20260101_200000_00_%03d.jpg
+          for i in $(seq 40); do touch -d "@$((1767290400 + i * 10))" "photos/IMG_20260101_200000_00_$(printf %03d "$i").jpg"; done
+          (cd engine && cargo build --release --locked -p otl-cli)
+          otl=engine/target/release/otl
+          "$otl" scan photos
+          "$otl" export photos 20260101 cache flat made/flat.mp4
+          "$otl" export photos 20260101 cache vertical made/vertical.mp4
+          echo "{\"pace\": {\"length\": 8.0}, \"music\": {\"path\": \"$PWD/engine/core/testdata/tone.opus\"}}" > edit.json
+          "$otl" export photos 20260101 cache flat made/song.mp4 edit.json
+          # Pictures and sound are both there from beginning to end.
+          for part in v a; do
+            long=$(ffprobe -v error -select_streams "$part:0" -show_entries stream=duration -of csv=p=0 made/song.mp4)
+            echo "$part: $long s"
+            awk "BEGIN { exit !($long > 7.8 && $long < 8.2) }"
+          done
+
+      # On systems that have nothing but the .deb and what it brings along.
+      - name: The installed app opens and plays photos
+        run: |
+          for system in ubuntu:22.04 debian:12 ubuntu:rolling; do
+            echo "::group::$system"
+            docker run --rm -v "$PWD:/w" "$system" sh /w/tool/try_linux.sh
+            echo "::endgroup::"
+          done
+
+      - name: Too old a system is told so
+        run: |
+          docker run --rm -v "$PWD:/w" ubuntu:20.04 sh -c 'apt-get update -q > /dev/null; apt-get install -s /w/out/linux/*.deb' > old.txt 2>&1 && { echo "It would install."; exit 1; }
+          grep "Depends: libc6" old.txt
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -66,7 +96,8 @@ jobs:
           name: linux
           path: |
             out/linux/*
-            window.png
+            window-*.png
+            made/*
 
       - name: Into the draft release
         if: github.ref_type == 'tag'

@@ -51,6 +51,15 @@ jobs:
         run: |
           cargo test --release --locked -p otl-core -- mac:: video_in opus
 
+      # Only to know, because GitHub's Macs have no real graphics card.
+      - name: The AI program makes a picture
+        continue-on-error: true
+        working-directory: engine
+        env:
+          OTL_NEEDS: rife
+          OTL_RIFE: ${{ github.workspace }}/third_party/rife/macos/rife-ncnn-vulkan
+        run: cargo test --release --locked -p otl-core --lib -- real_rife
+
       - name: App tests
         working-directory: app
         run: flutter test
@@ -84,6 +93,7 @@ jobs:
           sh tool/build_macos.sh
           app="app/build/macos/Build/Products/Release/Open Timelapser.app"
           lipo -info "$app/Contents/Frameworks/libotl.dylib" "$app/Contents/MacOS/Open Timelapser" "$app/Contents/Resources/rife/rife-ncnn-vulkan"
+          ls "$app/Contents/Resources/licences.txt"
 
       # Forty photos cut from the README's picture, each a little further to the right.
       - name: A video of photos
