@@ -479,8 +479,15 @@ impl Inner {
                 if g.is_none() {
                     *g = Some(Remote::start(Arc::new(Link(Arc::downgrade(self))), self.viewer.tap.clone())?);
                 }
-                let r = g.as_ref().unwrap();
-                return Ok(json!({"url": r.url, "qr": r.qr()}));
+                let ways = g.as_ref().unwrap().ways();
+                let Some(first) = ways.first() else {
+                    // Nobody can come, so the door is closed again.
+                    *g = None;
+                    bail!("This computer is not on a network. Connect it to the one your phone is on.");
+                };
+                let mut answer = json!(first);
+                answer["ways"] = json!(ways);
+                return Ok(answer);
             }
             "remote" => {
                 let r = self.remote.lock().unwrap().take();
@@ -1696,11 +1703,11 @@ impl Desk for Link {
     }
 
     fn told(&self) -> Told {
-        let none = Told { open: false, playing: false, recording: false, aim: false, rate: 1.0, t: 0.0, duration: 0.0 };
+        let none = Told { open: false, playing: false, recording: false, aim: false, rate: 1.0, t: 0.0, duration: 0.0, aspect: 0.0 };
         let Some(i) = self.0.upgrade() else { return none };
         let s = i.viewer.status();
         let aim = i.steer.lock().unwrap().aim;
-        Told { open: s.duration > 0.0, playing: s.playing, recording: s.recording, aim, rate: s.rate, t: s.t as f32, duration: s.duration as f32 }
+        Told { open: s.duration > 0.0, playing: s.playing, recording: s.recording, aim, rate: s.rate, t: s.t as f32, duration: s.duration as f32, ..none }
     }
 
     fn linked(&self, on: bool) {
