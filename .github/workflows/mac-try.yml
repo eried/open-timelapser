@@ -6,18 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: |
-          sw_vers; sysctl -n machdep.cpu.brand_string
-          sed 's/GetCurrent() + 60;/GetCurrent() + 15;/' engine/core/src/mac/media.m > "$RUNNER_TEMP/media.m"
-          clang -O2 -fobjc-arc -I "$RUNNER_TEMP" tool/probe/writer.m -o "$RUNNER_TEMP/probe" -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreMedia -framework CoreVideo
-          for i in 1 2 3 4 5; do echo "##### $i"; "$RUNNER_TEMP/probe"; done
   test:
     strategy:
       fail-fast: false
