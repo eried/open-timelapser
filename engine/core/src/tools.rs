@@ -10,6 +10,7 @@ use crate::timeline::Timeline;
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const STRIP_W: usize = 1600;
 
@@ -71,14 +72,14 @@ fn columns(tl: &Timeline, section: [u32; 2]) -> Result<Vec<usize>> {
 }
 
 /// Runs `column` for every photo in the strip and lays the results side by side.
-fn lay(cache: &Path, cols: &[usize], h: usize, name: fn(&Path, usize) -> PathBuf, column: impl Fn(usize, &Rgb, usize) -> Vec<[u8; 3]> + Sync) -> Rgb {
+fn lay(cache: &Path, cols: &[usize], h: usize, quit: &AtomicBool, name: fn(&Path, usize) -> PathBuf, column: impl Fn(usize, &Rgb, usize) -> Vec<[u8; 3]> + Sync) -> Rgb {
     let groups: Vec<&[usize]> = cols.chunk_by(|a, b| a == b).collect();
     let mut starts = vec![0];
     groups.iter().for_each(|g| starts.push(starts.last().unwrap() + g.len()));
     let parts: Vec<Vec<Vec<[u8; 3]>>> = groups
         .par_iter()
         .zip(&starts)
-        .map(|(g, x)| match std::fs::read(name(cache, g[0])).ok().and_then(|b| jpeg::decode(&b).ok()) {
+        .map(|(g, x)| match small(&name(cache, g[0]), quit) {
             Some(p) => (0..g.len()).map(|k| column(g[0], &p, x + k)).collect(),
             None => vec![vec![[0; 3]; h]; g.len()],
         })
@@ -86,6 +87,14 @@ fn lay(cache: &Path, cols: &[usize], h: usize, name: fn(&Path, usize) -> PathBuf
     let all: Vec<&Vec<[u8; 3]>> = parts.iter().flatten().collect();
     let px = (0..h).flat_map(|y| all.iter().flat_map(move |c| c[y])).collect();
     Rgb { w: cols.len(), h, px }
+}
+
+/// A picture from the cache, or none when it can't be read or the app is closing.
+fn small(at: &Path, quit: &AtomicBool) -> Option<Rgb> {
+    if quit.load(Ordering::Relaxed) {
+        return None;
+    }
+    std::fs::read(at).ok().and_then(|b| jpeg::decode(&b).ok())
 }
 
 /// Rows of the sky strip, from straight up to just below the horizon.
@@ -101,14 +110,14 @@ pub struct SkyDome {
     lines: std::collections::HashMap<usize, Vec<[u8; 3]>>,
 }
 
-pub fn sky_dome(cache: &Path, tl: &Timeline, section: [u32; 2]) -> Result<SkyDome> {
+pub fn sky_dome(cache: &Path, tl: &Timeline, section: [u32; 2], quit: &AtomicBool) -> Result<SkyDome> {
     let cols = columns(tl, section)?;
     let mut unique = cols.clone();
     unique.dedup();
     let lines = unique
         .par_iter()
         .map(|&i| {
-            let px = match std::fs::read(ingest::thumb_path(cache, i)).ok().and_then(|b| jpeg::decode(&b).ok()) {
+            let px = match small(&ingest::thumb_path(cache, i), quit) {
                 Some(p) => {
                     let m = tl.poses[i].mat();
                     let step = 360.0 / DOME_D as f32;
@@ -177,15 +186,15 @@ pub fn sky_from(d: &SkyDome, at: f32) -> Rgb {
 
 /// The sky strip in one go, for when it is needed once.
 pub fn sky_strip(cache: &Path, tl: &Timeline, section: [u32; 2], at: f32) -> Result<Rgb> {
-    Ok(sky_from(&sky_dome(cache, tl, section)?, at))
+    Ok(sky_from(&sky_dome(cache, tl, section, &AtomicBool::new(false))?, at))
 }
 
 /// One picture in which every column comes from a later photo.
-pub fn time_slice(cache: &Path, tl: &Timeline, section: [u32; 2], yaw: f32) -> Result<Rgb> {
+pub fn time_slice(cache: &Path, tl: &Timeline, section: [u32; 2], yaw: f32, quit: &AtomicBool) -> Result<Rgb> {
     const H: usize = 800;
     let cols = columns(tl, section)?;
     let v = crate::rot::view(if tl.span == Span::Sphere { yaw } else { 0.0 }, 0.0, 0.0);
-    Ok(lay(cache, &cols, H, ingest::preview_path, |i, p, x| {
+    Ok(lay(cache, &cols, H, quit, ingest::preview_path, |i, p, x| {
         let m = tl.poses[i].mat();
         (0..H).map(|y| pick(p, tl.span, apply(&m, apply(&v, tl.span.dir(x as f32, y as f32, STRIP_W, H))))).collect()
     }))

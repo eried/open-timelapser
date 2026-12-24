@@ -10,6 +10,7 @@ pub mod export;
 pub mod flow;
 pub mod ingest;
 pub mod jpeg;
+pub mod log;
 pub mod lut;
 pub mod mp4tags;
 mod opus;

@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
@@ -199,6 +199,19 @@ impl Studio {
 
     pub fn viewer(&self) -> &Viewer {
         &self.0.viewer
+    }
+
+    /// Asks all that takes long to end, because the app is closing. Commands that wait for it come
+    /// back soon after.
+    pub fn hush(&self) {
+        let i = &self.0;
+        i.quit.store(true, Ordering::Relaxed);
+        i.ai.lock().unwrap_or_else(|e| e.into_inner()).stop.store(true, Ordering::Relaxed);
+        for work in [&i.export, &i.importing] {
+            if let Some(stop) = work.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Uses this in-betweener instead of the one found at start, or none.
@@ -1385,6 +1398,12 @@ impl Inner {
         }
     }
 
+    /// An error once the app is closing.
+    fn go_on(&self) -> Result<()> {
+        anyhow::ensure!(!self.quit.load(Ordering::Relaxed), "The app is closing.");
+        Ok(())
+    }
+
     /// One gap seen each way it can be filled, `k` of the way across it. Changes nothing.
     fn gap_look(&self, v: &Value) -> Result<Value> {
         let (at, k, w, h): (usize, f32, u32, u32) = (arg(v, "at")?, arg(v, "k")?, arg(v, "w")?, arg(v, "h")?);
@@ -1404,6 +1423,7 @@ impl Inner {
         let gpu = self.gpu()?;
         use crate::project::GapChoice as G;
         for (name, how) in [("blend", G::Blend), ("motion", G::Motion), ("ai", G::Ai)] {
+            self.go_on()?;
             p.gaps.insert(at as u32, how);
             if how == G::Ai {
                 let Some(maker) = &maker else { continue };
@@ -1415,7 +1435,15 @@ impl Inner {
                     if self.ai.lock().unwrap().failed.contains(&id) {
                         bail!("It did not work before.");
                     }
-                    let _one = self.making.lock().unwrap();
+                    // Waits for a picture being made in the background, but not past the end of the app.
+                    let _one = loop {
+                        match self.making.try_lock() {
+                            Ok(g) => break g,
+                            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                            Err(_) => self.go_on()?,
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    };
                     if crate::ai::ready_in(&cache)(id) { Ok(()) } else { crate::ai::make(maker, &cache, &p.set, id, &self.quit) }
                 });
                 if let Err(e) = r {
@@ -1489,13 +1517,13 @@ impl Inner {
                 let key = crate::render::shot::hash(&(&cache, section, &tl.used, &tl.poses));
                 let mut g = self.dome.lock().unwrap();
                 if g.as_ref().is_none_or(|(k, _)| *k != key) {
-                    *g = Some((key, Arc::new(tools::sky_dome(&cache, &tl, section)?)));
+                    *g = Some((key, Arc::new(tools::sky_dome(&cache, &tl, section, &self.quit)?)));
                 }
                 let d = g.as_ref().unwrap().1.clone();
                 drop(g);
                 tools::sky_from(&d, at)
             }
-            "slice" => tools::time_slice(&cache, &tl, section, at)?,
+            "slice" => tools::time_slice(&cache, &tl, section, at, &self.quit)?,
             _ => bail!("unknown picture {kind}"),
         };
         let f = cache.join(format!("{kind}-{:x}.jpg", crate::render::shot::hash(&(at.to_bits(), section, &tl.used, &tl.poses))));
