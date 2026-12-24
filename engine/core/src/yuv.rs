@@ -189,6 +189,10 @@ mod tests {
         for (signal, hdr, want) in [(0.0, Hdr::Hlg, 0), (0.25, Hdr::Hlg, 61), (0.5, Hdr::Hlg, 137), (0.75, Hdr::Hlg, 238), (0.9, Hdr::Hlg, 251), (1.0, Hdr::Hlg, 255), (0.0, Hdr::Pq, 0), (0.508, Hdr::Pq, 186), (0.5807, Hdr::Pq, 238), (0.752, Hdr::Pq, 255)] {
             near(seen([signal; 3], hdr), [want; 3], 2);
         }
+        // Phones may give it in 8 bits.
+        let l = Layout { deep: false, stride: 4, ..Layout::packed(4, 2, false, Hdr::Hlg) };
+        let px = [vec![126u8; 8], vec![128; 4]].concat();
+        near(colours::<3>(&px, &l).unwrap()[..3].try_into().unwrap(), [138; 3], 2);
     }
 
     #[test]

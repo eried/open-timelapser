@@ -640,8 +640,8 @@ impl Reader {
             unsafe { c::AMediaFormat_setInt32(f.0, cs(k).as_ptr(), v) };
         }
         let (turn, hdr) = (f.int("rotation-degrees").unwrap_or(0), f.hdr());
-        // 10-bit video comes out as 8-bit where the phone can do that itself. HDR would show steps.
-        for colour in if hdr.is_some() { [P010, FLEXIBLE] } else { [FLEXIBLE, P010] } {
+        // 10-bit video comes out as 8-bit where the phone can do that itself.
+        for colour in [FLEXIBLE, P010] {
             unsafe { c::AMediaFormat_setInt32(f.0, cs("color-format").as_ptr(), colour) };
             match Coder::begin(unsafe { c::AMediaCodec_createDecoderByType(mime.as_ptr()) }, f, 0) {
                 Ok(coder) => return Ok(Reader { coder, from, out: None, fed: false, ended: false, n: 0, info, turn, hdr }),
