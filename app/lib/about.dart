@@ -2,17 +2,31 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'device.dart';
 import 'engine.dart';
+import 'main.dart' show libraryFolder;
 import 'session.dart';
 import 'style.dart';
 import 'version.dart';
 
 const _project = 'https://github.com/eried/open-timelapser';
+
+/// What helps with a report: the version, the computer, and the end of what was written down
+/// when something went wrong.
+String reportOf(String computer, File log) {
+  var lines = const <String>[];
+  try {
+    lines = log.readAsLinesSync();
+  } on FileSystemException {
+    // Nothing went wrong yet.
+  }
+  return ['Open Timelapser $appVersion', computer, if (lines.isNotEmpty) '', ...lines.skip(math.max(0, lines.length - 30))].join('\n');
+}
 
 class AboutWindow extends StatefulWidget {
   const AboutWindow(this.s, {super.key});
@@ -42,7 +56,7 @@ class _AboutWindowState extends State<AboutWindow> {
   }();
 
   void _copy() {
-    Clipboard.setData(ClipboardData(text: 'Open Timelapser $appVersion\n$_computer'));
+    Clipboard.setData(ClipboardData(text: reportOf(_computer, File('${libraryFolder()}${Platform.pathSeparator}log.txt'))));
     setState(() => _copied = true);
   }
 

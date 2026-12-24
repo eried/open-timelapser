@@ -440,9 +440,16 @@ void main() {
       await changed(t);
       expect(find.text('Position'), findsOneWidget);
       expect(find.text('Font'), findsOneWidget);
-      expect(find.textContaining('drag the boxes on the picture'), findsOneWidget);
+      expect(find.textContaining('the boxes on the picture'), findsOneWidget);
       expect(find.byTooltip('Drag to move the place'), findsOneWidget);
       expect(find.byTooltip('Drag to move the clock'), findsNothing);
+      // Information is written in that font too.
+      (e.edit['fx'] as Map)
+        ..['place'] = ''
+        ..['info'] = ['photo'];
+      await changed(t);
+      expect(find.text('Position'), findsNothing);
+      expect(find.text('Font'), findsOneWidget);
     });
 
     testWidgets('the moon goes along when the clock gets another corner', (t) async {

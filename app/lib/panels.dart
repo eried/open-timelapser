@@ -129,7 +129,7 @@ class _Review extends StatelessWidget {
               child: Wrap(
                 spacing: 8,
                 children: [
-                  SmallButton('Leave all to review out', () => s.run('exclude_review')),
+                  SmallButton('Leave all out', () => s.run('exclude_review')),
                   SmallButton(
                     'Keep all',
                     () => s.edit({
@@ -1896,6 +1896,8 @@ class _OverlayState extends State<_Overlay> {
     final moonAt = (fx['moon_at'] as String?) ?? 'bottom_left', clockAt = (fx['clock_at'] as String?) ?? 'bottom_left';
     // The moon goes with them while both are meant for the same spot.
     final together = words && fx['moon_xy'] == null && moonAt == clockAt;
+    final info = (fx['info'] as List?)?.isNotEmpty == true;
+    final font = _FontRow(s, '${fx['clock_font'] ?? ''}');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1935,7 +1937,7 @@ class _OverlayState extends State<_Overlay> {
             const SizedBox(height: 4),
             Choice<String>(spots, fx['clock_xy'] != null ? '' : clockAt, (v) => set({'clock_at': v, 'clock_xy': null, if (together) 'moon_at': v})),
             const SizedBox(height: 6),
-            _FontRow(s, '${fx['clock_font'] ?? ''}'),
+            font,
           ],
           const SizedBox(height: 4),
           Toggle('Moon phase', moon, (v) => set({'moon': v})),
@@ -1959,7 +1961,9 @@ class _OverlayState extends State<_Overlay> {
           ],
           const SizedBox(height: 8),
           _InfoPart(s, widget.m),
-          if (words || moon || (fx['info'] as List?)?.isNotEmpty == true) const Quiet('While this panel is open, drag the boxes on the picture to move them, and their corner to resize.'),
+          // The same font, and otherwise no way to change it.
+          if (info && !words) font,
+          if (words || moon || info) const Quiet('Drag the boxes on the picture to move them, or their corner to resize.'),
         ]),
       ],
     );
@@ -2655,7 +2659,7 @@ class _CompareState extends State<_Compare> {
               ],
             ),
           ],
-          if (mode == 'split' || mode == 'difference') SmallButton('Compare with the photo here', () => s.setCompare({...how, 'with': s.status.value.photo.round()})),
+          if (mode == 'split' || mode == 'difference') SmallButton('Use the photo here', () => s.setCompare({...how, 'with': s.status.value.photo.round()})),
           if (mode == 'difference')
             Dial(label: 'Make differences stronger', value: num_(how['boost']), min: 1, max: 16, reset: 4, unit: const Unit('x', digits: 1), onChanged: (v) => s.setCompare({...how, 'boost': v})),
         ]),
@@ -2673,8 +2677,8 @@ class _CompareState extends State<_Compare> {
             _PictureStrip(s, _file!),
             Quiet(
               _kind == 'sky'
-                  ? '${widget.m.is360 ? 'Straight up at the top.' : 'The top of the photos at the top.'} Click to go there.'
-                  : 'Where the preview looks. Click to go there.',
+                  ? '${widget.m.is360 ? 'Straight up at the top.' : 'The top of the photos at the top.'} ${onPhone ? 'Tap' : 'Click'} to go there.'
+                  : 'Where the preview looks. ${onPhone ? 'Tap' : 'Click'} to go there.',
             ),
           ],
           if (_kind == 'sky' && widget.m.is360)

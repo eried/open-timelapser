@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:opentimelapser/about.dart';
 import 'package:opentimelapser/device.dart';
 import 'package:opentimelapser/ease.dart';
 import 'package:opentimelapser/export_sheet.dart';
@@ -18,6 +19,16 @@ void main() {
   test('the version shown is the one the packages are named after', () {
     final spec = File('pubspec.yaml').readAsStringSync();
     expect(RegExp(r'^version:\s*([^+\s]+)', multiLine: true).firstMatch(spec)?[1], appVersion);
+  });
+
+  test('details for a report end with what went wrong last', () {
+    final dir = Directory.systemTemp.createTempSync('otl-log');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final log = File('${dir.path}/log.txt');
+    expect(reportOf('A system\nA card', log), 'Open Timelapser $appVersion\nA system\nA card');
+    log.writeAsStringSync([for (var i = 1; i <= 100; i++) 'line $i'].join('\n'));
+    final lines = reportOf('A system', log).split('\n');
+    expect((lines.length, lines[3], lines.last), (33, 'line 71', 'line 100'));
   });
 
   test('choices are written down and come back', () {
