@@ -530,7 +530,7 @@ pub(crate) mod tests {
                 .arg(&p)
                 .status();
             if !made.is_ok_and(|s| s.success()) {
-                return eprintln!("no ffmpeg here");
+                return crate::missing("ffmpeg");
             }
             if layout == "5.1" {
                 assert!(load(&p).err().unwrap().to_string().contains("two channels"));

@@ -1,0 +1,519 @@
+{
+  "version": 1,
+  "name": "First night",
+  "set": {
+    "id": "20260101_200000-1a2b3c4d",
+    "camera": "Insta360 X5",
+    "stamp": "20260101_200000",
+    "files": [
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_001.jpg",
+        "size": 9000000,
+        "time_ms": 1767297600000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_002.jpg",
+        "size": 9000001,
+        "time_ms": 1767297610000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_003.jpg",
+        "size": 9000002,
+        "time_ms": 1767297620000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_004.jpg",
+        "size": 9000003,
+        "time_ms": 1767297630000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_005.jpg",
+        "size": 9000004,
+        "time_ms": 1767297640000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_006.jpg",
+        "size": 9000005,
+        "time_ms": 1767297650000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_007.jpg",
+        "size": 9000006,
+        "time_ms": 1767297660000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_008.jpg",
+        "size": 9000007,
+        "time_ms": 1767297670000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_009.jpg",
+        "size": 9000008,
+        "time_ms": 1767297680000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_010.jpg",
+        "size": 9000009,
+        "time_ms": 1767297690000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_011.jpg",
+        "size": 9000010,
+        "time_ms": 1767297700000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_012.jpg",
+        "size": 9000011,
+        "time_ms": 1767297710000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_013.jpg",
+        "size": 9000012,
+        "time_ms": 1767297720000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_014.jpg",
+        "size": 9000013,
+        "time_ms": 1767297730000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_015.jpg",
+        "size": 9000014,
+        "time_ms": 1767297740000,
+        "width": 11904,
+        "height": 5952
+      },
+      {
+        "path": "/photos/night/IMG_20260101_200000_00_016.jpg",
+        "size": 9000015,
+        "time_ms": 1767297750000,
+        "width": 11904,
+        "height": 5952
+      }
+    ],
+    "interval_s": 10.0,
+    "is_360": true,
+    "fov": 0.0
+  },
+  "decisions": {
+    "3": false,
+    "9": true
+  },
+  "threshold": 0.2,
+  "align": {
+    "on": true,
+    "mode": "jumps",
+    "anchor": {
+      "kind": "area",
+      "x0": 0.9,
+      "y0": 0.5,
+      "x1": 0.1,
+      "y1": 0.75
+    },
+    "strength": 0.8,
+    "axes": [
+      1.0,
+      0.5,
+      0.0
+    ]
+  },
+  "light": {
+    "preset": "custom",
+    "strength": 0.7,
+    "custom": {
+      "from": -45.0,
+      "to": 5.0,
+      "window": 6,
+      "trend": "follow",
+      "follow": 20.0,
+      "limit": 3.0,
+      "colour": false
+    }
+  },
+  "gap": "motion",
+  "gaps": {
+    "3": "ai",
+    "7": "close"
+  },
+  "smooth": [
+    {
+      "from": 10,
+      "to": 13,
+      "per": 3
+    }
+  ],
+  "blend": "flow",
+  "section": [
+    1,
+    15
+  ],
+  "pace": {
+    "length": 6.5
+  },
+  "speed": {
+    "enabled": true,
+    "steps": false,
+    "points": [
+      {
+        "f": 2.0,
+        "speed": 1.5
+      },
+      {
+        "f": 8.5,
+        "speed": 0.5,
+        "ease": "linear"
+      },
+      {
+        "f": 12.0,
+        "speed": 3.0,
+        "ease": "block"
+      }
+    ]
+  },
+  "takes": [
+    {
+      "id": 1,
+      "name": "Take 1",
+      "enabled": true,
+      "smoothing": 12.0,
+      "use_speed": true,
+      "samples": [
+        {
+          "f": 1.5,
+          "yaw": -12.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 78.0,
+          "rate": 0.5
+        },
+        {
+          "f": 2.25,
+          "yaw": -8.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 77.0,
+          "rate": 0.5
+        },
+        {
+          "f": 3.0,
+          "yaw": -4.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 76.0,
+          "rate": 0.5
+        },
+        {
+          "f": 3.75,
+          "yaw": -0.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 75.0,
+          "rate": 0.5
+        },
+        {
+          "f": 4.5,
+          "yaw": 3.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 74.0,
+          "rate": 0.5
+        },
+        {
+          "f": 5.25,
+          "yaw": 7.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 73.0,
+          "rate": 0.5
+        },
+        {
+          "f": 6.0,
+          "yaw": 11.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 72.0,
+          "rate": 0.5
+        },
+        {
+          "f": 6.75,
+          "yaw": 15.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 71.0,
+          "rate": 0.5
+        }
+      ],
+      "adjust": {
+        "trim": [
+          0.5,
+          1.0
+        ],
+        "shift": 2.0,
+        "yaw": 5.0,
+        "pitch": -2.0,
+        "zoom": 0.25,
+        "amount": 0.75
+      },
+      "join": "replace",
+      "strength": 1.0
+    },
+    {
+      "id": 2,
+      "name": "A look around",
+      "enabled": false,
+      "smoothing": 30.0,
+      "use_speed": false,
+      "samples": [
+        {
+          "f": 1.5,
+          "yaw": -12.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 78.0,
+          "rate": 0.5
+        },
+        {
+          "f": 2.25,
+          "yaw": -8.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 77.0,
+          "rate": 0.5
+        },
+        {
+          "f": 3.0,
+          "yaw": -4.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 76.0,
+          "rate": 0.5
+        },
+        {
+          "f": 3.75,
+          "yaw": -0.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 75.0,
+          "rate": 0.5
+        },
+        {
+          "f": 4.5,
+          "yaw": 3.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 74.0,
+          "rate": 0.5
+        },
+        {
+          "f": 5.25,
+          "yaw": 7.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 73.0,
+          "rate": 0.5
+        },
+        {
+          "f": 6.0,
+          "yaw": 11.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 72.0,
+          "rate": 0.5
+        },
+        {
+          "f": 6.75,
+          "yaw": 15.5,
+          "pitch": 8.25,
+          "roll": 0.5,
+          "fov": 71.0,
+          "rate": 0.5
+        }
+      ],
+      "adjust": {
+        "trim": [
+          0.0,
+          0.0
+        ],
+        "shift": 0.0,
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "zoom": 0.0,
+        "amount": 1.0
+      },
+      "join": "mix",
+      "strength": 0.5
+    }
+  ],
+  "ease": 8.0,
+  "keys": [
+    {
+      "f": 4.0,
+      "yaw": 10.0,
+      "pitch": -5.0,
+      "roll": 1.0,
+      "zoom": 0.5,
+      "warmth": 0.25,
+      "ease": "hold"
+    },
+    {
+      "f": 11.0,
+      "yaw": 350.0,
+      "pitch": 0.0,
+      "roll": 0.0,
+      "zoom": 0.0,
+      "warmth": 0.0
+    }
+  ],
+  "view": {
+    "projection": "wide",
+    "aspect": 1.7777778,
+    "yaw": 33.0,
+    "pitch": 12.0,
+    "fov": 95.0,
+    "level_pitch": 1.5,
+    "level_roll": -0.75,
+    "horizon": 0.4
+  },
+  "look": {
+    "exposure": 0.5,
+    "contrast": 0.1,
+    "saturation": 0.2,
+    "warmth": -0.1,
+    "tint": 0.05,
+    "shadows": 0.3,
+    "lut": "/looks/night.cube",
+    "lut_amount": 0.6
+  },
+  "fx": {
+    "star_trails": 60,
+    "trail_growing": true,
+    "trail_bright": [
+      0.2,
+      0.9
+    ],
+    "trail_size": 0.5,
+    "trail_sky": false,
+    "trail_boost": 1.5,
+    "trail_ease": 10,
+    "denoise": 2,
+    "remove_passing": true,
+    "passing_reach": 4,
+    "passing_sensitivity": 0.75,
+    "patch_below": 25.0,
+    "mount": "car",
+    "mount_length": 3.0,
+    "mount_turn": 90.0,
+    "mount_fill": "smart",
+    "mount_picture": "/looks/logo.png",
+    "mount_colour": [
+      0.9,
+      0.5,
+      0.1
+    ],
+    "mount_outline": [
+      [
+        -30.0,
+        20.0
+      ],
+      [
+        45.0,
+        25.0
+      ],
+      [
+        170.0,
+        30.0
+      ]
+    ],
+    "mount_shift": [
+      2.0,
+      -3.0
+    ],
+    "clock": true,
+    "place": "Somewhere north",
+    "moon": true,
+    "clock_at": "top_right",
+    "clock_size": 1.25,
+    "clock_date": false,
+    "clock_12h": true,
+    "clock_shift": -60,
+    "moon_at": "bottom_middle",
+    "moon_size": 0.8,
+    "clock_format": "HH:mm:ss\nd MMMM yyyy",
+    "clock_detail": "seconds",
+    "clock_smooth": false,
+    "clock_xy": [
+      0.1,
+      0.9
+    ],
+    "moon_xy": [
+      0.5,
+      0.25
+    ],
+    "clock_font": "/fonts/some.ttf",
+    "date_size": 0.5,
+    "info": [
+      "camera",
+      "photo",
+      "elapsed",
+      "speed",
+      "progress",
+      "aurora",
+      "sun",
+      "moon"
+    ],
+    "info_at": "bottom_right",
+    "info_xy": [
+      0.75,
+      0.5
+    ],
+    "info_size": 1.5,
+    "spot": [
+      60.0,
+      10.0
+    ],
+    "spot_zone": 1.0
+  },
+  "music": {
+    "path": "/songs/night.mp3",
+    "offset": 1.5,
+    "beats": [
+      0.5,
+      1.0,
+      1.75
+    ],
+    "loud": [
+      0.1,
+      0.9,
+      0.4
+    ],
+    "mute": true
+  }
+}

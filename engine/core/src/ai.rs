@@ -261,7 +261,7 @@ pub(crate) mod tests {
 
     #[test]
     fn real_rife_makes_a_picture() {
-        let Some(t) = tool() else { return };
+        let Some(t) = tool() else { return crate::missing("rife") };
         let d = tempfile::tempdir().unwrap();
         let mk = |n: &str, v: u8| {
             let (w, h) = (256, 128);

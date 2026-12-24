@@ -646,7 +646,7 @@ fn the_song_is_heard_while_the_preview_plays() {
     use crate::speaker::{tests::speakers, HEARD};
     use std::sync::atomic::Ordering::Relaxed;
     if !speakers() {
-        return eprintln!("no speakers here");
+        return crate::missing("speakers");
     }
     let r = Rig::new(20);
     // Too quiet to notice: 8 of 32768.
@@ -779,8 +779,8 @@ fn nothing_is_lined_up_while_that_is_off() {
     r.go(json!({"op": "edit", "patch": {"align": {"on": false}}}));
     r.forget();
     r.go(json!({"op": "edit", "patch": {"align": {"anchor": {"kind": "area", "x0": 0.2, "y0": 0.55, "x1": 0.6, "y1": 0.8}}}}));
-    std::thread::sleep(Duration::from_millis(600));
-    assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "aligning"));
+    // What the photos are lined up to changes before the work on it begins, so there is nothing to wait for.
+    assert_eq!(r.studio.0.with(|o| Ok(o.anchor.clone())).unwrap(), Anchor::Ground);
     // Switched on, what was chosen meanwhile is worked out.
     r.go(json!({"op": "edit", "patch": {"align": {"on": true}}}));
     r.wait("aligning", |v| v["event"] == "aligning" && v["done"] == v["total"]);
@@ -809,8 +809,8 @@ fn every_edit_works_while_playing() {
     for e in edits {
         r.go(json!({"op": "edit", "patch": e}));
         let before = r.studio.viewer().status().drawn;
-        // Other tests load the machine, so this checks for life, not for speed.
-        let came = (0..100).any(|_| {
+        // Other tests load the machine, and some have no graphics card, so this checks for life, not for speed.
+        let came = (0..600).any(|_| {
             r.run(0.1);
             r.studio.viewer().status().drawn > before + 3
         });
@@ -827,18 +827,32 @@ fn every_edit_works_while_playing() {
         let p = r.go(json!({"op": "picture", "kind": kind, "at": 0.0}));
         assert!(Path::new(p["file"].as_str().unwrap()).exists());
     }
-    // Turning the sky strip reads no photos again, so it keeps up with a slider.
-    let begun = Instant::now();
-    let a = r.go(json!({"op": "picture", "kind": "sky", "at": 90.0}));
-    let b = r.go(json!({"op": "picture", "kind": "sky", "at": -1.0}));
-    assert!(begun.elapsed() < Duration::from_millis(400), "{:?}", begun.elapsed());
-    assert_ne!(a["file"], b["file"]);
+    // Turning the sky strip reads no photos again, so it keeps up with a slider: it also works
+    // when they are gone.
+    let cache = PathBuf::from(r.go(json!({"op": "project"}))["cache"].as_str().unwrap());
+    let hide = |yes: bool| {
+        for t in (0..20).map(|i| crate::ingest::thumb_path(&cache, i)) {
+            let away = t.with_extension("away");
+            let (from, to) = if yes { (&t, &away) } else { (&away, &t) };
+            std::fs::rename(from, to).unwrap();
+        }
+    };
+    hide(true);
+    let turned = [90.0, -1.0].map(|at| {
+        let p = r.go(json!({"op": "picture", "kind": "sky", "at": at}));
+        let px = crate::jpeg::decode(&std::fs::read(p["file"].as_str().unwrap()).unwrap()).unwrap().px;
+        assert!(px.iter().filter(|v| **v > 20).count() > px.len() / 2, "the strip is dark");
+        p["file"].clone()
+    });
+    hide(false);
+    assert_ne!(turned[0], turned[1]);
     assert_eq!(r.go(json!({"op": "curves", "n": 50}))["yaw"].as_array().unwrap().len(), 50);
     // Auto works out a look from the photos; the picture's colours come back from the preview.
     let auto = r.go(json!({"op": "auto_look"}));
     assert!(auto["exposure"].as_f64().unwrap().is_finite(), "{auto}");
     r.go(json!({"op": "edit", "patch": {"look": auto}}));
-    let h = r.go(json!({"op": "colours"}));
+    // There is no answer while the next picture takes longer than a panel would wait.
+    let h = (0..100).map(|_| r.go(json!({"op": "colours"}))).find(|h| !h.is_null()).unwrap();
     assert_eq!(h["l"].as_array().unwrap().len(), crate::colour::BINS, "{h}");
     assert!((0.0..=1.0).contains(&h["median"].as_f64().unwrap()));
 }
