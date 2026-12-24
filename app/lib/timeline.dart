@@ -69,6 +69,9 @@ class TimelineViewState extends State<TimelineView> {
   Offset _pressed = Offset.zero;
   bool _still = false;
 
+  /// The press was the second of two, which opened something. It is not also a tap.
+  bool _opened = false;
+
   /// The project as it was then. Each step of a drag starts from it, because news of the step
   /// before may still be on its way.
   Model? _held;
@@ -474,7 +477,8 @@ class TimelineViewState extends State<TimelineView> {
 
   void _up(PointerUpEvent e) {
     _fingers.remove(e.pointer);
-    if (_still && (_grab == _Grab.seek && onPhone || _grab == _Grab.from || _grab == _Grab.to)) _goTo(e.localPosition);
+    if (_still && !_opened && (_grab == _Grab.seek && onPhone || _grab == _Grab.from || _grab == _Grab.to)) _goTo(e.localPosition);
+    _opened = false;
     // Pressed without moving it: go there. On a phone the playhead also goes along with a move,
     // so its settings are the ones in the panel.
     if ((_still || onPhone) && (_grab == _Grab.point || _grab == _Grab.key)) _pick(_grab == _Grab.key ? 'keyframe' : 'point', num_(_asked));
@@ -510,6 +514,7 @@ class TimelineViewState extends State<TimelineView> {
     final p = d.localPosition;
     final f = photoAt(p.dx).clamp(0.0, _count - 1.0);
     if (p.dy < _ruler) return;
+    _opened = true;
     // Each lane opens what was pressed.
     if (p.dy < _ruler + _photos) {
       s.showManager(true, show: 'all', photo: f.round());

@@ -304,6 +304,24 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
   });
 
+  testWidgets('two taps on a left-out photo show it, also once the finger is lifted', (t) async {
+    e.edit['decisions'] = <String, dynamic>{'50': false};
+    await start(t);
+    await t.tapAt(inLanes(t, 50, 40));
+    await t.pump(const Duration(milliseconds: 60));
+    final g = await t.startGesture(inLanes(t, 50, 40));
+    await t.pump(const Duration(milliseconds: 60));
+    await g.up();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byType(PhotoManager), findsOneWidget);
+    expect(find.text('Photo 51, left out'), findsOneWidget);
+    // The next tap in the lane goes there as ever.
+    await t.tapAt(inLanes(t, 20, 40));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(num_(e.made('seek_photo').last['f']), closeTo(20, 0.6));
+    expect(find.text('Photo 51, left out'), findsNothing);
+  });
+
   testWidgets('a swipe back from the edge of the screen does not cut off the end', (t) async {
     await start(t);
     final edge = Offset(t.getRect(find.byType(TimelineView)).right - 4, inLanes(t, 0, 40).dy);
