@@ -128,7 +128,8 @@ fn open_review_undo_and_reopen() {
     r.go(json!({"op": "open", "project": list[0]["id"]}));
     r.event("ready");
     assert!((r.go(json!({"op": "project"}))["duration"].as_f64().unwrap() - 4.0).abs() < 1e-3);
-    for bad in ["..", "a/b", "C:\\x", ""] {
+    // A colon or a backslash is a letter like any other outside Windows.
+    for bad in ["..", "a/b", if cfg!(windows) { "C:\\x" } else { "/x" }, ""] {
         assert!(r.ask(json!({"op": "delete_project", "id": bad})).is_err(), "{bad}");
     }
     r.go(json!({"op": "delete_project", "id": list[0]["id"]}));
