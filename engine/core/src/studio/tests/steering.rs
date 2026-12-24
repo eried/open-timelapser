@@ -179,6 +179,36 @@ fn a_view_turned_from_outside_becomes_the_framing() {
 }
 
 #[test]
+fn a_finger_past_the_side_of_a_flat_photo_comes_back_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("shots")).unwrap();
+    for i in 0..6 {
+        let f = crate::synth::frame_through(&Pretend::default(), crate::rot::Span::window(65.0, 1280, 720), 1280, 720);
+        let p = dir.path().join("shots").join(format!("night_{i:04}.jpg"));
+        std::fs::write(&p, crate::jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
+        let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 5);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+    }
+    let r = Rig::over(dir);
+    r.open(false);
+    let steer = |v: Value| {
+        let mut v = v;
+        v["op"] = "steer".into();
+        r.go(v);
+        r.now().cam
+    };
+    // Closer, then far past the right side, which the view does not go beyond.
+    steer(json!({"zoom": 2.0}));
+    let side = steer(json!({"drag": [-3.0, 0.0]}));
+    let back = steer(json!({"drag": [0.1, 0.0]}));
+    assert!(side.yaw > 5.0 && back.yaw < side.yaw - 1.0, "{side:?} {back:?}");
+    // The same for zooming out, which ends at the whole photo.
+    let far = steer(json!({"zoom": 0.1}));
+    let near = steer(json!({"zoom": 1.5}));
+    assert!(near.fov < far.fov * 0.8, "{far:?} {near:?}");
+}
+
+#[test]
 fn a_recording_ends_where_its_phone_went() {
     let _lock = crate::test_lock::timing();
     let r = opened(20, json!({"pace": {"length": 12.0}}));

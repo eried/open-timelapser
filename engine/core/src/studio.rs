@@ -1899,6 +1899,9 @@ impl Desk for Link {
         if g.steer.apply(&s) || begins {
             let c = g.steer.cam;
             i.turn(&mut g, c);
+            if let Some((shown, _)) = g.turned.filter(|_| s.drag.is_some() || s.zoom.is_some()) {
+                g.steer.ends_at(shown);
+            }
         } else if let Some(t) = g.turned.as_mut().filter(|_| follows) {
             // Held still it is still in use.
             t.1 = Instant::now();

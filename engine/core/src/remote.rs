@@ -110,6 +110,13 @@ impl Steer {
         (self.zero, self.base, self.cam) = (None, c, c);
     }
 
+    /// The view went only this far, as a flat photo has sides. The next finger starts from there.
+    pub fn ends_at(&mut self, c: Camera) {
+        self.base.yaw += c.yaw - self.cam.yaw;
+        self.base.pitch += c.pitch - self.cam.pitch;
+        (self.base.fov, self.cam) = (c.fov, c);
+    }
+
     /// Notes which edge of the phone is up. Turned a quarter, it steers on from the same view.
     fn hold(&mut self, sides: &[[f32; 3]; 3]) {
         let up = |k: usize| EDGES[k][0] * sides[0][2] + EDGES[k][1] * sides[1][2];
