@@ -18,9 +18,10 @@ use std::sync::OnceLock;
 
 /// Film strip and sky strip pictures.
 pub const THUMB: (usize, usize) = (256, 128);
-const CACHE_VERSION: u32 = 1;
-/// Plain photos were once measured as if they were 360 pictures.
-const PLAIN_VERSION: u32 = 2;
+/// One of each kind of photo. Raised by two when photos have to be measured anew: how they line up is still taken
+/// from the version before.
+const CACHE_VERSION: u32 = 3;
+const PLAIN_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Analysis {
@@ -31,6 +32,9 @@ pub struct Analysis {
     /// How wide plain photos turned out to be, when they do not say. 0: nothing found.
     #[serde(default)]
     pub fov: f32,
+    /// How long the files were that all this was read from. Developed again, they have another length.
+    #[serde(default)]
+    pub sizes: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,7 +70,7 @@ pub fn load_preview(set: &SetInfo, i: usize) -> Result<Rgb> {
 }
 
 pub enum Step<'a> {
-    /// Frames `..done` have previews, measurements and alignment.
+    /// Frames `..done` have previews, measurements and alignment. More may be known from before.
     Ready { done: usize, total: usize, analysis: &'a Analysis },
 }
 
@@ -97,56 +101,122 @@ pub fn run(set: &SetInfo, cache: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(
     run_copying(set, cache, None, cancel, on)
 }
 
+/// The length of every photo's file, and whether it is another one than was read before, or could not be read
+/// then. A photo that is gone counts as it was.
+fn look_at_files(set: &SetInfo, old: Option<&Analysis>) -> Vec<(u64, bool)> {
+    let known = |i: usize| old.and_then(|a| a.sizes.get(i).copied()).unwrap_or(set.files[i].size);
+    let away = |i: usize| old.is_some_and(|a| a.stats[i].away);
+    // On a drive that is not there, each look can take long.
+    let there = set.files.first().into_iter().chain(set.files.last()).any(|f| f.path.exists());
+    let look = |i: usize| {
+        let now = fs::metadata(&set.files[i].path).ok().filter(|_| there).map(|m| m.len());
+        (now.unwrap_or(known(i)), now.is_some_and(|n| n != known(i) || away(i)))
+    };
+    readers().install(|| (0..set.files.len()).into_par_iter().map(look).collect())
+}
+
+/// Takes away what was made from photos that are others now, so it is made again.
+fn forget(cache: &Path, new: &dyn Fn(usize) -> bool, n: usize) {
+    let drop_from = |dir: PathBuf, stale: &dyn Fn(&str) -> bool| {
+        for f in fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| stale(&f.file_name().to_string_lossy())) {
+            let _ = fs::remove_file(f.path());
+        }
+    };
+    (0..n).filter(|i| new(*i)).for_each(|i| drop(fs::remove_file(preview_path(cache, i))));
+    drop_from(cache.to_path_buf(), &|f| f.starts_with("match-"));
+    // Named after the two photos they lie between.
+    drop_from(cache.join("ai"), &|f| f.split('-').take(2).any(|i| i.parse().is_ok_and(new)));
+}
+
 /// With a copier, every photo is read once: for the copy, the preview and the analysis.
 pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &AtomicBool, on: &mut dyn FnMut(Step)) -> Result<Analysis> {
     fs::create_dir_all(cache)?;
     let store = cache.join("analysis.json");
     let n = set.files.len();
     let version = if set.is_360 { CACHE_VERSION } else { PLAIN_VERSION };
-    if let Some(a) = fs::read(&store).ok().and_then(|b| serde_json::from_slice::<Analysis>(&b).ok()) {
-        // Photos on a card that was not there are read once it is.
-        let back = a.stats.iter().zip(&set.files).any(|(s, f)| s.away && f.path.exists());
-        // With a copier every photo has to be copied, however well it is known.
-        if a.version == version && a.stats.len() == n && a.gap.is_some() && !back && copy.is_none() {
-            on(Step::Ready { done: n, total: n, analysis: &a });
-            return Ok(a);
+    let old = fs::read(&store).ok().and_then(|b| serde_json::from_slice::<Analysis>(&b).ok());
+    let old = old.filter(|a| [a.version, a.version + 2].contains(&version) && a.stats.len() == n && a.matches.len() == n && a.gap.is_some());
+    // Photos on a card that was not there are read once it is, and those that were developed again.
+    let files = look_at_files(set, old.as_ref());
+    let new = |i: usize| files.get(i).is_some_and(|f| f.1);
+    let some_new = (0..n).any(new);
+    if some_new {
+        forget(cache, &new, n);
+    }
+    // With a copier every photo has to be copied, however well it is known.
+    let done = |a: &Analysis| a.version == version && copy.is_none();
+    if let Some(a) = old.as_ref().filter(|a| done(a) && !some_new) {
+        on(Step::Ready { done: n, total: n, analysis: a });
+        return Ok(a.clone());
+    }
+    let kept = |i: usize| old.as_ref().filter(|_| !new(i));
+    let turn = |a: &Analysis, i: usize| a.matches[i].filter(|m| m.conf > 0.5).map(|m| m.pose);
+    // What is known is there all the while, unless some of it shows what is no more.
+    let whole = old.is_some() && !some_new;
+    let mut a = match &old {
+        Some(o) if whole => Analysis { version, ..o.clone() },
+        _ => Analysis { version, fov: old.as_ref().map_or(0.0, |o| o.fov), ..Default::default() },
+    };
+    a.sizes = files.iter().map(|f| f.0).collect();
+    let mut span = if a.fov > 0.0 && set.fov == 0.0 { SetInfo { fov: a.fov, ..set.clone() }.span() } else { set.span() };
+    let mut aligner = Aligner::new(Anchor::Ground, span);
+    if whole {
+        on(Step::Ready { done: 0, total: n, analysis: &a });
+    } else if let Some((i, pose)) = (0..n).find_map(|i| Some((i, turn(kept(i)?, i)?))) {
+        // Turns go on being counted as they were, or everything framed would shift.
+        if let Ok(p) = load_cached(cache, i) {
+            aligner.start(&gray1280(&p), pose);
         }
     }
-    let mut a = Analysis { version, stats: vec![], matches: vec![], gap: None, fov: 0.0 };
-    let mut aligner = Aligner::new(Anchor::Ground, set.span());
     let batch = (readers().current_num_threads() * 2).max(8);
-    for (b, files) in set.files.chunks(batch).enumerate() {
-        let read = |(k, _): (usize, &FileInfo)| {
+    for from in (0..n).step_by(batch) {
+        let to = (from + batch).min(n);
+        let read = |i: usize| {
             if cancel.load(Ordering::Relaxed) {
                 return Default::default();
             }
-            match prepare(set, cache, b * batch + k, copy) {
-                Ok((s, g)) => (s, Some(g)),
+            if let Some(o) = kept(i).filter(|o| done(o)) {
+                return (o.stats[i].clone(), None);
+            }
+            match prepare(set, cache, i, copy) {
+                Ok((s, g)) => (s, Some(g).filter(|_| kept(i).is_none())),
                 Err(e) => {
                     let away = e.chain().any(|c| c.is::<std::io::Error>());
                     (FrameStats { error: Some(format!("{e:#}")), away, ..Default::default() }, None)
                 }
             }
         };
-        let got: Vec<(FrameStats, Option<Gray>)> = readers().install(|| files.par_iter().enumerate().map(read).collect());
+        let got: Vec<(FrameStats, Option<Gray>)> = readers().install(|| (from..to).into_par_iter().map(read).collect());
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("cancelled");
         }
         let (stats, grays): (Vec<_>, Vec<_>) = got.into_iter().unzip();
-        a.matches.extend(readers().install(|| aligner.next(&stats, &grays)));
-        a.stats.extend(stats);
-        on(Step::Ready { done: a.stats.len(), total: n, analysis: &a });
+        if aligner.refs.is_empty() {
+            // Every photo is another one. The first to be seen well is taken to be turned as it was.
+            let was = |k: usize| Some((grays[k].as_ref().filter(|_| stats[k].luma > 8.0)?, turn(old.as_ref()?, from + k)?));
+            if let Some((g, pose)) = (0..grays.len()).find_map(was) {
+                aligner.start(g, pose);
+            }
+        }
+        let lined_up = readers().install(|| aligner.next(&stats, &grays));
+        let at = if whole { from..to } else { from..from };
+        a.matches.splice(at.clone(), lined_up.into_iter().enumerate().map(|(k, m)| kept(from + k).map_or(m, |o| o.matches[from + k])));
+        a.stats.splice(at, stats);
+        on(Step::Ready { done: to, total: n, analysis: &a });
     }
-    centre(&mut a.matches);
-    let mut span = set.span();
-    if set.fov == 0.0 && !set.is_360 {
+    if !old.as_ref().is_some_and(|o| (0..n).any(|i| turn(o, i).is_some())) {
+        centre(&mut a.matches);
+    }
+    if old.is_none() && set.fov == 0.0 && !set.is_360 {
         if let Some(fov) = readers().install(|| find_width(set, cache, &a)) {
             a.fov = fov;
             span = SetInfo { fov, ..set.clone() }.span();
             a.matches = realign(cache, &a.stats, &Anchor::Ground, span, cancel, &mut |_| {})?;
         }
     }
-    a.gap = Some(readers().install(|| choose_gap_method(cache, &a, span)));
+    if !whole {
+        a.gap = Some(readers().install(|| choose_gap_method(cache, &a, span)));
+    }
     fs::write(&store, serde_json::to_vec(&a)?)?;
     on(Step::Ready { done: n, total: n, analysis: &a });
     Ok(a)
@@ -189,14 +259,22 @@ impl Aligner {
         Aligner { span, anchor, refs: vec![], last: Pose::default() }
     }
 
+    /// Lines up with this photo from now on, which is turned by `pose`. False when it has too little to hold on to.
+    fn start(&mut self, g: &Gray, pose: Pose) -> bool {
+        let r = Reference::new(g, &self.anchor, self.span);
+        let good = r.usable();
+        if good {
+            self.refs.push((r, pose));
+            self.last = pose;
+        }
+        good
+    }
+
     pub fn next(&mut self, stats: &[FrameStats], grays: &[Option<Gray>]) -> Vec<Option<Match>> {
         let good = |i: usize| stats[i].ok && stats[i].luma > 8.0;
         if self.refs.is_empty() {
-            if let Some(i) = (0..grays.len()).find(|&i| good(i) && grays[i].is_some()) {
-                let r = Reference::new(grays[i].as_ref().unwrap(), &self.anchor, self.span);
-                if r.usable() {
-                    self.refs.push((r, Pose::default()));
-                }
+            if let Some(g) = (0..grays.len()).filter(|&i| good(i)).find_map(|i| grays[i].as_ref()) {
+                self.start(g, Pose::default());
             }
         }
         if self.refs.is_empty() {
@@ -440,6 +518,57 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let set = make(t.path(), 4);
         assert!(run(&set, &t.path().join("c"), &AtomicBool::new(true), &mut |_| {}).is_err());
+    }
+
+    #[test]
+    fn photos_developed_again_are_read_again() {
+        let t = tempfile::tempdir().unwrap();
+        let set = make(t.path(), 12);
+        let cache = t.path().join("cache");
+        let go = || run(&set, &cache, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let a = go();
+        let (preview, made) = (fs::read(preview_path(&cache, 3)).unwrap(), crate::ai::file(&cache, crate::ai::made_id(3, 4, 0.5), true));
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, b"from the old photo").unwrap();
+        // Brighter, under the same name.
+        let f = frame(&Scene { pose: Pose::new(0.0, 2.0 * (3f32 * 0.3).sin(), 0.0), light: 1.3, ..Default::default() }, 1280, 640);
+        fs::write(&set.files[3].path, jpeg::encode(&f.px, f.w, f.h, 92).unwrap()).unwrap();
+        let b = go();
+        assert!(b.stats[3].luma > a.stats[3].luma * 1.2, "{} {}", a.stats[3].luma, b.stats[3].luma);
+        assert!(fs::read(preview_path(&cache, 3)).unwrap() != preview && !made.exists());
+        // The rest is as it was, and this one is lined up with it.
+        assert!((0..12).filter(|i| *i != 3).all(|i| b.matches[i] == a.matches[i] && b.stats[i].luma == a.stats[i].luma));
+        assert!(b.matches[3].unwrap().pose.distance(&a.matches[3].unwrap().pose) < 0.05);
+        // From then on it is known.
+        fs::write(preview_path(&cache, 3), b"not looked at").unwrap();
+        assert_eq!(go().matches, b.matches);
+    }
+
+    /// The light is measured finer than it once was. Photos stay lined up as they were, so a finished edit
+    /// looks the same.
+    #[test]
+    fn an_analysis_from_before_keeps_its_turns() {
+        let t = tempfile::tempdir().unwrap();
+        let set = make(t.path(), 8);
+        let cache = t.path().join("cache");
+        run(&set, &cache, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let store = cache.join("analysis.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+        v["version"] = 1.into();
+        v.as_object_mut().unwrap().remove("sizes");
+        for c in v["stats"].as_array_mut().unwrap().iter_mut().flat_map(|s| s["cells"].as_array_mut().unwrap()).flat_map(|c| c.as_array_mut().unwrap()) {
+            *c = c.as_f64().unwrap().round().into();
+        }
+        for m in v["matches"].as_array_mut().unwrap() {
+            m["pose"]["y"] = (m["pose"]["y"].as_f64().unwrap() + 3.0).into();
+        }
+        fs::write(&store, serde_json::to_vec(&v).unwrap()).unwrap();
+        let old: Analysis = serde_json::from_value(v).unwrap();
+        let mut shown = vec![];
+        let a = run(&set, &cache, &AtomicBool::new(false), &mut |Step::Ready { analysis, .. }| shown.push(analysis.stats.len())).unwrap();
+        assert_eq!(a.matches, old.matches);
+        assert!(a.stats.iter().all(|s| s.cells.iter().flatten().any(|c| c.fract() != 0.0)), "measured anew");
+        assert!(shown.iter().all(|n| *n == 8), "all of it is there all the while: {shown:?}");
     }
 
     /// Pointing steeply up, the camera noted for one photo that it was held on its side.

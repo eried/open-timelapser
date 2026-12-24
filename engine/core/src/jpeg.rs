@@ -267,6 +267,22 @@ impl Rgb {
         Rgb { w, h, px }
     }
 
+    /// The average colours of `w` by `h` equal parts, with their fractions.
+    pub fn means(&self, w: usize, h: usize) -> Vec<[f32; 3]> {
+        let part = |i: usize, n: usize, of: usize| (i * of / n, ((i + 1) * of / n).max(i * of / n + 1));
+        let mean = |i: usize| {
+            let ((x0, x1), (y0, y1)) = (part(i % w, w, self.w), part(i / w, h, self.h));
+            let mut s = [0u32; 3];
+            for y in y0..y1 {
+                for p in self.px[(y * self.w + x0) * 3..(y * self.w + x1) * 3].chunks_exact(3) {
+                    (0..3).for_each(|c| s[c] += p[c] as u32);
+                }
+            }
+            s.map(|s| s as f32 / ((x1 - x0) * (y1 - y0)) as f32)
+        };
+        (0..w * h).map(mean).collect()
+    }
+
     pub fn gray(&self) -> Gray {
         let px = self.px.chunks_exact(3).map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
         Gray { w: self.w, h: self.h, px }

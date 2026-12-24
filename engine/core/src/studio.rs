@@ -846,9 +846,12 @@ impl Inner {
                 }
             }
         }
+        // Photos that were developed again are found by their new size from now on.
+        copies.files.iter_mut().zip(&a.sizes).for_each(|(f, size)| f.size = *size);
         self.mine(cancel, |o| {
             o.analysis = Arc::new(a);
-            if card {
+            if card || copies.files != set.files {
+                copies.fov = o.history.now.set.fov;
                 o.history.relink(&Arc::new(copies));
             }
             if o.analysis.fov > 0.0 && o.history.now.set.fov != o.analysis.fov {
