@@ -810,7 +810,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project(n: usize) -> (Project, Analysis) {
         let files = (0..n).map(|i| FileInfo { path: format!("{i}.jpg").into(), size: 1, time_ms: i as i64 * 10_000, width: 5888, height: 2944 }).collect();
-        let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true, fov: 0.0 };
+        let set = SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true, fov: 0.0, turned: 0 };
         let s = FrameStats { ok: true, luma: 50.0, sky: 50.0, ground: 50.0, cells: vec![[50.0; 3]; 512], ..Default::default() };
         let mut a: Analysis = serde_json::from_str(r#"{"version":1,"stats":[],"matches":[],"gap":"blend"}"#).unwrap();
         a.stats = vec![s; n];

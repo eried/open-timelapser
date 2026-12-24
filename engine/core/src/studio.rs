@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -259,14 +259,14 @@ impl Inner {
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
                 self.strips.lock().unwrap().0.clear();
-                let nothing = |me: &Arc<Inner>| me.emit(json!({"event": "sets", "sets": [], "clips": []}));
+                let nothing = |me: &Arc<Inner>| me.emit(json!({"event": "sets", "sets": [], "clips": [], "others": {}}));
                 self.work(nothing, move |me| {
-                    let s = catalog::scan(&dirs);
+                    let (s, others) = catalog::look(&dirs);
                     let list: Vec<Value> = s.iter().map(|s| me.set_model(s)).collect();
                     let clips: Vec<Value> = catalog::clips(&dirs).iter().filter_map(|p| me.clip_model(p)).collect();
                     me.find_again(&s);
                     *me.sets.lock().unwrap() = s;
-                    me.emit(json!({"event": "sets", "sets": list, "clips": clips}));
+                    me.emit(json!({"event": "sets", "sets": list, "clips": clips, "others": others}));
                 });
             }
             "import_video" => {
@@ -375,7 +375,7 @@ impl Inner {
                     let at = home.join(&set.id).join("project.json");
                     let mut p = match Project::saved(&at).then(|| Project::load(&at)) {
                         // An edit from before goes on with the photos just found, not with its own copies.
-                        Some(Ok(p)) => p.found_at(set),
+                        Some(Ok(p)) => p.found_at(set.files.into_iter().map(|f| f.path).collect()),
                         Some(Err(e)) if e.to_string() == crate::project::DAMAGED => {
                             // Kept beside the new one, as somebody may still get something out of it.
                             let _ = std::fs::rename(&at, at.with_extension("damaged"));
@@ -632,7 +632,7 @@ impl Inner {
         let n = set.files.len();
         for i in (0..8).map(|k| k * n.saturating_sub(1) / 7) {
             // What the list of projects shows. Not worth a word when it fails.
-            let _ = ingest::prepare(&set.files[i], &dir.join("cache"), i, None);
+            let _ = ingest::prepare(&set, &dir.join("cache"), i, None);
         }
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         Project::new(set).save(&dir.join("project.json"))
@@ -642,16 +642,24 @@ impl Inner {
     /// same names and sizes, moved to another folder or on a drive with another letter.
     fn find_again(&self, sets: &[SetInfo]) {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        // The photos count, and not their set: those were not always put together as they are now.
+        let mut found = HashMap::new();
+        for f in sets.iter().flat_map(|s| &s.files) {
+            found.entry((f.path.file_name(), f.size)).or_insert(&f.path);
+        }
         let mut any = false;
-        for s in sets {
-            let dir = self.root.join("projects").join(&s.id);
-            let at = dir.join("project.json");
+        for d in std::fs::read_dir(self.root.join("projects")).into_iter().flatten().flatten().filter(|_| !found.is_empty()) {
+            let (dir, at) = (d.path(), d.path().join("project.json"));
             let open = self.lock().as_ref().is_some_and(|o| o.dir == dir);
             let Some(p) = (!open && Project::saved(&at)).then(|| Project::load(&at).ok()).flatten() else { continue };
-            if !p.set.files[0].path.exists() {
+            if p.set.files.first().is_none_or(|f| f.path.exists()) {
+                continue;
+            }
+            let now: Option<Vec<PathBuf>> = p.set.files.iter().map(|f| found.get(&(f.path.file_name(), f.size)).map(|p| p.to_path_buf())).collect();
+            if let Some(now) = now {
                 // Copying that was cut short goes on from there.
                 let to = p.copying_to.clone();
-                any |= Project { copying_to: to, ..p.found_at(s.clone()) }.save(&at).is_ok();
+                any |= Project { copying_to: to, ..p.found_at(now) }.save(&at).is_ok();
             }
         }
         if any {

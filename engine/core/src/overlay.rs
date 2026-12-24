@@ -651,7 +651,7 @@ mod tests {
     fn time_runs_smoothly_between_photos() {
         use crate::catalog::{FileInfo, SetInfo};
         let files = (0..3).map(|i| FileInfo { path: "a.jpg".into(), size: 1, time_ms: i * 10_000, width: 2, height: 1 }).collect();
-        let mut p = Project::new(SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true, fov: 0.0 });
+        let mut p = Project::new(SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 10.0, is_360: true, fov: 0.0, turned: 0 });
         p.fx.clock_smooth = true;
         assert_eq!(time_at(&p, 0.25), 2_500);
         p.fx.clock_smooth = false;
@@ -736,7 +736,7 @@ mod tests {
     fn tells_what_the_photos_say() {
 
         let files = (0..11).map(|i| crate::catalog::FileInfo { path: format!("none{i}.jpg").into(), size: 1, time_ms: 1_775_169_092_000 + i * 60_000, width: 2, height: 1 }).collect();
-        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 60.0, is_360: true, fov: 0.0 };
+        let set = crate::catalog::SetInfo { id: "t".into(), camera: "c".into(), stamp: "s".into(), files, interval_s: 60.0, is_360: true, fov: 0.0, turned: 0 };
         let mut p = Project::new(set);
         p.fx.info = vec![Info::Camera, Info::Photo, Info::Elapsed, Info::Speed, Info::Progress, Info::Aurora, Info::Sun, Info::Moon];
         let mut a = crate::ingest::Analysis::default();

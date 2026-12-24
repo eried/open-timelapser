@@ -51,7 +51,8 @@ pub fn thumb_path(cache: &Path, i: usize) -> PathBuf {
 
 /// Reads what a preview needs. With `head_only` just the start of the file is fetched,
 /// which is enough for photos that carry their own preview.
-pub fn load_preview(f: &FileInfo) -> Result<Rgb> {
+pub fn load_preview(set: &SetInfo, i: usize) -> Result<Rgb> {
+    let f = &set.files[i];
     let mut file = fs::File::open(&f.path).with_context(|| format!("opening {}", f.path.display()))?;
     let mut b = Vec::with_capacity(jpeg::EMBEDDED_HEAD as usize);
     (&mut file).take(jpeg::EMBEDDED_HEAD).read_to_end(&mut b)?;
@@ -61,7 +62,7 @@ pub fn load_preview(f: &FileInfo) -> Result<Rgb> {
         }
     }
     file.read_to_end(&mut b)?;
-    jpeg::preview(&b)
+    jpeg::preview_held(&b, set.turned)
 }
 
 pub enum Step<'a> {
@@ -115,11 +116,11 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
     let mut aligner = Aligner::new(Anchor::Ground, set.span());
     let batch = (readers().current_num_threads() * 2).max(8);
     for (b, files) in set.files.chunks(batch).enumerate() {
-        let read = |(k, f): (usize, &FileInfo)| {
+        let read = |(k, _): (usize, &FileInfo)| {
             if cancel.load(Ordering::Relaxed) {
                 return Default::default();
             }
-            match prepare(f, cache, b * batch + k, copy) {
+            match prepare(set, cache, b * batch + k, copy) {
                 Ok((s, g)) => (s, Some(g)),
                 Err(e) => {
                     let away = e.chain().any(|c| c.is::<std::io::Error>());
@@ -152,16 +153,16 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
 }
 
 /// Makes photo `i`'s preview and small picture, unless they are there, and measures it.
-pub fn prepare(f: &FileInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result<(FrameStats, Gray)> {
+pub fn prepare(set: &SetInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result<(FrameStats, Gray)> {
     fs::create_dir_all(cache)?;
     let at = preview_path(cache, i);
-    let bytes = copy.map(|c| c(f)).transpose()?;
+    let bytes = copy.map(|c| c(&set.files[i])).transpose()?;
     let p = match fs::read(&at).ok().and_then(|b| jpeg::decode(&b).ok()) {
         Some(p) => p,
         None => {
             let p = match &bytes {
-                Some(b) => jpeg::preview(b)?,
-                None => load_preview(f)?,
+                Some(b) => jpeg::preview_held(b, set.turned)?,
+                None => load_preview(set, i)?,
             };
             let part = at.with_extension("part");
             fs::write(&part, jpeg::encode(&p.px, p.w, p.h, 92)?)?;
@@ -439,5 +440,30 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let set = make(t.path(), 4);
         assert!(run(&set, &t.path().join("c"), &AtomicBool::new(true), &mut |_| {}).is_err());
+    }
+
+    /// Pointing steeply up, the camera noted for one photo that it was held on its side.
+    #[test]
+    fn a_photo_taken_for_turned_is_read_like_the_rest() {
+        let t = tempfile::tempdir().unwrap();
+        let set = make(t.path(), 4);
+        let b = fs::read(&set.files[2].path).unwrap();
+        let note = [b"\xFF\xE1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0".as_slice(), &[0; 4]].concat();
+        let b = [&b[..2], &note, &b[2..]].concat();
+        fs::write(&set.files[2].path, &b).unwrap();
+        let (cache, id) = (t.path().join("cache"), crate::ai::made_id(2, 3, 0.5));
+        // The in-betweener does not look at such notes.
+        let maker: crate::ai::Maker = std::sync::Arc::new(|_, _, _, out, _| Ok(fs::write(out, jpeg::encode(&[90; 64 * 32 * 3], 64, 32, 90)?)?));
+        for (turned, w, h) in [(1, 1280, 640), (0, 640, 1280)] {
+            let set = SetInfo { turned, ..set.clone() };
+            let p = load_preview(&set, 2).unwrap();
+            assert_eq!((p.w, p.h), (w, h));
+            let whole = crate::export::rgba_held(&b, (w as u32, h as u32), set.held(2)).unwrap();
+            assert!(whole.px.iter().zip(p.px.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255])).all(|(a, b)| a.abs_diff(b) < 2));
+            crate::ai::make(&maker, &cache, &set, id, &AtomicBool::new(false)).unwrap();
+            let made = jpeg::decode(&fs::read(crate::ai::file(&cache, id, true)).unwrap()).unwrap();
+            assert_eq!(made.w > made.h, turned == 1);
+            assert_eq!(set.held(id), 0, "that one is upright");
+        }
     }
 }

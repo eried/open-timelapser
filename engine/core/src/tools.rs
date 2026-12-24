@@ -52,7 +52,7 @@ pub fn strip_thumbs(set: &SetInfo, dir: &Path, n: usize) -> Vec<PathBuf> {
         .filter_map(|i| {
             let to = dir.join(format!("{i:05}.jpg"));
             if !to.exists() {
-                let p = ingest::load_preview(&set.files[i]).ok()?;
+                let p = ingest::load_preview(set, i).ok()?;
                 let p = p.resize(256, (p.h * 256 / p.w).max(1));
                 std::fs::write(&to, jpeg::encode(&p.px, p.w, p.h, 85).ok()?).ok()?;
             }

@@ -710,12 +710,11 @@ impl Project {
         }
     }
 
-    /// The same edit, with its photos where they were found now.
-    pub fn found_at(mut self, mut set: SetInfo) -> Self {
-        // How wide plain photos are was only found out when they were read.
-        if set.fov == 0.0 {
-            set.fov = self.set.fov;
-        }
+    /// The same edit, with its photos where they were found now. All else that was known of them is what the edit
+    /// was made with, and stays.
+    pub fn found_at(mut self, places: Vec<PathBuf>) -> Self {
+        let mut set = (*self.set).clone();
+        set.files.iter_mut().zip(places).for_each(|(f, p)| f.path = p);
         (self.set, self.copying_to) = (Arc::new(set), None);
         self
     }
