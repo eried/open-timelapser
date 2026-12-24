@@ -4,6 +4,8 @@ use anyhow::{bail, Context, Result};
 
 /// Edge size and RGBA values, red fastest.
 pub fn parse(text: &str) -> Result<(u32, Vec<f32>)> {
+    // Some programs begin their files with a mark that says how they are written.
+    let text = text.trim_start_matches('\u{feff}');
     let mut n = 0u32;
     let mut v = Vec::new();
     let (mut lo, mut hi) = ([0.0f32; 3], [1.0f32; 3]);
@@ -45,7 +47,20 @@ mod tests {
         (0..8).for_each(|i| s += &format!("{} {} {}\n", i & 1, i >> 1 & 1, i >> 2));
         let (n, v) = parse(&s).unwrap();
         assert_eq!((n, v.len(), v[4]), (2, 32, 1.0));
+        assert_eq!(parse(&format!("\u{feff}{s}")).unwrap(), (n, v), "some programs begin files with a mark");
         assert!(parse("LUT_3D_SIZE 2\n0 0 0\n").is_err());
         assert!(parse("LUT_3D_SIZE 2\n0 zero 0\n").unwrap_err().to_string().contains("line 2"));
+    }
+
+    #[test]
+    fn a_name_with_an_accent_is_read() {
+        // As programs wrote it before everything was UTF-8.
+        let mut b = b"TITLE \"Caf\xe9 \xa9\"\nLUT_3D_SIZE 2\n".to_vec();
+        (0..8).for_each(|i| b.extend(format!("{} {} {}\n", i & 1, i >> 1 & 1, i >> 2).bytes()));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.cube");
+        std::fs::write(&f, b).unwrap();
+        let mut r = crate::render::Renderer::new(crate::render::Gpu::new().unwrap(), (64, 32), 2);
+        r.set_lut(f.to_str()).unwrap();
     }
 }
