@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'controller.dart' show Phone;
+import 'device.dart';
 import 'engine.dart';
 
 double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
@@ -177,6 +178,12 @@ class ExportState {
   final int item, items;
   final List<Json> done;
   final List<String> failed;
+
+  /// How far all of them are, 0 to 1.
+  double get overall => ((item - 1 + progress) / math.max(1, items)).clamp(0, 1);
+
+  /// Nothing is being made, and nothing waits to be looked at.
+  bool get idle => !running && done.isEmpty && failed.isEmpty;
 }
 
 class Session extends ChangeNotifier {
@@ -207,9 +214,18 @@ class Session extends ChangeNotifier {
 
   /// More about the next notice, shown only when asked for. Set before [notice].
   String? noticeDetail;
+
+  /// A button for the next notice: its words, and what it does. Set before [notice].
+  (String, VoidCallback)? noticeAction;
   final status = ValueNotifier(const Status());
   final export = ValueNotifier(const ExportState());
   final ai = ValueNotifier(const AiState());
+
+  /// The window that shows the export is open. How it ends is told elsewhere when it is not.
+  bool exportOpen = false;
+
+  /// Finished videos on a phone, and their address in its gallery.
+  final gallery = <String, Future<String?>>{};
 
   /// The last news about a video being turned into photos.
   final video = ValueNotifier<Json>(const {});
@@ -367,6 +383,29 @@ class Session extends ChangeNotifier {
       'cancelled' => next(cancelled: true),
       _ => next(running: false, progress: 1),
     };
+    // The gallery shows a video only once it was told of it, so that never waits for a window.
+    if (e case {'state': 'done', 'report': {'path': final String path}} when onPhone) gallery[path] = madeVideo(path);
+    if (!export.value.running && !exportOpen) _ended(export.value);
+  }
+
+  /// Tells how an export ended whose window is closed. Its results wait there.
+  void _ended(ExportState x) {
+    if (x.idle) {
+      // Cancelled, by the user who knows it.
+      export.value = const ExportState();
+      return;
+    }
+    final path = x.done.lastOrNull?['path'] as String?;
+    if (path != null) {
+      noticeAction = onPhone ? ('Share', () => gallery[path]?.then((a) => a == null ? null : shareVideo(a))) : ('Show file', () => showVideo(path));
+    }
+    final text = [
+      if (x.done.length == 1) '${path!.split(RegExp(r'[/\\]')).last} is ready.',
+      if (x.done.length > 1) '${x.done.length} videos are ready.',
+      if (x.failed.isNotEmpty) '${x.done.isEmpty ? 'The video' : 'One video'} could not be made. ${x.failed.first}',
+    ].join(' ');
+    notice.value = text;
+    if (SchedulerBinding.instance.lifecycleState case final now? when now != AppLifecycleState.resumed) tellOutside(text);
   }
 
   void _read({bool all = false}) {

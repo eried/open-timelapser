@@ -248,6 +248,11 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       _session.noticeDetail = null;
       return d;
     },
+    action: () {
+      final a = _session.noticeAction;
+      _session.noticeAction = null;
+      return a;
+    },
     child: SafeArea(
       child: ListenableBuilder(
         listenable: _session,

@@ -467,6 +467,30 @@ class _TopBar extends StatelessWidget {
     if (name != null && name.trim().isNotEmpty) s.edit({'name': name.trim()});
   }
 
+  /// Opens the export. While a video is made it says how far that is, and then that it is done,
+  /// until somebody looked.
+  Widget _export(ExportState x, bool busy) {
+    final words = x.running
+        ? 'Exporting${x.note == null ? ' ${(x.overall * 100).round()}%' : ''}'
+        : x.failed.isNotEmpty
+        ? 'Export failed'
+        : switch (x.done.length) {
+            0 => 'Export',
+            1 => 'Video ready',
+            final n => '$n videos ready',
+          };
+    final press = busy && x.idle ? null : onExport;
+    if (!onPhone) return Tooltip(message: '$words${shortcut('E', ctrl: true)}', child: FilledButton(onPressed: press, child: Text(words, style: digits)));
+    return IconButton.filled(
+      tooltip: words,
+      style: IconButton.styleFrom(backgroundColor: Tone.lamp, foregroundColor: Tone.dusk),
+      onPressed: press,
+      icon: x.running
+          ? SizedBox.square(dimension: 20, child: CircularProgressIndicator(value: x.note == null ? x.overall : null, strokeWidth: 2.5, color: Tone.dusk))
+          : Icon(x.idle ? Icons.file_upload_outlined : (x.failed.isEmpty ? Icons.check : Icons.error_outline), size: 20),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = s.model!;
@@ -544,15 +568,7 @@ class _TopBar extends StatelessWidget {
           ),
           if (shape) ShapeMenu(s),
           const SizedBox(width: 6),
-          if (onPhone)
-            IconButton.filled(
-              tooltip: 'Export',
-              style: IconButton.styleFrom(backgroundColor: Tone.lamp, foregroundColor: Tone.dusk),
-              onPressed: m.busy ? null : onExport,
-              icon: const Icon(Icons.file_upload_outlined, size: 20),
-            )
-          else
-            FilledButton(onPressed: m.busy ? null : onExport, child: const Text('Export')),
+          ValueListenableBuilder(valueListenable: s.export, builder: (context, x, _) => _export(x, m.busy)),
           const SizedBox(width: 12),
         ],
       ),
@@ -700,11 +716,14 @@ class RateSlider extends StatelessWidget {
 
 /// Shows notices from anywhere in the app at the bottom of the window.
 class Notices extends StatefulWidget {
-  const Notices(this.notice, {super.key, this.detail, required this.child});
+  const Notices(this.notice, {super.key, this.detail, this.action, required this.child});
   final ValueNotifier<String?> notice;
 
   /// Takes what more there is to say about the notice being shown, if anything.
   final String? Function()? detail;
+
+  /// Takes the button that goes with it, if any.
+  final (String, VoidCallback)? Function()? action;
   final Widget child;
   @override
   State<Notices> createState() => _NoticesState();
@@ -727,8 +746,9 @@ class _NoticesState extends State<Notices> {
     final text = widget.notice.value;
     if (text == null) return;
     final more = widget.detail?.call();
+    final button = more == null ? widget.action?.call() : ('Details', () => _details(more));
     scheduleMicrotask(() {
-      if (!mounted || widget.notice.value == null) return;
+      if (!mounted) return;
       widget.notice.value = null;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -736,25 +756,24 @@ class _NoticesState extends State<Notices> {
           SnackBar(
             content: Text(text),
             width: 460,
-            duration: Duration(seconds: more == null ? 6 : 10),
-            action: more == null
-                ? null
-                : SnackBarAction(
-                    label: 'Details',
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (c) => AlertDialog(
-                        title: const Text('Details'),
-                        content: SelectableText(more),
-                        actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('Close'))],
-                      ),
-                    ),
-                  ),
+            duration: const Duration(seconds: 6),
+            // One with a button stays until it is closed.
+            showCloseIcon: button != null,
+            action: button == null ? null : SnackBarAction(label: button.$1, onPressed: button.$2),
           ),
         );
     });
     if (kDebugMode) debugPrint(text);
   }
+
+  void _details(String text) => showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('Details'),
+      content: SelectableText(text),
+      actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('Close'))],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => widget.child;
@@ -799,28 +818,35 @@ class _RailItemState extends State<_RailItem> {
           selected: w.open,
           label: w.kind.label,
           onTap: w.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 68,
-            height: 52,
-            decoration: BoxDecoration(
-              color: w.open ? Tone.slate : (_hover ? Tone.slate.withValues(alpha: 0.5) : null),
-              border: w.axis == Axis.vertical ? Border(left: edge) : Border(top: edge),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Badge(
-                  isLabelVisible: w.badge,
-                  smallSize: 7,
-                  backgroundColor: Tone.lamp,
-                  textColor: onLamp,
-                  label: w.count != null ? Text('${w.count}') : null,
-                  child: Icon(w.kind.icon, size: 20, color: w.open || w.lit ? Tone.lamp : (_hover ? Tone.snow : Tone.fog)),
-                ),
-                const SizedBox(height: 4),
-                Text(w.kind.label, style: TextStyle(fontSize: 11, color: w.open || _hover ? Tone.snow : Tone.fog)),
-              ],
+          excludeSemantics: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: w.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 68,
+              height: 52,
+              // Round the one that has the keyboard.
+              foregroundDecoration: _focus ? BoxDecoration(border: Border.all(color: Tone.snow, width: 1.5)) : null,
+              decoration: BoxDecoration(
+                color: w.open ? Tone.slate : (_hover ? Tone.slate.withValues(alpha: 0.5) : null),
+                border: w.axis == Axis.vertical ? Border(left: edge) : Border(top: edge),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Badge(
+                    isLabelVisible: w.badge,
+                    smallSize: 7,
+                    backgroundColor: Tone.lamp,
+                    textColor: onLamp,
+                    label: w.count != null ? Text('${w.count}') : null,
+                    child: Icon(w.kind.icon, size: 20, color: w.open || w.lit ? Tone.lamp : (_hover ? Tone.snow : Tone.fog)),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(w.kind.label, style: TextStyle(fontSize: 11, color: w.open || _hover ? Tone.snow : Tone.fog)),
+                ],
+              ),
             ),
           ),
         ),

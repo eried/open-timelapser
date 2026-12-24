@@ -62,23 +62,24 @@ Future<void> openVideo(String path) => switch (Platform.operatingSystem) {
   _ => Process.run('xdg-open', [path]),
 };
 Future<void> showVideo(String path) => switch (Platform.operatingSystem) {
-  'windows' => Process.run('explorer.exe', ['/select,$path']),
+  'windows' => Process.run('explorer.exe', selectIn(path)),
   'macos' => Process.run('open', ['-R', path]),
   _ => Process.run('xdg-open', [File(path).parent.path]),
 };
 
-/// Drives with photos from a camera on them.
-Future<List<Drive>> drives() async {
-  if (Platform.isWindows) {
-    return [
-      for (final c in 'DEFGHIJKLMNOPQRSTUVWXYZ'.split(''))
-        if (Directory('$c:/DCIM').existsSync()) Drive('Camera on $c:', '$c:/DCIM'),
-    ];
-  }
-  if (Platform.isMacOS) return camerasIn(['/Volumes']);
-  if (Platform.isLinux) {
-    final user = Platform.environment['USER'] ?? '';
-    return camerasIn(['/run/media/$user', '/media/$user', '/media']);
+/// What Windows' file manager is told to show a file. In one piece the space in a name would be
+/// taken for the end of it, and slashes for options.
+List<String> selectIn(String path) => ['/select,', path.replaceAll('/', r'\')];
+
+/// Drives with photos from a camera on them. All are asked at once, also those known well when
+/// they are looked at [anew].
+Future<List<Drive>> drives({bool anew = false}) async {
+  if (!Platform.isAndroid) {
+    final all = await placesForCards();
+    if (anew) _known.clear();
+    _known.removeWhere((path, _) => all.every((d) => d.path != path));
+    final there = await Future.wait(all.map(_holds));
+    return [for (final (i, d) in all.indexed) if (there[i]) d];
   }
   if (!Platform.isAndroid) return const [];
   return [
@@ -104,6 +105,11 @@ Future<String?> pickFile(String label, List<String> endings, List<String> kinds,
 Future<String?> madeVideo(String path) => _files.invokeMethod<String>('made', path);
 Future<void> playVideo(String address) => _files.invokeMethod('play', address);
 Future<void> shareVideo(String address) => _files.invokeMethod('share', address);
+
+/// Says how long work ended where it is seen without the app. Only a phone has such a place.
+void tellOutside(String text) {
+  if (Platform.isAndroid) _files.invokeMethod<void>('over', text);
+}
 
 String? _said;
 
