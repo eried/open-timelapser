@@ -139,20 +139,20 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
     // Photos on a card that was not there are read once it is, and those that were developed again.
     let files = look_at_files(set, old.as_ref());
     let new = |i: usize| files.get(i).is_some_and(|f| f.1);
-    let some_new = (0..n).any(new);
-    if some_new {
+    let first_new = (0..n).find(|i| new(*i));
+    if first_new.is_some() {
         forget(cache, &new, n);
     }
     // With a copier every photo has to be copied, however well it is known.
     let done = |a: &Analysis| a.version == version && copy.is_none();
-    if let Some(a) = old.as_ref().filter(|a| done(a) && !some_new) {
+    if let Some(a) = old.as_ref().filter(|a| done(a) && first_new.is_none()) {
         on(Step::Ready { done: n, total: n, analysis: a });
         return Ok(a.clone());
     }
     let kept = |i: usize| old.as_ref().filter(|_| !new(i));
     let turn = |a: &Analysis, i: usize| a.matches[i].filter(|m| m.conf > 0.5).map(|m| m.pose);
     // What is known is there all the while, unless some of it shows what is no more.
-    let whole = old.is_some() && !some_new;
+    let whole = old.is_some() && first_new.is_none();
     let mut a = match &old {
         Some(o) if whole => Analysis { version, ..o.clone() },
         _ => Analysis { version, fov: old.as_ref().map_or(0.0, |o| o.fov), ..Default::default() },
@@ -162,11 +162,12 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
     let mut aligner = Aligner::new(Anchor::Ground, span);
     if whole {
         on(Step::Ready { done: 0, total: n, analysis: &a });
-    } else if let Some((i, pose)) = (0..n).find_map(|i| Some((i, turn(kept(i)?, i)?))) {
-        // Turns go on being counted as they were, or everything framed would shift.
-        if let Ok(p) = load_cached(cache, i) {
-            aligner.start(&gray1280(&p), pose);
-        }
+    }
+    // Turns go on being counted as they were, or everything framed would shift: new photos are lined up with the
+    // nearest one that is as it was.
+    let near = first_new.and_then(|k| (0..n).filter_map(|i| Some((i, turn(kept(i)?, i)?))).min_by_key(|(i, _)| i.abs_diff(k)));
+    if let Some((p, pose)) = near.and_then(|(i, pose)| Some((load_cached(cache, i).ok()?, pose))) {
+        aligner.start(&gray1280(&p), pose);
     }
     let batch = (readers().current_num_threads() * 2).max(8);
     for from in (0..n).step_by(batch) {
