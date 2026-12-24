@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: write
     defaults:
@@ -53,6 +53,49 @@ jobs:
         run: |
           ./tool/package_windows.ps1 -Build
           if (-not (Get-Item out/windows/*-setup.exe)) { throw 'There is no installer.' }
+
+      # There is no graphics card here, so the processor draws, which is slow.
+      - name: The installed app opens, plays photos and can be removed
+        run: |
+          $dir = "$env:RUNNER_TEMP\installed"
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          Start-Process (Get-Item out/windows/*-setup.exe).FullName ($silent + "/DIR=$dir") -Wait
+          if (-not (Test-Path "$dir\licences.txt")) { throw 'The licences are missing.' }
+
+          # Forty photos cut from the README's picture, each a little further to the right.
+          @'
+          import os
+          from PIL import Image
+          os.mkdir('photos')
+          whole = Image.open('docs/main.jpg').convert('RGB')
+          for i in range(1, 41):
+              name = f'photos/IMG_20260101_200000_00_{i:03}.jpg'
+              whole.crop((i * 5, 40, i * 5 + 1350, 940)).save(name, quality=90)
+              os.utime(name, (1767290400 + i * 10,) * 2)
+          '@ | python -
+          if ($LASTEXITCODE) { throw 'The photos could not be made.' }
+
+          $env:OTL_LIBRARY = "$env:RUNNER_TEMP\library"
+          $app = Start-Process "$dir\opentimelapser.exe" "`"$PWD\photos`"", '--bench' -RedirectStandardOutput app.log -RedirectStandardError trouble.log -PassThru
+          for ($i = 0; $i -lt 120 -and -not $app.HasExited; $i++) {
+            if (Select-String 'bench done' app.log -Quiet) { break }
+            Start-Sleep 5
+          }
+          Get-Content app.log, trouble.log
+          if (-not (Select-String 'bench done' app.log -Quiet)) { throw 'The app did not play the photos.' }
+          if (Select-String 'panicked' app.log, trouble.log -Quiet) { throw 'The engine had trouble.' }
+          # Some of it is too slow to be measured without a graphics card ("engine null"), but not all.
+          if (-not (Select-String 'engine {' app.log -SimpleMatch -Quiet)) { throw 'No live picture came.' }
+
+          # While it is open it stays. Closed, it goes without a trace.
+          Start-Process "$dir\unins000.exe" $silent -Wait
+          if (-not (Test-Path "$dir\otl.dll")) { throw 'It was removed while it was open.' }
+          $app.CloseMainWindow() | Out-Null
+          if (-not $app.WaitForExit(60000)) { throw 'The app does not close.' }
+          Start-Process "$dir\unins000.exe" $silent -Wait
+          for ($i = 0; $i -lt 40 -and (Test-Path $dir); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $dir) { Get-ChildItem $dir -Recurse -Name; throw 'Files stay behind.' }
+          if (Test-Path 'HKCU:\Software\Open Timelapser') { throw 'Its registry key stays behind.' }
 
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/')

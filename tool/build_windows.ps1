@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location "$root\engine"
-try { cargo build --release -p otl-ffi; if ($LASTEXITCODE) { throw 'The engine did not build.' } } finally { Pop-Location }
+try { cargo build --release --locked -p otl-ffi; if ($LASTEXITCODE) { throw 'The engine did not build.' } } finally { Pop-Location }
 
 Push-Location "$root\app"
 try {

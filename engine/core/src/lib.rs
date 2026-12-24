@@ -37,6 +37,18 @@ pub mod tools;
 pub mod video_in;
 pub mod viewer;
 
+#[cfg(test)]
+mod older_edits;
+
+/// For tests of what this computer may not have. Where OTL_NEEDS names it, as in `ffmpeg,rife`,
+/// it has to be there.
+#[cfg(test)]
+pub(crate) fn missing(what: &str) {
+    let needs = std::env::var("OTL_NEEDS").unwrap_or_default();
+    assert!(!needs.split(',').any(|n| n == what), "there is no {what} here, and OTL_NEEDS asks for it");
+    eprintln!("nothing was tested: there is no {what} here");
+}
+
 /// Tests that time the preview never run beside tests that keep every core busy.
 #[cfg(test)]
 pub(crate) mod test_lock {

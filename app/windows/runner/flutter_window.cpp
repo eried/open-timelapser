@@ -31,6 +31,8 @@ bool FlutterWindow::OnCreate() {
               flutter_controller_->engine()->GetRegistrarForPlugin(
                   "PreviewTexture")));
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  drop_ = std::make_unique<DropTarget>(
+      GetHandle(), flutter_controller_->engine()->messenger());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -45,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  drop_ = nullptr;
   preview_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

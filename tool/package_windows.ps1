@@ -17,7 +17,7 @@ foreach ($d in $files, $store) { if (Test-Path $d) { Remove-Item $d -Recurse -Fo
 New-Item -ItemType Directory -Force $files, "$store\Assets" | Out-Null
 
 Copy-Item "$release\*" $files -Recurse -Exclude '*.exp', '*.lib', '*.pdb'
-Copy-Item "$root\LICENSE", "$root\THIRD_PARTY.md" $files
+Copy-Item "$root\LICENSE", "$root\THIRD_PARTY.md", "$root\app\assets\licences.txt" $files
 # The other systems' copies of the in-betweener lie next to the PC's.
 foreach ($d in 'android', 'linux', 'macos') { if (Test-Path "$files\rife\$d") { Remove-Item "$files\rife\$d" -Recurse } }
 if (-not (Test-Path "$files\rife\rife-ncnn-vulkan.exe")) { throw 'The AI in-betweener is missing: run tool\get_rife.ps1 and build again.' }
@@ -31,12 +31,16 @@ $name = "OpenTimelapser-$version"
 $zip = "$out\$name-windows-x64.zip"
 Compress-Archive "$files\*" $zip -Force
 
-Copy-Item "$files\*" $store -Recurse
+$sdk = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1).DirectoryName
+$manifest = "$root\packaging\windows\AppxManifest.xml"
 python "$PSScriptRoot\store_icons.py" "$root\app\windows\runner\resources\app_icon.ico" "$store\Assets"
 if ($LASTEXITCODE) { throw 'The Store icons could not be made.' }
-(Get-Content "$root\packaging\windows\AppxManifest.xml" -Raw).Replace('@VERSION@', "$version.0") | Set-Content "$store\AppxManifest.xml" -NoNewline
-$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
-& $sdk pack /o /d $store /p "$out\$name-store.msix" | Select-Object -Last 2
+# Lists the icons with their sizes, while nothing else is in the folder.
+& "$sdk\makepri.exe" new /o /pr $store /cf "$root\packaging\windows\priconfig.xml" /mn $manifest /of "$store\resources.pri" | Out-Null
+if ($LASTEXITCODE) { throw 'The Store icons could not be listed.' }
+Copy-Item "$files\*" $store -Recurse
+(Get-Content $manifest -Raw).Replace('@VERSION@', "$version.0") | Set-Content "$store\AppxManifest.xml" -NoNewline
+& "$sdk\makeappx.exe" pack /o /d $store /p "$out\$name-store.msix" | Select-Object -Last 2
 if ($LASTEXITCODE) { throw 'The Store package could not be made.' }
 
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1

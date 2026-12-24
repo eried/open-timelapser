@@ -15,7 +15,7 @@ The camera is *almost* still, the wind disagrees, and somebody always walks past
 
 * **Steady.** Lines up photos that are *almost* aligned. Wind happens
 * **Bad photos out.** Finds the black frames, the headlights, and you walking past with a headlamp
-* **Look around.** Record the camera move with the mouse, a game controller, or by waving your phone like a crazy person
+* **Look around.** Record the camera move with the mouse, a game controller, or any phone: scan the code and drag, nothing to install. Waving it like a crazy person needs the Android app (soon)
 * **Speed ramps.** Slow for the aurora, fast for the three hours of nothing
 * **Missing photos.** AI makes the ones the camera forgot. It runs on your PC, not in a cloud
 * **Star trails, clock, colours, music.** The fancy stuff
@@ -43,7 +43,7 @@ From [releases](../../releases):
 
 Windows may say it doesn't know me. We never met, it's fine: **More info → Run anyway**
 
-*Needs 64-bit Windows 10 (2004) or newer and a graphics card with DirectX 12*
+*Needs 64-bit Windows 10 (2004) or newer and a graphics card with DirectX 12. Osmo clips also need Microsoft's "HEVC Video Extensions" from its Store, which many PCs already have*
 
 ### Linux
 
@@ -75,10 +75,10 @@ sh tool/build_macos.sh   # Mac
 
 - [x] Windows
 - [x] Linux
-- [x] Phone as remote control (Android)
+- [x] Any phone as remote control
 - [x] Osmo 360 clips without DJI Studio
 - [ ] Microsoft Store
-- [x] The whole app on Android (being tested, not in the releases yet)
+- [ ] The whole app on Android, and steering by waving the phone (being tested, not in the releases yet)
 - [ ] Mac
 - [ ] iPhone
 

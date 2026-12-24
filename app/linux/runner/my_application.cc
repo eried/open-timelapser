@@ -2,15 +2,99 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include "drop_target.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "preview_texture.h"
+
+// The window's size. When it is |whole| it fills its screen, and this is the
+// size it goes back to.
+struct Size {
+  int w, h;
+  gboolean whole;
+};
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  Size size;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// A window that does not fit in |w| x |h| fills the screen.
+static constexpr Size fit(Size s, int w, int h) {
+  return s.w <= w && s.h <= h
+             ? s
+             : Size{MIN(s.w, w * 9 / 10), MIN(s.h, h * 9 / 10), TRUE};
+}
+// Tried whenever this is built.
+static_assert(!fit({1480, 940, FALSE}, 1920, 1053).whole, "it fits");
+static_assert(fit({1480, 940, FALSE}, 1536, 837).whole &&
+                  fit({1480, 940, FALSE}, 1536, 837).h == 753,
+              "too high at 125%");
+static_assert(fit({800, 600, TRUE}, 1920, 1053).whole, "it filled the screen");
+
+// Beside the app's other settings.
+static char* size_file() {
+  const char* library = g_getenv("OTL_LIBRARY");
+  return library && *library
+             ? g_build_filename(library, "window.ini", nullptr)
+             : g_build_filename(g_get_user_data_dir(), "OpenTimelapser",
+                                "window.ini", nullptr);
+}
+
+// The size the window had when it was last closed, or else a good one.
+static Size read_size() {
+  Size size = {1480, 940, FALSE};
+  g_autofree char* path = size_file();
+  g_autoptr(GKeyFile) file = g_key_file_new();
+  g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, nullptr);
+  const int w = g_key_file_get_integer(file, "window", "width", nullptr);
+  const int h = g_key_file_get_integer(file, "window", "height", nullptr);
+  const bool left = w > 0 && h > 0;
+  if (left) {
+    size = {w, h, g_key_file_get_boolean(file, "window", "whole", nullptr)};
+  }
+
+  // It may have been left on the largest screen. New ones open on the main one.
+  GdkDisplay* display = gdk_display_get_default();
+  GdkRectangle room = {};
+  for (int i = 0; i < gdk_display_get_n_monitors(display); i++) {
+    GdkMonitor* monitor = gdk_display_get_monitor(display, i);
+    GdkRectangle r;
+    gdk_monitor_get_workarea(monitor, &r);
+    if (i == 0 || (left ? r.width * r.height > room.width * room.height
+                        : gdk_monitor_is_primary(monitor))) {
+      room = r;
+    }
+  }
+  return room.width > 0 ? fit(size, room.width, room.height) : size;
+}
+
+static void keep_size(Size size) {
+  g_autofree char* path = size_file();
+  g_autofree char* folder = g_path_get_dirname(path);
+  g_mkdir_with_parents(folder, 0755);
+  g_autoptr(GKeyFile) file = g_key_file_new();
+  g_key_file_set_integer(file, "window", "width", size.w);
+  g_key_file_set_integer(file, "window", "height", size.h);
+  g_key_file_set_boolean(file, "window", "whole", size.whole);
+  g_key_file_save_to_file(file, path, nullptr);
+}
+
+static gboolean state_cb(GtkWidget* window, GdkEventWindowState* event,
+                         MyApplication* self) {
+  self->size.whole =
+      (event->new_window_state &
+       (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)) != 0;
+  return FALSE;
+}
+
+static void size_cb(GtkWidget* window, GdkRectangle* at, MyApplication* self) {
+  if (!self->size.whole) {
+    gtk_window_get_size(GTK_WINDOW(window), &self->size.w, &self->size.h);
+  }
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -23,7 +107,13 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 1480, 940);
+  self->size = read_size();
+  gtk_window_set_default_size(window, self->size.w, self->size.h);
+  if (self->size.whole) {
+    gtk_window_maximize(window);
+  }
+  g_signal_connect(window, "window-state-event", G_CALLBACK(state_cb), self);
+  g_signal_connect(window, "size-allocate", G_CALLBACK(size_cb), self);
 
   gtk_window_set_title(window, "Open Timelapser");
 
@@ -48,6 +138,7 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   preview_start(view);
+  drop_start(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -84,9 +175,12 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
+  MyApplication* self = MY_APPLICATION(application);
 
   preview_stop();
+  if (self->size.w > 0) {
+    keep_size(self->size);
+  }
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }

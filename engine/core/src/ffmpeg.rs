@@ -468,6 +468,33 @@ mod tests {
     }
 
     #[test]
+    fn a_video_with_a_song_has_all_of_both() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("song.mp4");
+        let s = Spec { w: 320, h: 180, fps: 30, codec: Codec::H264, bitrate: 1_000_000, sound: true };
+        let (to, (done, written)) = (p.clone(), channel());
+        std::thread::spawn(move || {
+            let mut w = Writer::open(&s, &to).unwrap();
+            let nv12 = vec![128u8; 320 * 180 * 3 / 2];
+            let tone: Vec<i16> = (0..RATE * 5).flat_map(|i| [((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 9000.0) as i16; 2]).collect();
+            for (n, part) in tone.chunks(RATE as usize / 30 * 2).enumerate() {
+                w.picture(&nv12, n as u64).unwrap();
+                w.sound(part).unwrap();
+            }
+            Box::new(w).finish().unwrap();
+            done.send(()).unwrap();
+        });
+        // When sound is missing, FFmpeg waits for it and takes no more pictures.
+        written.recv_timeout(Duration::from_secs(120)).expect("the video gets written");
+        assert_eq!(info(&p).unwrap().frames, 150);
+        let heard = crate::audio::load(&p).unwrap();
+        assert!((heard.seconds() - 5.0).abs() < 0.1, "{} s of sound", heard.seconds());
+        // A second from its middle is still 440 Hz.
+        let ups = heard.pcm[RATE as usize * 4..RATE as usize * 6].as_chunks::<2>().0.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
+        assert!((438..=442).contains(&ups), "{ups}");
+    }
+
+    #[test]
     fn a_video_that_cannot_be_written_says_so() {
         let s = Spec { w: 320, h: 180, fps: 30, codec: Codec::H264, bitrate: 1_000_000, sound: false };
         let mut w = Writer::open(&s, Path::new("/nowhere/at/all.mp4")).unwrap();

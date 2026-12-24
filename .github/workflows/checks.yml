@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [ubuntu-24.04, windows-latest]
+        on: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     defaults:
@@ -40,21 +40,43 @@ jobs:
         run: |
           rustup toolchain install 1.93.0 --profile minimal
           rustup default 1.93.0
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q
-            sudo apt-get install -y -q libudev-dev libasound2-dev ffmpeg mesa-vulkan-drivers libvulkan1
-          else
-            choco install ffmpeg --yes --no-progress > /dev/null
-          fi
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update -q
+              sudo apt-get install -y -q libudev-dev libasound2-dev ffmpeg mesa-vulkan-drivers libvulkan1 ;;
+            Windows) choco install ffmpeg --yes --no-progress > /dev/null ;;
+            macOS) command -v ffmpeg || brew install --quiet ffmpeg ;;
+          esac
+      # OTL_NEEDS names what has to be there, so no test passes by leaving out what it is about.
       - name: Engine tests
         working-directory: engine
         env:
           CARGO_PROFILE_RELEASE_DEBUG: 0
-        run: cargo test --release --locked -p otl-core --lib --no-fail-fast -- --test-threads=2
+          OTL_NEEDS: ffmpeg
+        run: cargo test --release --locked -p otl-core --lib --no-fail-fast -- --test-threads=${{ runner.os == 'macOS' && 1 || 2 }}
+      # On its own, because the other tests would use it too, and it is slow here. Windows has no
+      # Vulkan for it on GitHub, and the Mac's is tried where the Mac app is built.
+      - name: The AI program makes a picture
+        if: runner.os == 'Linux'
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: 0
+          OTL_NEEDS: rife
+          OTL_RIFE: ${{ github.workspace }}/third_party/rife/linux/rife-ncnn-vulkan
+        run: |
+          sh tool/get_rife.sh linux
+          cd engine
+          cargo test --release --locked -p otl-core --lib -- real_rife
 
   app:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,3 +89,10 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
+      - name: The tests left nothing behind
+        run: |
+          git status --porcelain
+          [ -z "$(git status --porcelain)" ]
+      - name: Every library's licence is told
+        if: runner.os == 'Linux'
+        run: python3 tool/licences.py --check

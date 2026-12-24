@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "drop_target.h"
 #include "preview_texture.h"
 #include "win32_window.h"
 
@@ -32,6 +33,9 @@ class FlutterWindow : public Win32Window {
 
   // The live picture. Goes away before the controller does.
   std::unique_ptr<PreviewTexture> preview_;
+
+  // Takes what is dropped on the window. Goes away before the controller too.
+  std::unique_ptr<DropTarget> drop_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

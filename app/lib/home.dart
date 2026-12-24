@@ -259,7 +259,7 @@ class _HomeState extends State<Home> {
         children: [
           _header(context),
           const SizedBox(height: 4),
-          Text('Open a folder of timelapse photos to begin.', style: TextStyle(color: Tone.fog, fontSize: 15)),
+          Text('Open a folder of timelapse photos to begin, or drop it here.', style: TextStyle(color: Tone.fog, fontSize: 15)),
           const SizedBox(height: 20),
           Wrap(
             spacing: 10,

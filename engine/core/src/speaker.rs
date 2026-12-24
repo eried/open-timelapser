@@ -518,7 +518,7 @@ pub mod tests {
     #[test]
     fn the_speakers_take_sound_at_their_own_pace() {
         let Ok(mut o) = out::Out::open() else {
-            return eprintln!("no speakers here");
+            return crate::missing("speakers");
         };
         let t = Instant::now();
         for _ in 0..60 {

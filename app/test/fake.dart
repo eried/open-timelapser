@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Offset, Size;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -58,6 +59,13 @@ class FakeEngine extends Engine {
     'id': 'a', 'camera': 'X5', 'stamp': '20260402_223132', 'count': n, 'interval': 10.0, 'is_360': true, //
     'first_ms': 1775169092000, 'last_ms': 1775170082000, 'width': 5888, 'height': 2944, 'bytes': 1500000000, 'card': card,
   };
+
+  /// Where the app may write for the open project. Gone after the test.
+  late final cache = () {
+    final d = Directory.systemTemp.createTempSync('otl');
+    addTearDown(() => d.deleteSync(recursive: true));
+    return d.path;
+  }();
 
   /// What is different about the photos, such as flat ones.
   Json photos = {};
@@ -187,7 +195,7 @@ class FakeEngine extends Engine {
         final decided = edit['decisions'] as Map;
         return {
           // As it is now, not as it will be.
-          'id': 'a', 'edit': jsonDecode(jsonEncode(edit)), 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': 'nowhere', 'gap_auto': 'blend', //
+          'id': 'a', 'edit': jsonDecode(jsonEncode(edit)), 'set': {...set(), ...photos}, 'undo': true, 'redo': false, 'ready': n, 'busy': false, 'cache': cache, 'gap_auto': 'blend', //
           'review': [for (final i in review) if (!decided.containsKey('$i')) i], 'duration': 3.3, 'rate': 30.0, 'pictures': n, 'closed_gaps': 0, 'ai': ai, 'ai_wanted': aiWanted, 'ai_stopped': aiStopped,
           'gaps': [
             {'at': 50, 'len': 2, 'filled': true, 'how': (edit['gaps'] as Map?)?['50']},

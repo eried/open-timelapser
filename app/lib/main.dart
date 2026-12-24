@@ -12,9 +12,11 @@ import 'package:path/path.dart' as p;
 import 'bench.dart';
 import 'controller.dart';
 import 'device.dart';
+import 'drop.dart';
 import 'editor.dart';
 import 'engine.dart';
 import 'home.dart';
+import 'licences.dart';
 import 'session.dart';
 import 'style.dart';
 
@@ -113,6 +115,7 @@ bool _mediaThere() {
 /// Folders given on the command line are opened right away.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerLicences();
   await findPlaces();
   if (fromStore()) {
     try {
@@ -315,7 +318,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           onPopInvokedWithResult: (gone, _) {
             if (!gone) _session.back();
           },
-          child: _session.model == null ? Home(_session) : Editor(_session),
+          child: Drops(_session, child: _session.model == null ? Home(_session) : Editor(_session)),
         ),
       ),
     ),

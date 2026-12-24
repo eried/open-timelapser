@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "window_place.h"
 
 namespace {
 
@@ -25,6 +26,10 @@ constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
+
+// Where the window was when it was last closed.
+constexpr const wchar_t kPlaceRegKey[] = L"Software\\Open Timelapser";
+constexpr const wchar_t kPlaceRegValue[] = L"Window";
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -51,6 +56,50 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
     enable_non_client_dpi_scaling(hwnd);
   }
   FreeLibrary(user32_module);
+}
+
+MONITORINFO ScreenOf(HMONITOR monitor) {
+  MONITORINFO info = {sizeof(info)};
+  GetMonitorInfo(monitor, &info);
+  return info;
+}
+
+// Where the window was left, or else the middle of the main screen.
+WindowPlace FindPlace(const Win32Window::Size& size) {
+  WindowPlace place = {};
+  DWORD bytes = sizeof(place);
+  if (RegGetValue(HKEY_CURRENT_USER, kPlaceRegKey, kPlaceRegValue,
+                  RRF_RT_REG_BINARY, nullptr, &place,
+                  &bytes) == ERROR_SUCCESS &&
+      bytes == sizeof(place)) {
+    HMONITOR monitor = MonitorFromRect(&place.at, MONITOR_DEFAULTTONULL);
+    if (monitor && StillThere(place.at, ScreenOf(monitor).rcWork)) {
+      return place;
+    }
+  }
+  HMONITOR monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  const double scale_factor = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  return FirstPlace(Scale(size.width, scale_factor),
+                    Scale(size.height, scale_factor),
+                    ScreenOf(monitor).rcWork);
+}
+
+void KeepPlace(HWND window) {
+  WINDOWPLACEMENT now = {sizeof(now)};
+  if (!GetWindowPlacement(window, &now)) {
+    return;
+  }
+  // This one is counted from where a taskbar at the top or on the left ends.
+  const MONITORINFO screen =
+      ScreenOf(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
+  OffsetRect(&now.rcNormalPosition, screen.rcWork.left - screen.rcMonitor.left,
+             screen.rcWork.top - screen.rcMonitor.top);
+  const bool whole = now.showCmd == SW_SHOWMAXIMIZED ||
+                     (now.showCmd == SW_SHOWMINIMIZED &&
+                      (now.flags & WPF_RESTORETOMAXIMIZED));
+  const WindowPlace place = {now.rcNormalPosition, whole};
+  RegSetKeyValue(HKEY_CURRENT_USER, kPlaceRegKey, kPlaceRegValue, REG_BINARY,
+                 &place, sizeof(place));
 }
 
 }  // namespace
@@ -120,25 +169,20 @@ Win32Window::~Win32Window() {
   Destroy();
 }
 
-bool Win32Window::Create(const std::wstring& title,
-                         const Point& origin,
-                         const Size& size) {
+bool Win32Window::Create(const std::wstring& title, const Size& size) {
   Destroy();
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
-  HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  const WindowPlace place = FindPlace(size);
+  whole_ = place.whole;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, place.at.left,
+      place.at.top, place.at.right - place.at.left,
+      place.at.bottom - place.at.top, nullptr, nullptr,
+      GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
@@ -150,7 +194,7 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  return ShowWindow(window_handle_, whole_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
 }
 
 // static
@@ -179,7 +223,15 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_ENDSESSION:
+      // Windows shuts down, and WM_DESTROY never comes.
+      if (wparam) {
+        KeepPlace(hwnd);
+      }
+      break;
+
     case WM_DESTROY:
+      KeepPlace(hwnd);
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {

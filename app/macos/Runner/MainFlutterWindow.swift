@@ -106,8 +106,53 @@ class PreviewTexture: NSObject, FlutterTexture {
   }
 }
 
+/// Takes folders and files dropped on the window, and tells the app on the channel
+/// opentimelapser/drop: "over" while some are held above the window, "drop" with their paths.
+class WindowEvents: NSObject, NSWindowDelegate, NSDraggingDestination {
+  private let drop: FlutterMethodChannel
+  private var pressed = Date.distantPast
+
+  init(_ messenger: FlutterBinaryMessenger) {
+    drop = FlutterMethodChannel(name: "opentimelapser/drop", binaryMessenger: messenger)
+    super.init()
+  }
+
+  /// The app may ask before it ends, and needs its window for that. A second request ends it
+  /// unasked, so a double press counts as one.
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    let last = pressed
+    pressed = Date()
+    if pressed.timeIntervalSince(last) > 2 { NSApp.terminate(nil) }
+    return false
+  }
+
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    drop.invokeMethod("over", arguments: true)
+    return .copy
+  }
+
+  func draggingExited(_ sender: NSDraggingInfo?) {
+    drop.invokeMethod("over", arguments: false)
+  }
+
+  func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    return true
+  }
+
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    drop.invokeMethod("over", arguments: false)
+    let files =
+      sender.draggingPasteboard.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    if files.isEmpty { return false }
+    drop.invokeMethod("drop", arguments: files.map { $0.path })
+    return true
+  }
+}
+
 class MainFlutterWindow: NSWindow {
   private(set) var preview: PreviewTexture?
+  private var events: WindowEvents?
 
   override func awakeFromNib() {
     let project = FlutterDartProject()
@@ -115,12 +160,20 @@ class MainFlutterWindow: NSWindow {
     let flutterViewController = FlutterViewController(project: project)
     self.contentViewController = flutterViewController
     self.title = "Open Timelapser"
-    self.setContentSize(NSSize(width: 1480, height: 900))
     self.minSize = NSSize(width: 800, height: 560)
-    self.center()
+    // The first time in the middle, and no larger than the screen. Then as it was left.
+    let room = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1480, height: 928)
+    let (w, h) = (min(1480, room.width), min(928, room.height))
+    self.setFrame(
+      NSRect(x: room.midX - w / 2, y: room.midY - h / 2, width: w, height: h), display: true)
+    self.setFrameUsingName("Main")
+    self.setFrameAutosaveName("Main")
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     preview = PreviewTexture(flutterViewController.registrar(forPlugin: "PreviewTexture"))
+    events = WindowEvents(flutterViewController.engine.binaryMessenger)
+    self.delegate = events
+    self.registerForDraggedTypes([.fileURL])
 
     super.awakeFromNib()
   }

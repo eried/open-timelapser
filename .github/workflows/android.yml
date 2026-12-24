@@ -53,7 +53,10 @@ jobs:
           version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' app/pubspec.yaml)
           mkdir -p out
           cp app/build/app/outputs/flutter-apk/app-release.apk "out/OpenTimelapser-$version-android.apk"
-          unzip -l out/*.apk | grep -E 'libotl.so|librife.so|flownet.bin'
+          unzip -l out/*.apk > files.txt
+          for f in libotl.so librife.so flownet.bin licences.txt; do
+            grep "$f" files.txt || { echo "$f is missing in the app."; exit 1; }
+          done
           "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs out/*.apk
 
       - name: Into the draft release

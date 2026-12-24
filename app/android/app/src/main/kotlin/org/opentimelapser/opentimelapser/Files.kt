@@ -107,7 +107,11 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
             dir.mkdirs()
             // Under another name first, so a cut-off copy is never taken for the model.
             val part = File(dir, "$name.part")
-            window.assets.open("rife-v4.6/$name").use { i -> part.outputStream().use { i.copyTo(it) } }
+            if (runCatching { window.assets.open("rife-v4.6/$name").use { i -> part.outputStream().use { i.copyTo(it) } } }.isFailure) {
+                // A full phone has no room for it. The app opens all the same, and the next start tries again.
+                part.delete()
+                return
+            }
             part.renameTo(to)
         }
     }
