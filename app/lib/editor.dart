@@ -29,6 +29,14 @@ class _EditorState extends State<Editor> {
   PanelKind? _panel = PanelKind.photos;
   Session get s => widget.session;
 
+  /// Has the keyboard when nothing in the editor does, so keys are heard again once a field or a
+  /// window is left. Tab goes on to what is outside, such as the button of a notice.
+  final _keyboard = FocusScopeNode(debugLabel: 'editor', traversalEdgeBehavior: TraversalEdgeBehavior.parentScope);
+
+  /// Whether there is room for the photo manager beside a panel.
+  bool _both = false;
+  bool get _hidden => s.managerOpen && !_both;
+
   @override
   void initState() {
     super.initState();
@@ -40,14 +48,21 @@ class _EditorState extends State<Editor> {
   void dispose() {
     s.panelAsked.removeListener(_asked);
     s.unsaved.removeListener(_unsaved);
+    _keyboard.dispose();
     super.dispose();
+  }
+
+  /// Opens a panel. Without room for both, the photo manager makes way for it.
+  void _show(PanelKind k) {
+    if (_hidden) s.showManager(false);
+    setState(() => _panel = k);
   }
 
   void _asked() {
     final name = s.panelAsked.value;
     if (name == null) return;
     s.panelAsked.value = null;
-    setState(() => _panel = PanelKind.values.byName(name));
+    _show(PanelKind.values.byName(name));
   }
 
   /// The project stays open when it can't be saved, until its user says otherwise.
@@ -72,27 +87,41 @@ class _EditorState extends State<Editor> {
   void _export() => showDialog<void>(context: context, builder: (_) => ExportSheet(s));
 
   Map<ShortcutActivator, VoidCallback> get _keys {
-    void jump(int by) => s.seekPhoto((s.status.value.photo.round() + by).clamp(0, (s.model?.count ?? 1) - 1).toDouble());
+    void jump(int by, [int rows = 0]) {
+      if (s.managerOpen && (s.managerWalk?.call(by, rows) ?? false) || by == 0) return;
+      s.seekPhoto((s.status.value.photo.round() + by).clamp(0, (s.model?.count ?? 1) - 1).toDouble());
+    }
+
+    // These drop the view, and the rest of a recording would go on from where it was before.
+    void unlessRecording(VoidCallback f) {
+      if (!s.status.value.recording) f();
+    }
+
     return {
       const SingleActivator(LogicalKeyboardKey.space): s.togglePlay,
       const SingleActivator(LogicalKeyboardKey.keyM): () => s.showManager(!s.managerOpen),
-      const SingleActivator(LogicalKeyboardKey.equal): () => s.zoomBy(1 / 1.25),
-      const SingleActivator(LogicalKeyboardKey.add): () => s.zoomBy(1 / 1.25),
+      // On many keyboards the plus needs Shift.
+      for (final shift in [false, true])
+        for (final k in [LogicalKeyboardKey.equal, LogicalKeyboardKey.add]) SingleActivator(k, shift: shift): () => s.zoomBy(1 / 1.25),
       const SingleActivator(LogicalKeyboardKey.numpadAdd): () => s.zoomBy(1 / 1.25),
       const SingleActivator(LogicalKeyboardKey.minus): () => s.zoomBy(1.25),
       const SingleActivator(LogicalKeyboardKey.numpadSubtract): () => s.zoomBy(1.25),
       const SingleActivator(LogicalKeyboardKey.keyR): () {
         // Recording belongs to camera moves, so their panel opens.
-        if (_panel != PanelKind.move) setState(() => _panel = PanelKind.move);
+        if (_panel != PanelKind.move || _hidden) _show(PanelKind.move);
         s.toggleRecord();
       },
-      const SingleActivator(LogicalKeyboardKey.keyK): () => s.run('key_here'),
+      const SingleActivator(LogicalKeyboardKey.keyK): () => unlessRecording(() => s.run('key_here')),
       const SingleActivator(LogicalKeyboardKey.keyX): _toggleHere,
-      const SingleActivator(LogicalKeyboardKey.escape): s.stopLooking,
+      const SingleActivator(LogicalKeyboardKey.escape): () => unlessRecording(s.stopLooking),
       const SingleActivator(LogicalKeyboardKey.arrowLeft): () => jump(-1),
       const SingleActivator(LogicalKeyboardKey.arrowRight): () => jump(1),
       const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): () => jump(-10),
       const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): () => jump(10),
+      if (s.managerOpen) ...{
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => jump(0, -1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => jump(0, 1),
+      },
       const SingleActivator(LogicalKeyboardKey.home): () => s.seekPhoto(s.model!.from.toDouble()),
       for (final c in [true, false]) ...{
         SingleActivator(LogicalKeyboardKey.keyZ, control: c, meta: !c): () => s.run('undo'),
@@ -104,16 +133,32 @@ class _EditorState extends State<Editor> {
   }
 
   void _toggleHere() {
-    final i = s.status.value.photo.round();
+    final i = s.managerPick ?? s.status.value.photo.round();
     s.decide(i, !s.used(i));
   }
 
+  /// These act once, however long they are held.
+  static final _once = {
+    LogicalKeyboardKey.space, LogicalKeyboardKey.escape, LogicalKeyboardKey.keyM, LogicalKeyboardKey.keyR, //
+    LogicalKeyboardKey.keyK, LogicalKeyboardKey.keyX, LogicalKeyboardKey.keyE,
+  };
+
+  bool _typing(BuildContext? at) => at?.findAncestorWidgetOfExactType<EditableText>() != null;
+
+  /// A press with the mouse takes the keyboard away from the button it was on, so Space plays again.
+  void _pressed(PointerDownEvent _) {
+    final at = FocusManager.instance.primaryFocus;
+    if (at != _keyboard && _keyboard.hasFocus && !_typing(at?.context)) at?.unfocus();
+  }
+
   KeyEventResult _key(FocusNode _, KeyEvent e) {
-    final typing = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
-    if (typing || e is KeyUpEvent) return KeyEventResult.ignored;
+    final at = FocusManager.instance.primaryFocus?.context;
+    if (_typing(at) || e is KeyUpEvent) return KeyEventResult.ignored;
+    // A button or a switch that has the keyboard is pressed with Space.
+    if (e.logicalKey == LogicalKeyboardKey.space && at != null && Actions.maybeFind<ActivateIntent>(at) != null) return KeyEventResult.ignored;
     for (final k in _keys.entries) {
       if (k.key.accepts(e, HardwareKeyboard.instance)) {
-        k.value();
+        if (e is! KeyRepeatEvent || !_once.contains(e.logicalKey)) k.value();
         return KeyEventResult.handled;
       }
     }
@@ -121,8 +166,11 @@ class _EditorState extends State<Editor> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Focus(
+  Widget build(BuildContext context) => Listener(onPointerDown: _pressed, child: _screen());
+
+  Widget _screen() {
+    return FocusScope(
+      node: _keyboard,
       autofocus: true,
       onKeyEvent: _key,
       child: ListenableBuilder(
@@ -133,6 +181,7 @@ class _EditorState extends State<Editor> {
           return LayoutBuilder(
             builder: (context, c) {
               final narrow = c.maxWidth < 820;
+              _both = !onPhone && c.maxWidth >= 1250;
               final panel = _panel == null ? null : SidePanel(s, _panel!, key: ValueKey(_panel));
               final picture = Column(
                 children: [
@@ -176,7 +225,7 @@ class _EditorState extends State<Editor> {
                               Expanded(child: picture),
                               if (s.managerOpen) SizedBox(width: (c.maxWidth * 0.34).clamp(360.0, 640.0), child: PhotoManager(s)),
                               // On smaller windows the manager takes the panel's place, so the picture keeps its room.
-                              if (panel != null && !(s.managerOpen && c.maxWidth < 1250))
+                              if (panel != null && !_hidden)
                                 SizedBox(
                                   width: 312,
                                   child: ColoredBox(color: Tone.slate, child: panel),
@@ -292,12 +341,12 @@ class _EditorState extends State<Editor> {
       for (final k in PanelKind.values)
         _RailItem(
           kind: k,
-          open: k == _panel,
+          open: k == _panel && !_hidden,
           axis: axis,
           lit: k == PanelKind.compare && comparing,
           badge: (k == PanelKind.photos && s.model!.review.isNotEmpty) || (k == PanelKind.compare && comparing),
           count: k == PanelKind.photos ? s.model!.review.length : null,
-          onTap: () => setState(() => _panel = _panel == k ? null : k),
+          onTap: () => k == _panel && !_hidden ? setState(() => _panel = null) : _show(k),
         ),
     ];
     return SingleChildScrollView(
@@ -426,7 +475,7 @@ class _TopBar extends StatelessWidget {
       child: Row(
         children: [
           const SizedBox(width: 6),
-          IconButton(tooltip: 'All projects', onPressed: s.closeProject, icon: const Icon(Icons.arrow_back, size: 20)),
+          IconButton(tooltip: 'All projects', onPressed: s.leave, icon: const Icon(Icons.arrow_back, size: 20)),
           Expanded(
             child: Row(
               children: [
@@ -471,13 +520,13 @@ class _TopBar extends StatelessWidget {
           if (!narrow) const PaletteButton(),
           IconButton(
             visualDensity: onPhone ? VisualDensity.compact : null,
-            tooltip: 'Undo (Ctrl+Z)',
+            tooltip: 'Undo${shortcut('Z', ctrl: true)}',
             onPressed: m.raw['undo'] == true ? () => s.run('undo') : null,
             icon: const Icon(Icons.undo, size: 19),
           ),
           IconButton(
             visualDensity: onPhone ? VisualDensity.compact : null,
-            tooltip: 'Redo (Ctrl+Y)',
+            tooltip: 'Redo${shortcut('Y', ctrl: true, mac: '⇧⌘Z')}',
             onPressed: m.raw['redo'] == true ? () => s.run('redo') : null,
             icon: const Icon(Icons.redo, size: 19),
           ),
@@ -521,7 +570,7 @@ class _PlayButton extends StatelessWidget {
     builder: (context, st, _) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: IconButton.filledTonal(
-        tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
+        tooltip: '${st.playing ? 'Pause' : 'Play'}${shortcut('Space')}',
         style: IconButton.styleFrom(backgroundColor: st.recording ? Tone.brake : Tone.ridge, foregroundColor: Tone.snow),
         onPressed: st.recording ? s.toggleRecord : s.togglePlay,
         icon: Icon(st.recording ? Icons.stop : (st.playing ? Icons.pause : Icons.play_arrow)),
@@ -559,7 +608,7 @@ class _TransportState extends State<Transport> {
             children: [
               if (!narrow || onPhone) ...[
                 IconButton(
-                  tooltip: 'Back to the beginning (Home)',
+                  tooltip: 'Back to the beginning${shortcut('Home')}',
                   constraints: const BoxConstraints.tightFor(width: 34, height: 40),
                   padding: EdgeInsets.zero,
                   onPressed: () => s.seekPhoto(s.model!.from.toDouble()),
@@ -568,7 +617,7 @@ class _TransportState extends State<Transport> {
                 const SizedBox(width: 4),
               ],
               IconButton.filledTonal(
-                tooltip: st.playing ? 'Pause (Space)' : 'Play (Space)',
+                tooltip: '${st.playing ? 'Pause' : 'Play'}${shortcut('Space')}',
                 style: IconButton.styleFrom(backgroundColor: Tone.ridge, foregroundColor: Tone.snow),
                 onPressed: s.togglePlay,
                 icon: Icon(st.playing ? Icons.pause : Icons.play_arrow),
@@ -586,7 +635,13 @@ class _TransportState extends State<Transport> {
                     child: Row(
                       children: [
                         Text('${clock(st.t)} / ${clock(st.duration)}', style: digits.copyWith(fontSize: 13)),
-                        if (!narrow) ...[const SizedBox(width: 12), Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits))],
+                        if (!narrow) ...[
+                          const SizedBox(width: 12),
+                          Tooltip(
+                            message: 'The arrow keys go to the next photo, with Shift ten further',
+                            child: Text('photo ${st.photo.round() + 1}', style: quiet.merge(digits)),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -720,23 +775,29 @@ class _RailItem extends StatefulWidget {
 }
 
 class _RailItemState extends State<_RailItem> {
-  bool _hover = false;
+  bool _hover = false, _focus = false;
 
   @override
   Widget build(BuildContext context) {
     final w = widget;
     final edge = BorderSide(color: w.open ? Tone.lamp : Colors.transparent, width: 2);
-    return Semantics(
-      button: true,
-      selected: w.open,
-      label: w.kind.label,
-      excludeSemantics: true,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
+    return MergeSemantics(
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        onShowHoverHighlight: (on) => setState(() => _hover = on),
+        onShowFocusHighlight: (on) => setState(() => _focus = on),
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              w.onTap();
+              return null;
+            },
+          ),
+        },
+        child: Semantics(
+          button: true,
+          selected: w.open,
+          label: w.kind.label,
           onTap: w.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),

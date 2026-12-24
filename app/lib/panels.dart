@@ -108,7 +108,7 @@ class _Review extends StatelessWidget {
               ),
               _Count(
                 out.isEmpty ? 'None left out' : '${out.length} left out',
-                'Black or damaged, or left out by you (X)',
+                'Black or damaged, or left out by you${shortcut('X')}',
                 Icons.block,
                 out.isEmpty || showing('out') ? null : () => s.showManager(true, show: 'out'),
               ),
@@ -628,7 +628,7 @@ class _Takes extends StatelessWidget {
               ValueListenableBuilder(
                 valueListenable: s.status,
                 builder: (context, st, _) => Tooltip(
-                  message: st.recording ? 'Stop (R)' : 'Record a move (R)',
+                  message: '${st.recording ? 'Stop' : 'Record a move'}${shortcut('R')}',
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
                     onPressed: s.toggleRecord,
@@ -848,8 +848,8 @@ class _Keys extends StatelessWidget {
         if (m.keys.isEmpty)
           Quiet(
             m.takes.any((t) => t.enabled)
-                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${onPhone ? '' : ' (K)'}.'
-                : 'Go to a moment, frame it by dragging, then Add keyframe${onPhone ? '' : ' (K)'}. The camera glides between keyframes.',
+                ? 'Pause, drag the picture to correct the move at that moment, then Add keyframe${shortcut('K')}.'
+                : 'Go to a moment, frame it by dragging, then Add keyframe${shortcut('K')}. The camera glides between keyframes.',
           ),
         if (onPhone) Found(s, 'keyframe', align: 0, child: KeyCard(s)),
         for (final (i, k) in onPhone ? const <(int, Json)>[] : m.keys.indexed)
@@ -900,9 +900,6 @@ class _Keys extends StatelessWidget {
     ],
   );
 }
-
-/// Keyboard letters are shown only where there is a keyboard.
-String get keyHint => onPhone ? '' : ' (R)';
 
 /// Whether the playhead sits on a keyframe.
 bool keyHere(Session s) {
@@ -1796,7 +1793,7 @@ class _OverlayState extends State<_Overlay> {
             onChanged: (v) => set({'place': v}, 'place'),
             onEditingComplete: () {
               s.settle();
-              FocusScope.of(context).unfocus();
+              FocusManager.instance.primaryFocus?.unfocus();
             },
           ),
         ]),
@@ -1899,7 +1896,7 @@ class _InfoPartState extends State<_InfoPart> {
             onChanged: _place,
             onEditingComplete: () {
               s.settle();
-              FocusScope.of(context).unfocus();
+              FocusManager.instance.primaryFocus?.unfocus();
             },
           ),
           Dial(
@@ -2632,7 +2629,7 @@ class _ManagerTile extends StatelessWidget {
                     Icon(open ? Icons.grid_view_rounded : Icons.grid_view, size: 17, color: Tone.lamp),
                     const SizedBox(width: 8),
                     const Text('Photo manager', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                    if (keyHint.isNotEmpty) ...[const SizedBox(width: 10), const _Key('M')],
+                    if (!onPhone) ...[const SizedBox(width: 10), const _Key('M')],
                   ],
                 ),
               ),

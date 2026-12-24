@@ -685,11 +685,11 @@ class TimelineViewState extends State<TimelineView> {
     button: true,
     enabled: f != null,
     label: tip,
-    excludeSemantics: true,
     child: InkWell(
       onTap: f,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: SizedBox(
+        width: onPhone ? 36 : 22,
+        height: _ruler,
         child: Icon(i, size: 14, color: f == null ? Tone.ridge : Tone.fog),
       ),
     ),

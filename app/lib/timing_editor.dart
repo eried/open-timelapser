@@ -290,7 +290,9 @@ class _NumberFieldState extends State<NumberField> {
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
+  Widget build(BuildContext context) => Semantics(label: widget.label, child: _field());
+
+  Widget _field() => TextField(
     controller: _c,
     focusNode: _focus,
     style: const TextStyle(fontSize: 14),
@@ -300,7 +302,6 @@ class _NumberFieldState extends State<NumberField> {
       isDense: true,
       border: const OutlineInputBorder(),
       suffixText: widget.suffix,
-      semanticCounterText: widget.label,
       suffixIcon: widget.presets.isEmpty
           ? null
           : PopupMenuButton<double>(
@@ -416,7 +417,7 @@ class _KeysEditorState extends State<KeysEditor> {
                                         SizedBox(
                                           width: w,
                                           child: NumberField(
-                                            label: field,
+                                            label: const {'f': 'Photo', 'yaw': 'Sideways', 'pitch': 'Up, down', 'roll': 'Tilt', 'zoom': 'Zoom'}[field] ?? field,
                                             value: get(),
                                             digits: digits,
                                             suffix: suffix,

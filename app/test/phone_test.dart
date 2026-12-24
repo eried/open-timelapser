@@ -212,8 +212,8 @@ void main() {
       expect(find.descendant(of: find.byType(Preview), matching: find.text('Aligning, 3 of 60')), findsOneWidget);
       expect(find.text('Aligning, 3 of 60'), findsOneWidget);
       if (size != sideways) {
-        expect(t.getCenter(find.byTooltip('Back to the beginning (Home)')).dx, lessThan(t.getCenter(find.byTooltip('Play (Space)')).dx));
-        await t.tap(find.byTooltip('Back to the beginning (Home)'));
+        expect(t.getCenter(find.byTooltip('Back to the beginning')).dx, lessThan(t.getCenter(find.byTooltip('Play')).dx));
+        await t.tap(find.byTooltip('Back to the beginning'));
         expect(e.made('seek_photo').last['f'], 0.0);
       }
       expect(t.takeException(), isNull, reason: '$size');
@@ -365,6 +365,108 @@ void main() {
     expect(find.byType(Editor), findsNothing);
   });
 
+  testWidgets('Back ends a recording, or drawing, before it leaves the project', (t) async {
+    await start(t);
+    final s = sessionOf(t);
+    e.now = const Status(duration: 3.3, photo: 12, fov: 80, flags: 3, drawn: 2);
+    s.poke();
+    await t.pump(const Duration(milliseconds: 20));
+    await t.binding.handlePopRoute();
+    expect(e.made('record').single['on'], false);
+    // The arrow in the top bar is as easily brushed.
+    await t.tap(find.byTooltip('All projects'));
+    expect(e.made('record'), hasLength(2));
+    expect(e.made('close'), isEmpty);
+    e.now = const Status(duration: 3.3, photo: 12, fov: 80, drawn: 3);
+    await t.pump(const Duration(milliseconds: 20));
+    s.outlining.value = true;
+    await t.binding.handlePopRoute();
+    expect(s.outlining.value, isFalse);
+    expect(e.made('close'), isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(e.made('close'), hasLength(1));
+    expect(find.byType(Editor), findsNothing);
+  });
+
+  testWidgets('a panel asked for takes the place of the photo manager', (t) async {
+    await start(t);
+    await t.tap(find.text('Photo manager'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(PanelKind.light.icon)).last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PhotoManager), findsNothing);
+    expect(find.text('Even out the light'), findsOneWidget);
+    // Also the one that is open behind it.
+    sessionOf(t).showManager(true);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(PanelKind.light.icon)).last);
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Even out the light'), findsOneWidget);
+    // On a computer both fit, if the window is wide.
+    onPhone = false;
+    for (final (width, both) in const [(1100.0, false), (1480.0, true)]) {
+      await t.pumpWidget(const SizedBox());
+      e = FakeEngine();
+      await start(t, size: Size(width, 940));
+      await t.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(find.descendant(of: find.byType(TimelineView), matching: find.text('Light')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Even out the light'), findsOneWidget, reason: '$width');
+      expect(find.byType(PhotoManager), both ? findsOneWidget : findsNothing, reason: '$width');
+    }
+  });
+
+  testWidgets('what is dragged or pressed is as large as a fingertip', (t) async {
+    (e.edit['fx'] as Map)['clock'] = true;
+    await start(t);
+    await t.ensureVisible(find.byIcon(PanelKind.overlay.icon));
+    await t.tap(find.byIcon(PanelKind.overlay.icon));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    final corner = t.getSize(find.descendant(of: find.byTooltip('Drag to resize the clock'), matching: find.byType(GestureDetector)));
+    expect(corner.shortestSide, greaterThanOrEqualTo(36));
+    final size = num_((e.edit['fx'] as Map)['clock_size']);
+    await t.timedDragFrom(t.getCenter(find.byTooltip('Drag to resize the clock')), const Offset(40, 10), const Duration(milliseconds: 300));
+    await t.pump();
+    expect(num_((e.edit['fx'] as Map)['clock_size']), greaterThan(size));
+    final all = t.getSize(find.bySemanticsLabel('Show all'));
+    expect(all.width, greaterThanOrEqualTo(36));
+    expect(all.height, 22);
+  });
+
+  testWidgets('the gap explorer fits a phone held sideways', (t) async {
+    await start(t, size: sideways);
+    sessionOf(t).showManager(true, show: 'gaps');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Compare').first);
+    await t.pumpAndSettle();
+    expect(find.byType(GapExplorer), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.ensureVisible(find.text('Close'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    expect(find.byType(GapExplorer), findsNothing);
+  });
+
+  testWidgets('no hint names a key where there is no keyboard', (t) async {
+    await start(t);
+    for (final k in [PanelKind.photos, PanelKind.move]) {
+      await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+      await t.pump(const Duration(milliseconds: 300));
+      if (k == PanelKind.photos) {
+        await t.tap(find.descendant(of: find.byType(Editor), matching: find.byIcon(k.icon)).last);
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      final hints = [for (final w in t.widgetList<Tooltip>(find.byType(Tooltip))) w.message ?? ''];
+      expect(hints, contains('Play'));
+      expect(hints.where((h) => RegExp(r'\((Ctrl|Space|Home|Esc|R|X|K)\b').hasMatch(h)), isEmpty, reason: '$k');
+    }
+  });
+
   testWidgets('holding photos in the manager picks several', (t) async {
     await start(t);
     await t.tap(find.text('Photo manager'));
@@ -436,7 +538,7 @@ void main() {
     expect(e.made('steer').first, {'op': 'steer', 'aim': true});
     expect(e.made('steer').last['q'], [0.0, 0.0, 0.1, 0.99]);
     expect(find.text('Stop turning'), findsOneWidget);
-    await t.tap(find.byTooltip('Play (Space)'));
+    await t.tap(find.byTooltip('Play'));
     await t.pump();
     expect(e.made('steer').last, {'op': 'steer', 'aim': false});
     expect(find.text('Turn the phone to aim'), findsOneWidget);

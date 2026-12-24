@@ -527,8 +527,15 @@ class Session extends ChangeNotifier {
     run('scan', {'folders': folders});
   }
 
-  /// The phone's Back: closes what is open on top, then the project.
-  void back() => managerOpen ? showManager(false) : closeProject();
+  /// The phone's Back: ends or closes what is on top, then the project.
+  void back() {
+    if (status.value.recording) return leave();
+    if (outlining.value) return endOutline();
+    managerOpen ? showManager(false) : leave();
+  }
+
+  /// Goes back to all projects. While a move is recorded this ends it instead, as it is easily pressed by accident.
+  void leave() => status.value.recording ? toggleRecord() : closeProject();
 
   /// Why the open project could not be saved when it was to be closed. Asked about by the editor.
   final unsaved = ValueNotifier<String?>(null);
