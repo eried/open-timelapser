@@ -555,6 +555,23 @@ pub mod tests {
     }
 
     #[test]
+    fn a_song_is_read_again_only_when_its_start_moves_far() {
+        let mut s = Speaker::default();
+        let now = |s: &Speaker| s.link.0.lock().unwrap().song.clone().unwrap();
+        // The tool that finds the beats gives it, still being read.
+        let first = Arc::new(Song::around(0.0, 30.0));
+        s.give("none.wav", first.clone());
+        for from in [0.0, 5.0, 250.0] {
+            s.song(Some(("none.wav", from, from + 30.0)));
+            assert!(Arc::ptr_eq(&now(&s), &first), "{from}");
+        }
+        s.song(Some(("none.wav", 900.0, 930.0)));
+        assert!(!Arc::ptr_eq(&now(&s), &first) && now(&s).covers(900.0, 930.0));
+        s.song(None);
+        assert!(s.link.0.lock().unwrap().song.is_none());
+    }
+
+    #[test]
     fn the_volume_is_heard_at_once_and_without_a_click() {
         let song = Heard::from(vec![10_000i16; RATE as usize * 2 * 4]);
         let mut v = Voice::default();
