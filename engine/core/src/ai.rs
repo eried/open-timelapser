@@ -155,8 +155,14 @@ pub fn plain(e: &anyhow::Error) -> String {
     .into()
 }
 
-/// Makes made picture `i` at full size from its two photos, then its preview.
+/// Makes made picture `i` at full size from its two photos, then its preview. A crash in there, as
+/// over a damaged photo, is a failure like any other, so whoever waits for the end hears of it.
 pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicBool) -> Result<()> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| put(maker, cache, set, i, stop)));
+    r.unwrap_or_else(|_| bail!("The in-betweener crashed."))
+}
+
+fn put(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicBool) -> Result<()> {
     let (a, b, t) = made_of(i).context("not a made picture")?;
     let photo = |i: usize| -> Result<PathBuf> {
         let f = set.files.get(i).context("no such photo")?;
@@ -257,6 +263,14 @@ pub(crate) mod tests {
         let none: Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, _: &AtomicBool| Ok(()));
         assert!(make(&none, &d.path().join("cache"), &s, made_id(0, 1, 0.5), &AtomicBool::new(false)).is_err());
         assert!(!file(&d.path().join("cache"), made_id(0, 1, 0.5), false).exists());
+    }
+
+    #[test]
+    fn a_crash_is_an_error_too() {
+        let d = tempfile::tempdir().unwrap();
+        let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
+        let crash: Maker = Arc::new(|_: &Path, _: &Path, _: f32, _: &Path, _: &AtomicBool| panic!("made up for a test"));
+        assert!(make(&crash, &d.path().join("cache"), &s, made_id(0, 1, 0.5), &AtomicBool::new(false)).is_err());
     }
 
     #[test]

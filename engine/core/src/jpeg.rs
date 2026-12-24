@@ -113,6 +113,18 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// A JPEG of the whole 360, with the note that lets galleries look around in it.
+pub fn encode_360(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
+    let note = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True" GPano:FullPanoWidthPixels="{w}" GPano:FullPanoHeightPixels="{h}" GPano:CroppedAreaImageWidthPixels="{w}" GPano:CroppedAreaImageHeightPixels="{h}" GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let mut out = Vec::new();
+    let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
+    e.add_app_segment(1, &[b"http://ns.adobe.com/xap/1.0/\0".as_slice(), note.as_bytes()].concat())?;
+    e.encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
+    Ok(out)
+}
+
 /// What a camera writes about a photo: when (its own local time), which camera, what size.
 pub struct Stamp {
     pub local_ms: i64,

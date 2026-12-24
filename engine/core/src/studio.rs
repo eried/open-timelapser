@@ -1453,7 +1453,8 @@ impl Inner {
         // Under another name first, so a full disk leaves nothing that looks like a picture. A phone
         // takes only pictures among pictures, so its ending stays.
         let part = path.with_extension("part.jpg");
-        let b = crate::jpeg::encode(&pic.px, pic.w, pic.h, 95)?;
+        let whole = p.set.is_360 && p.view.projection == crate::project::Projection::Full;
+        let b = if whole { crate::jpeg::encode_360(&pic.px, pic.w, pic.h, 95)? } else { crate::jpeg::encode(&pic.px, pic.w, pic.h, 95)? };
         let r = std::fs::write(&part, b).and_then(|()| std::fs::File::options().write(true).open(&part)?.sync_all()).and_then(|()| std::fs::rename(&part, &path));
         if r.is_err() {
             let _ = std::fs::remove_file(&part);

@@ -122,6 +122,9 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     if !r.poor.is_empty() {
         println!("damaged photos, shown from their previews: {:?}", r.poor);
     }
+    if r.soft {
+        println!("the photos were made smaller, as the graphics card has too little memory");
+    }
     println!("{:.1?}", r.waits);
     Ok(())
 }

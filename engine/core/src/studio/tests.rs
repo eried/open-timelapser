@@ -582,7 +582,12 @@ fn the_picture_on_the_screen_is_saved_as_in_the_video() {
         let v = r.go(json!({"op": "save_picture", "w": 540, "h": 960, "folder": out}));
         let p = PathBuf::from(v["path"].as_str().unwrap());
         assert!(p.starts_with(&out) && p.extension().unwrap() == "jpg", "{p:?}");
-        crate::jpeg::decode(&std::fs::read(&p).unwrap()).unwrap()
+        let b = std::fs::read(&p).unwrap();
+        // Galleries let you look around in it.
+        let round = b.windows(38).any(|w| w == b"GPano:ProjectionType=\"equirectangular\"");
+        let p = crate::jpeg::decode(&b).unwrap();
+        assert_eq!(round, p.w == 1024, "only the whole 360 is marked");
+        p
     };
     let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / a.len() as f32;
     let p = save();

@@ -16,7 +16,7 @@ pub type Piece = (Vec<u8>, Vec<i16>);
 /// An encoder that takes no picture for this long has hung.
 const HUNG: Duration = Duration::from_secs(120);
 /// What an encoder gets to put its file away when the video is not wanted any more.
-const PATIENCE: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_millis(1500);
 
 pub struct Making<'a> {
     to: Option<SyncSender<Piece>>,

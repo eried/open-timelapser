@@ -109,9 +109,12 @@ pub fn rgba(b: &[u8], size: (u32, u32)) -> Result<Image> {
 
 /// The whole photo `i`. A damaged one is shown from its preview, and why comes along.
 fn whole(f: &Path, cache: &Path, i: usize, size: (u32, u32)) -> Result<(Image, Option<anyhow::Error>)> {
-    let e = match std::fs::read(f).map_err(Into::into).and_then(|b| rgba(&b, size)) {
-        Ok(p) => return Ok((p, None)),
-        Err(e) => e,
+    let read = || rgba(&std::fs::read(f)?, size);
+    // A damaged photo may also crash what reads it.
+    let e = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) {
+        Ok(Ok(p)) => return Ok((p, None)),
+        Ok(Err(e)) => e,
+        Err(_) => anyhow!("the photo is damaged"),
     };
     let made = crate::ai::made_of(i);
     let name = made.map_or_else(|| format!("Photo {}", i + 1), |(a, b, _)| format!("The AI picture between photos {} and {}", a + 1, b + 1));
