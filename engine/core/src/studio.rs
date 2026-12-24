@@ -5,10 +5,10 @@ use crate::align::Anchor;
 use crate::catalog::{self, SetInfo};
 use crate::export::{self, Preset};
 use crate::ingest::{self, Analysis, Step};
-use crate::project::{History, Key, Project, Sample, Take};
+use crate::project::{History, Key, Project, Sample, SpeedTrack, Take};
 use crate::remote::{Desk, Remote, Said, Steer, Told};
 use crate::render::{Compare, Gpu};
-use crate::timeline::{speed_at, Camera, Timeline};
+use crate::timeline::{short, speed_at, Camera, Kept, Timeline};
 use crate::viewer::{Note, Output, Scene, Viewer};
 use crate::{analyze, tools};
 use anyhow::{bail, Context, Result};
@@ -28,6 +28,7 @@ struct Open {
     history: History,
     analysis: Arc<Analysis>,
     timeline: Result<Arc<Timeline>, String>,
+    kept: Kept,
     cancel: Arc<AtomicBool>,
     /// Still reading or copying.
     busy: bool,
@@ -54,6 +55,41 @@ impl Open {
             .filter(|i| matches!(t.verdicts[*i as usize], analyze::Verdict::Review { .. }) && !p.decisions.contains_key(i))
             .collect()
     }
+    /// Makes the Timing lane again in every step of the edit that leaves it to the song.
+    fn song_lanes(&mut self) {
+        let mut last: Option<(Project, Option<SpeedTrack>)> = None;
+        self.history.song_lanes(|p| {
+            if let Some((_, t)) = last.as_ref().filter(|l| same_song(&l.0, p)) {
+                return t.clone();
+            }
+            let t = tools::song_lane(p, &self.analysis).ok();
+            last = Some((p.clone(), t.clone()));
+            t
+        });
+    }
+}
+
+/// Whether the song asks for the same Timing lane in both.
+fn same_song(p: &Project, q: &Project) -> bool {
+    // Moves only count when one brings its own speed.
+    let own = |p: &Project| p.takes.iter().any(|t| t.enabled && t.use_speed);
+    let alike = |a: &Take, b: &Take| (a.enabled, a.use_speed, a.join, a.adjust.trim, a.adjust.shift) == (b.enabled, b.use_speed, b.join, b.adjust.trim, b.adjust.shift) && Arc::ptr_eq(&a.samples, &b.samples);
+    let moves = !own(p) && !own(q) || p.takes.len() == q.takes.len() && p.takes.iter().zip(&q.takes).all(|(a, b)| alike(a, b));
+    moves && p.music == q.music && p.pace == q.pace && p.section == q.section && p.decisions == q.decisions && p.threshold == q.threshold && p.gaps == q.gaps
+}
+
+/// Whether a recording can be a move. Within one photo there is nothing to move over.
+fn far_enough(v: &[Sample]) -> bool {
+    v.len() > 2 && v[v.len() - 1].f - v[0].f >= 1.0
+}
+
+/// The project a helper began with, and how to tell that it is still the one that is open.
+struct Began {
+    project: Project,
+    analysis: Arc<Analysis>,
+    timeline: Arc<Timeline>,
+    cache: PathBuf,
+    open: Arc<AtomicBool>,
 }
 
 pub struct Studio(Arc<Inner>);
@@ -715,6 +751,7 @@ impl Inner {
             dir: dir.clone(),
             analysis: Default::default(),
             timeline: Err("Reading photos".into()),
+            kept: Default::default(),
             cancel: cancel.clone(),
             busy: true,
             reading: None,
@@ -743,7 +780,12 @@ impl Inner {
                 let _ = h.join();
             }
             let r = me.import(&set, &dir, store.as_deref(), &cancel);
-            if me.mine(&cancel, |o| o.busy = false).is_none() {
+            let done = |o: &mut Open| {
+                o.busy = false;
+                // Chosen while photos were still coming, a song knew only some of them.
+                o.song_lanes();
+            };
+            if me.mine(&cancel, done).is_none() {
                 return;
             }
             let read = r.is_ok();
@@ -856,8 +898,8 @@ impl Inner {
         let tool = self.maker.lock().unwrap().is_some();
         let scene = self.with(|o| {
             let p = &o.history.now;
-            let cache = o.dir.join("cache");
-            o.timeline = Timeline::build_with(p, &o.analysis, &crate::ai::ready_in(&cache), tool).map(Arc::new).map_err(|e| e.to_string());
+            let made = o.kept.pictures(&o.dir.join("cache"));
+            o.timeline = Timeline::build_from(p, &o.analysis, &|i| made.contains(&i), tool, &mut o.kept).map(Arc::new).map_err(|e| e.to_string());
             let Ok(t) = &o.timeline else { return Ok(None) };
             Ok(Some(Scene { project: Arc::new(p.clone()), timeline: t.clone(), analysis: o.analysis.clone(), cache: o.dir.join("cache") }))
         })?;
@@ -1010,17 +1052,30 @@ impl Inner {
     }
 
     fn edit(self: &Arc<Self>, label: &str, f: impl FnOnce(&mut Project) -> Result<()>) -> Result<()> {
-        let frames = self.with(|o| {
-            let old = o.history.now.clone();
-            let mut p = old.clone();
-            f(&mut p)?;
-            p.tidy();
-            self.follow_song(&mut p, o)?;
-            o.history.edit(label, p);
-            let new = &o.history.now;
-            Ok(new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align)
-        })?;
+        let frames = self.with(|o| self.step(o, label, f))?;
         self.changed(frames)
+    }
+
+    /// The same for work that took a while. False when its project is no longer the open one, and
+    /// then nothing is changed.
+    fn edit_later(self: &Arc<Self>, open: &Arc<AtomicBool>, label: &str, f: impl FnOnce(&mut Project) -> Result<()>) -> Result<bool> {
+        match self.mine(open, |o| self.step(o, label, f)) {
+            Some(frames) => self.changed(frames?).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// One step in the edit. True when it changes what is shown of each photo.
+    fn step(self: &Arc<Self>, o: &mut Open, label: &str, f: impl FnOnce(&mut Project) -> Result<()>) -> Result<bool> {
+        let old = o.history.now.clone();
+        let mut p = old.clone();
+        f(&mut p)?;
+        p.tidy();
+        self.follow_song(&mut p, o)?;
+        o.history.edit(label, p);
+        let new = &o.history.now;
+        let light = new.light != old.light || new.view.horizon != old.view.horizon;
+        Ok(new.decisions != old.decisions || new.threshold != old.threshold || light || new.align != old.align)
     }
 
     /// Finds the beats again when that is tuned, and keeps the Timing lane with the song.
@@ -1042,11 +1097,10 @@ impl Inner {
             p.music.follow = false;
             return Ok(());
         }
-        let same = p.music == old.music && p.pace == old.pace && p.section == old.section && p.decisions == old.decisions && p.threshold == old.threshold && p.gaps == old.gaps;
-        if same {
+        if same_song(p, old) {
             return Ok(());
         }
-        match Timeline::build(p, &o.analysis).and_then(|t| tools::speed_to_music(p, &t)) {
+        match tools::song_lane(p, &o.analysis) {
             Ok(s) => p.speed = s,
             Err(e) if !old.music.follow => return Err(e),
             // A setting on its way through values that find nothing leaves the lane as it was.
@@ -1066,18 +1120,22 @@ impl Inner {
             let r = song.read(Path::new(&path), &mut || {}).map(|()| Arc::new(crate::audio::Rises::of(&song.heard())));
             me.listening.store(false, Ordering::Relaxed);
             match r {
-                Ok(r) => {
-                    *me.song.lock().unwrap() = Some((path.clone(), r.clone()));
-                    let _ = me.edit("music", |p| {
-                        if p.music.path.as_ref() == Some(&path) {
-                            p.music.hear(&r);
-                        }
-                        Ok(())
-                    });
-                }
+                Ok(r) => me.heard(path, r),
                 Err(e) => me.emit(json!({"event": "tool", "name": "song", "message": format!("{e:#}")})),
             }
         });
+    }
+
+    /// A song was read. Its beats belong to every step of the edit that has it, so undo keeps them.
+    fn heard(self: &Arc<Self>, path: String, r: Arc<crate::audio::Rises>) {
+        *self.song.lock().unwrap() = Some((path.clone(), r.clone()));
+        let open = self.with(|o| {
+            o.history.heard(&path, &r);
+            o.song_lanes();
+            Ok(())
+        });
+        // The project may have been closed meanwhile.
+        let _ = open.and_then(|()| self.changed(false));
     }
 
     fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
@@ -1122,14 +1180,12 @@ impl Inner {
 
     fn add_take(self: &Arc<Self>, samples: Vec<Sample>, name: Option<String>) {
         let samples = crate::timeline::unwrap(&samples);
-        if samples.len() < 3 {
+        if !far_enough(&samples) {
             self.emit(json!({"event": "take", "message": "The recording was too short to keep."}));
             return;
         }
         let r = self.edit("", |p| {
-            let id = p.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-            let name = name.unwrap_or_else(|| format!("Take {id}"));
-            p.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
+            p.add_take(samples, name);
             Ok(())
         });
         match r {
@@ -1141,21 +1197,10 @@ impl Inner {
     /// Makes keyframes that follow a take closely, and switches the take off. Keyframes can
     /// then be changed one by one.
     fn take_to_keys(self: &Arc<Self>, id: u32) -> Result<()> {
-        let take = self.with(|o| o.history.now.takes.iter().find(|t| t.id == id).cloned().context("no such take"))?;
-        let path = crate::timeline::smoothed(&take.path(), take.smoothing);
-        let (a, b) = take.span().context("Nothing is left of this move.")?;
-        let marks = crate::timeline::simplify(&path, 1.5);
-        let a_ = self.with(|o| Ok(o.analysis.clone()))?;
+        let a = self.with(|o| Ok(o.analysis.clone()))?;
         self.edit("", |p| {
+            p.keys = tools::take_to_keys(p, &a, id)?;
             p.takes.iter_mut().filter(|t| t.id == id).for_each(|t| t.enabled = false);
-            p.keys.retain(|k| k.f < a - 0.5 || k.f > b + 0.5);
-            let tl = Timeline::build(p, &a_)?;
-            for s in &marks {
-                let base = tl.without_keys(s.f);
-                let yaw = (s.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
-                p.keys.push(Key { f: s.f, yaw, pitch: s.pitch - base.pitch, roll: s.roll - base.roll, zoom: (base.fov / s.fov).log2(), warmth: 0.0, ease: None });
-            }
-            p.keys.sort_by(|a, b| a.f.total_cmp(&b.f));
             Ok(())
         })
     }
@@ -1166,9 +1211,10 @@ impl Inner {
         let (f, c) = (s.photo, s.cam);
         let base = self.with(|o| Ok(o.timeline()?.without_keys(f)))?;
         self.edit("", |p| {
+            // One that is there already still goes on to the next as it did.
+            let (ease, turns) = p.keys.iter().find(|k| (k.f - f).abs() <= 0.5).map_or((None, 0), |k| (k.ease, k.turns));
             p.keys.retain(|k| (k.f - f).abs() > 0.5);
-            let yaw = (c.yaw - base.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            p.keys.push(Key { f, yaw, pitch: c.pitch - base.pitch, roll: c.roll - base.roll, zoom: (base.fov / c.fov).log2(), warmth: c.warmth, ease: None });
+            p.keys.push(Key { f, yaw: short(c.yaw - base.yaw), pitch: c.pitch - base.pitch, roll: c.roll - base.roll, zoom: (base.fov / c.fov).log2(), warmth: c.warmth, turns, ease });
             Ok(())
         })?;
         self.viewer.look(None);
@@ -1201,10 +1247,16 @@ impl Inner {
             match &o.timeline {
                 Ok(t) => {
                     v["duration"] = t.duration().into();
+                    // The seconds it can be made with these photos and speeds, as far as may be asked for.
+                    v["shortest"] = t.shortest.max(0.2).into();
+                    v["longest"] = t.longest.min(3600.0).into();
                     v["rate"] = t.rate.into();
                     v["pictures"] = t.slots.len().into();
                     v["closed_gaps"] = t.closed_gaps.into();
                     v["ai_wanted"] = t.wanted_ai().len().into();
+                    // For each range smoothed by AI, how many of its pictures the video shows.
+                    let seen = |r: &crate::project::Smooth| t.ai.iter().filter_map(|i| crate::ai::made_of(*i)).filter(|(a, b, _)| *a >= r.from as usize && *b <= r.to as usize && *b == a + 1).count();
+                    v["smooth_shown"] = p.smooth.iter().map(seen).collect::<Vec<_>>().into();
                     v["ai_stopped"] = (!t.wanted_ai().is_empty() && self.ai.lock().unwrap().stopped_at.is_some()).into();
                     v["gaps"] = t.gaps.iter().map(|g| json!({"at": g.0, "len": g.1, "filled": g.2, "how": p.gaps.get(&(g.0 as u32))})).collect();
                 }
@@ -1226,12 +1278,7 @@ impl Inner {
             let n = used.len();
             let col = |f: &dyn Fn(usize) -> f32| (0..n).map(|i| (f(i) as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
             let pose = |k: usize| col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.pose.arr()[k]));
-            let light = {
-                let r = o.history.now.light.recipe();
-                let (f, tr) = crate::analyze::light_steps(&a.stats[..n], &used, &r);
-                let round = |v: Vec<f32>| v.into_iter().map(|x| (x as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
-                (round(f), round(tr))
-            };
+            let light = t.map(|t| &t.light);
             let turn = |i: usize| t.and_then(|t| t.poses.get(i));
             let errors: Map<String, Value> = a.stats.iter().enumerate().filter_map(|(i, s)| Some((i.to_string(), s.error.clone()?.into()))).collect();
             Ok(json!({
@@ -1239,7 +1286,8 @@ impl Inner {
                 "gain": col(&|i| t.map_or(1.0, |t| t.gains[i][1])), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
                 "match": col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.conf)),
                 // How the light is evened, step by step: flicker, then the slow trend.
-                "light_flicker": light.0, "light_trend": light.1, "light_recipe": o.history.now.light.recipe(),
+                "light_flicker": col(&|i| light.and_then(|l| l.flicker.get(i)).map_or(1.0, |g| g[1])), "light_trend": col(&|i| light.and_then(|l| l.trend.get(i)).copied().unwrap_or(1.0)),
+                "light_recipe": o.history.now.light_recipe(),
                 // The turn each photo gets to steady it, after strength and smoothing.
                 "fix_pitch": col(&|i| turn(i).map_or(0.0, |p| p.x)), "fix_yaw": col(&|i| turn(i).map_or(0.0, |p| p.y)), "fix_roll": col(&|i| turn(i).map_or(0.0, |p| p.z)),
                 "used": used, "verdicts": verdicts, "errors": errors, "away": (0..n).filter(|i| a.stats[*i].away).collect::<Vec<_>>(),
@@ -1255,7 +1303,9 @@ impl Inner {
             let t = o.timeline()?;
             let last = (o.history.now.set.files.len() - 1) as f32;
             let at: Vec<f32> = (0..n).map(|i| last * i as f32 / (n - 1) as f32).collect();
-            let c: Vec<Camera> = at.iter().map(|f| t.camera(*f)).collect();
+            let mut c: Vec<Camera> = at.iter().map(|f| t.camera(*f)).collect();
+            // One line, also where the view goes past straight behind.
+            (1..n).for_each(|i| c[i].yaw = c[i - 1].yaw + short(c[i].yaw - c[i - 1].yaw));
             let col = |f: &dyn Fn(&Camera) -> f32| c.iter().map(f).collect::<Vec<_>>();
             Ok(json!({
                 "yaw": col(&|c| c.yaw), "pitch": col(&|c| c.pitch), "fov": col(&|c| c.fov),
@@ -1499,68 +1549,85 @@ impl Inner {
         Ok(json!({"file": f, "w": p.w, "h": p.h}))
     }
 
-    /// Helpers that fill in part of the edit. They answer with a `tool` event.
+    /// Helpers that fill in part of the edit. They answer with a `tool` event, unless their project
+    /// was closed meanwhile.
     fn tool(self: &Arc<Self>, v: &Value) -> Result<()> {
-        let name: String = arg(v, "name")?;
-        let (p, a, cache, tl) = self.with(|o| Ok((o.history.now.clone(), o.analysis.clone(), o.dir.join("cache"), o.timeline()?.clone())))?;
-        let (me, v) = (self.clone(), v.clone());
-        std::thread::spawn(move || {
-            let r = (|| -> Result<()> {
-                match name.as_str() {
-                    "aurora" => {
-                        me.add_take(tools::aurora_path(&a, &tl, p.section, p.view.fov)?, Some("Aurora".into()));
-                        Ok(())
-                    }
-                    "level" => {
-                        let (pitch, roll) = tools::level(&cache, &tl)?;
-                        me.edit("", |p| {
-                            (p.view.level_pitch, p.view.level_roll) = (pitch, roll);
-                            Ok(())
-                        })
-                    }
-                    "song" => {
-                        let f: String = arg(&v, "path")?;
-                        // Heard once its first second is read. The rest, and its beats, follow.
-                        me.listening.store(true, Ordering::Relaxed);
-                        let song = Arc::new(crate::audio::Song::default());
-                        let mut taken = Ok(());
-                        let read = song.read(Path::new(&f), &mut || {
-                            me.viewer.song(f.clone(), song.clone());
-                            taken = me.edit("song", |p| {
-                                let m = &mut p.music;
-                                m.path = Some(f.clone());
-                                [&mut m.beats, &mut m.loud, &mut m.wave, &mut m.rise].into_iter().for_each(|v| v.clear());
-                                Ok(())
-                            });
-                        });
-                        let done = read.and(taken).and_then(|()| {
-                            me.emit(json!({"event": "edited", "frames": false}));
-                            let r = Arc::new(crate::audio::Rises::of(&song.heard()));
-                            *me.song.lock().unwrap() = Some((f.clone(), r.clone()));
-                            me.edit("song", |p| {
-                                if p.music.path.as_ref() == Some(&f) {
-                                    p.music.hear(&r);
-                                }
-                                Ok(())
-                            })?;
-                            me.with(|o| {
-                                o.history.settle();
-                                Ok(())
-                            })
-                        });
-                        me.listening.store(false, Ordering::Relaxed);
-                        done
-                    }
-                    _ => bail!("unknown tool {name}"),
-                }
-            })();
+        let (name, path): (String, Option<String>) = (arg(v, "name")?, arg(v, "path")?);
+        let began = self.began()?;
+        let told = name.clone();
+        let crashed = move |me: &Arc<Inner>| {
+            me.listening.store(false, Ordering::Relaxed);
+            me.emit(json!({"event": "tool", "name": told}));
+        };
+        self.work(crashed, move |me| {
             let mut e = json!({"event": "tool", "name": name});
-            if let Err(x) = r {
-                e["message"] = format!("{x:#}").into();
+            match me.help(&name, path, &began) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) if me.mine(&began.open, |_| ()).is_none() => return,
+                Err(x) => e["message"] = format!("{x:#}").into(),
             }
             me.emit(e);
         });
         Ok(())
+    }
+
+    fn began(&self) -> Result<Began> {
+        self.with(|o| Ok(Began { project: o.history.now.clone(), analysis: o.analysis.clone(), timeline: o.timeline()?.clone(), cache: o.dir.join("cache"), open: o.cancel.clone() }))
+    }
+
+    /// Does what a helper is for. False when its project is not open any more.
+    fn help(self: &Arc<Self>, name: &str, path: Option<String>, began: &Began) -> Result<bool> {
+        let (p, tl) = (&began.project, &began.timeline);
+        match name {
+            "aurora" => {
+                let samples = tools::aurora_path(&began.analysis, tl, p.section, p.view.fov)?;
+                if !far_enough(&samples) {
+                    bail!("There are too few photos here for a move.");
+                }
+                let done = self.edit_later(&began.open, "", |p| {
+                    p.add_take(samples, Some("Aurora".into()));
+                    Ok(())
+                })?;
+                if done {
+                    self.emit(json!({"event": "take"}));
+                }
+                Ok(done)
+            }
+            "level" => {
+                let (pitch, roll) = tools::level(&began.cache, tl)?;
+                self.edit_later(&began.open, "", |p| {
+                    (p.view.level_pitch, p.view.level_roll) = (pitch, roll);
+                    Ok(())
+                })
+            }
+            "song" => {
+                let f = path.context("no song")?;
+                // Heard once its first second is read. The rest, and its beats, follow.
+                self.listening.store(true, Ordering::Relaxed);
+                let song = Arc::new(crate::audio::Song::default());
+                let mut taken = Ok(true);
+                let read = song.read(Path::new(&f), &mut || {
+                    self.viewer.song(f.clone(), song.clone());
+                    taken = self.edit_later(&began.open, "", |p| {
+                        let m = &mut p.music;
+                        if m.path.as_ref() != Some(&f) {
+                            m.path = Some(f.clone());
+                            [&mut m.beats, &mut m.loud, &mut m.wave, &mut m.rise].into_iter().for_each(|v| v.clear());
+                        }
+                        Ok(())
+                    });
+                });
+                let done = read.and(taken);
+                if let Ok(true) = done {
+                    self.emit(json!({"event": "edited", "frames": false}));
+                    self.heard(f, Arc::new(crate::audio::Rises::of(&song.heard())));
+                }
+                self.listening.store(false, Ordering::Relaxed);
+                done
+            }
+            _ => bail!("unknown tool {name}"),
+        }
     }
 }
 

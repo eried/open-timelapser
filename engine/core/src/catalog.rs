@@ -24,7 +24,7 @@ pub struct FileInfo {
     pub height: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SetInfo {
     pub id: String,
     pub camera: String,

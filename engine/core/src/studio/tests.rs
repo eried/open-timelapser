@@ -3,6 +3,8 @@ use crate::rot::Pose;
 use crate::synth::{frame, Scene as Pretend};
 use crate::viewer::Memory;
 
+mod timing;
+
 struct Rig {
     dir: tempfile::TempDir,
     studio: Studio,
