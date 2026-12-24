@@ -28,7 +28,7 @@ class Imports {
   Imports(this.s);
   final Session s;
 
-  /// Whether the window of an import is open. It says everything itself.
+  /// Whether the window of the import that goes on is open. It says everything itself.
   final shown = ValueNotifier(false);
 
   /// What is asked of the engine. The first one is being read.
@@ -107,13 +107,16 @@ class Imports {
         if (e['dim'] == true) _say('This clip is too dark to line up its two lenses well. Import a daylight clip from the same camera once, then this one again.');
       default:
         if (_stopping || _asked < 2) {
-          // What was asked for since then still gets its turn.
+          // It does not count. What was asked for since then still gets its turn.
           _stopping = false;
-          if (_list.isNotEmpty) _list.removeAt(0);
-          _asked = _list.length;
-          _made = 0;
-          _said.clear();
-          _list.isEmpty ? s.video.value = e : _next();
+          String? path;
+          if (_list.isNotEmpty) {
+            path = _list.removeAt(0)['path'] as String;
+            _asked--;
+          }
+          if (_list.isNotEmpty) return _next();
+          if (_said.isNotEmpty) return _end();
+          s.video.value = {...e, 'path': ?path};
           return;
         }
         // It ended by itself. The others need not.

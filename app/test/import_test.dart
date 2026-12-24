@@ -425,6 +425,87 @@ void main() {
     expect(find.textContaining('a.OSV: It could not be finished.'), findsOneWidget);
   });
 
+  List<Json> clipsOf(String names) => [for (final n in names.split('')) {'path': 'E:/c/$n.OSV', 'every': 1}];
+
+  testWidgets('Stop does not take away what the clips before had to say', (t) async {
+    final s = await start(t);
+    s.imports.add(clipsOf('abc'));
+    await t.pump();
+    e.emit({'event': 'import_video', 'state': 'done', 'folder': 'C:/lib/a', 'dim': true});
+    await t.pump();
+    await t.tap(find.text('Stop'));
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pump();
+    expect(e.made('import_video'), hasLength(2));
+    expect(find.text('Stop'), findsNothing);
+    // The stopped ones do not count, so nothing about one of several comes first.
+    expect(find.textContaining(RegExp(r'^a\.OSV: This clip is too dark')), findsOneWidget);
+  });
+
+  testWidgets('what ends behind the window of another clip is still told on the start page', (t) async {
+    final s = await start(t);
+    for (final first in [
+      {'state': 'done', 'folder': 'C:/lib/a', 'dim': true},
+      {'state': 'failed', 'message': 'The clip is damaged.'},
+    ]) {
+      s.imports.add(clipsOf('ab'));
+      e.emit({'event': 'import_video', 'state': 'running', 'done': 3, 'total': 100});
+      await open(t, s, 'E:/c/c.OSV');
+      e
+        ..emit({'event': 'import_video', ...first})
+        ..emit({'event': 'import_video', 'state': 'failed', 'message': 'The card came loose.'});
+      await t.pump();
+      expect(go, findsOneWidget);
+      expect(inWindow(find.textContaining('came loose')), findsNothing);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(find.byType(VideoImport), findsNothing);
+      expect(find.textContaining('b.OSV: The card came loose.'), findsOneWidget);
+      await t.tap(find.bySemanticsLabel('Close this message'));
+      await t.pump();
+    }
+  });
+
+  testWidgets('Stop leaves the choice in the window of the clip that was stopped, and in no other', (t) async {
+    final s = await start(t);
+    s.imports.add(clipsOf('ab'));
+    e.emit({'event': 'import_video', 'state': 'running', 'done': 3, 'total': 100});
+    await open(t, s, 'E:/c/a.OSV');
+    e
+      ..emit({'event': 'import_video', 'state': 'done', 'folder': 'C:/lib/a'})
+      ..emit({'event': 'import_video', 'state': 'running', 'done': 3, 'total': 100});
+    await t.pump();
+    expect(inWindow(find.textContaining('Clip 2 of 2')), findsOneWidget);
+    await t.tap(inWindow(find.text('Stop')));
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pumpAndSettle();
+    // The first one is done, and would be offered again.
+    expect(find.byType(VideoImport), findsNothing);
+
+    await open(t, s, 'E:/c/c.OSV');
+    await t.tap(go);
+    await t.pump();
+    await t.tap(inWindow(find.text('Stop')));
+    e.emit({'event': 'import_video', 'state': 'cancelled'});
+    await t.pumpAndSettle();
+    expect(go, findsOneWidget);
+  });
+
+  testWidgets('a folder that could not be asked about does not spoil the next choice', (t) async {
+    final s = await start(t);
+    await open(t, s, r'C:\v\clip.mp4');
+    void choose(String to) => t.widget<WhereTo>(find.byType(WhereTo)).onChanged(to);
+    e.fail = 'The drive is gone.';
+    choose('X:/gone');
+    await t.pump();
+    expect(inWindow(find.text('The drive is gone.')), findsOneWidget);
+    expect(go, findsNothing);
+    choose('D:/there');
+    await t.pump();
+    expect(find.text('The drive is gone.'), findsNothing);
+    expect(go, findsOneWidget);
+  });
+
   testWidgets('removing a project says where its photos stay and how much that is', (t) async {
     e.projects = [
       {...FakeEngine.set(), 'name': 'Night one', 'thumb': 'nowhere.jpg', 'strip': <String>[], 'folder': r'C:\lib\photos\20260402\Camera01'},

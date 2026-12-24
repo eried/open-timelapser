@@ -881,9 +881,11 @@ class VideoImport extends StatefulWidget {
   final String path;
 
   static Future<void> show(BuildContext context, Session s, String path) async {
-    s.imports.shown.value = true;
+    final i = s.imports..shown.value = s.video.value['state'] == 'running' && '${s.video.value['path'] ?? ''}' == path;
     await showDialog<void>(context: context, barrierDismissible: false, builder: (_) => VideoImport(s, path));
-    s.imports
+    // What another one had to say meanwhile is still to be read on the start page.
+    if (!i.shown.value) return;
+    i
       ..shown.value = false
       ..seen();
   }
@@ -903,7 +905,7 @@ class _VideoImportState extends State<VideoImport> {
   double? _apart;
 
   /// This window is about the import that goes on, not about one still to begin.
-  late bool _on = _state == 'running' && '${s.video.value['path'] ?? ''}' == widget.path;
+  late bool _on = s.imports.shown.value;
 
   Session get s => widget.s;
   Object? get _state => s.video.value['state'];
@@ -929,13 +931,16 @@ class _VideoImportState extends State<VideoImport> {
       final to = photosFolder(_to);
       _info = s.engine.call('video_info', {'path': widget.path, if (to.isNotEmpty) 'to': to}) as Json;
       if (first && _osv) _keep = keepOf(num_(_info!['interval_s']));
+      _problem = null;
     } on EngineError catch (e) {
       _problem = e.message;
     }
   }
 
   void _news() {
-    if (_on && _state == 'done' && s.video.value['message'] == null) {
+    final v = s.video.value;
+    // Nothing is left to say or to choose here: it is done, or it was another one's turn that was stopped.
+    if (_on && v['message'] == null && (_state == 'done' || _state == 'cancelled' && (v['path'] ?? widget.path) != widget.path)) {
       // Hidden a moment ago, it is on its way out already.
       if (ModalRoute.of(context)?.isCurrent ?? false) Navigator.of(context).pop();
       return;
@@ -947,13 +952,13 @@ class _VideoImportState extends State<VideoImport> {
   }
 
   /// What the import that ended here had to say, instead of beginning anew.
-  String? get _said => _on && (_state == 'done' || _state == 'failed' && s.video.value['items'] != null) ? s.video.value['message'] as String? : null;
+  String? get _said => _on && (_state == 'done' || _state == 'failed' && s.video.value['path'] != widget.path) ? s.video.value['message'] as String? : null;
 
   void _start() {
     bringTo = _to;
     saveSettings();
     final (to, busy) = (photosFolder(), _state == 'running');
-    _on = !busy;
+    s.imports.shown.value = _on = !busy;
     s.imports.add([
       {'path': widget.path, 'every': _keep, if (to.isNotEmpty) 'to': to, if (_info?['guessed'] == true) 'interval_s': _apart ?? num_(_info!['interval_s'])},
     ]);
@@ -965,7 +970,7 @@ class _VideoImportState extends State<VideoImport> {
   Widget build(BuildContext context) {
     final v = s.video.value;
     final options = !_running && _said == null;
-    final wrong = _problem ?? (_state == 'failed' && (v['path'] ?? widget.path) == widget.path ? v['message'] as String? : null);
+    final wrong = _problem ?? (_state == 'failed' && v['path'] == widget.path ? v['message'] as String? : null);
     return AlertDialog(
       scrollable: true,
       title: Text(_osv ? 'Osmo clip to 360 photos' : 'Video to photos'),
