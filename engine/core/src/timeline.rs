@@ -112,8 +112,8 @@ struct Over {
     strength: f32,
     /// Spans of moves higher up that take over, and so hide this one.
     above: Vec<(f32, f32)>,
-    /// Whole turns that bring it nearest to each segment below.
-    turns: Vec<[f32; 2]>,
+    /// Whole turns that bring it nearest to each segment below, each from a photo on.
+    turns: Vec<Vec<(f32, [f32; 2])>>,
 }
 
 /// What takes long to work out, kept from one edit to the next. It is made anew only when what it
@@ -201,7 +201,7 @@ impl Timeline {
             poses: kept.turns(p, a, n),
             gains,
             light,
-            segments: segments(&moves),
+            segments: segments(&moves, p.ease),
             overs: overs(&moves),
             verdicts,
             used,
@@ -579,18 +579,26 @@ impl Timeline {
         c
     }
 
+    /// How much one of the moves on top counts at a photo. Those above it that take over hide it.
+    fn weight(&self, o: &Over, f: f32) -> f32 {
+        let hidden = o.above.iter().map(|&(a, b)| presence(a, b, f, self.ease)).fold(0.0, f32::max);
+        presence(o.from, o.to, f, self.ease) * o.strength * (1.0 - hidden)
+    }
+
     /// The same with only the lowest `n` of the moves on top, and as many turns round as recorded.
     fn stacked(&self, i: usize, f: f32, n: usize) -> Camera {
         let mut c = self.segments.get(i).map_or(self.base, |s| s.at(f));
         for o in &self.overs[..n] {
-            let hidden = o.above.iter().map(|&(a, b)| presence(a, b, f, self.ease)).fold(0.0, f32::max);
-            let w = presence(o.from, o.to, f, self.ease) * o.strength * (1.0 - hidden);
+            let w = self.weight(o, f);
             if w <= 0.0 {
                 continue;
             }
             let s = sample(&o.path, f);
             match o.join {
-                Join::Mix => c = mix(c, Camera { yaw: s.yaw + o.turns[i][0], pitch: s.pitch, roll: s.roll + o.turns[i][1], fov: s.fov, warmth: c.warmth }, w),
+                Join::Mix => {
+                    let [yaw, roll] = o.turns[i][o.turns[i].partition_point(|t| t.0 <= f).max(1) - 1].1;
+                    c = mix(c, Camera { yaw: s.yaw + yaw, pitch: s.pitch, roll: s.roll + roll, fov: s.fov, warmth: c.warmth }, w);
+                }
                 Join::Add => {
                     let s0 = sample(&o.path, o.from);
                     c.yaw += (s.yaw - s0.yaw) * w;
@@ -604,25 +612,37 @@ impl Timeline {
         c
     }
 
-    /// Decides which way round views are mixed, once for each segment and each border: the way that
-    /// is the short one at most of its photos. Looked for at every photo, it would change where two
-    /// views get half a turn apart, and the picture would flip over.
+    /// Decides which way round views are mixed: the one that is short at most of the photos, and that
+    /// one for all of them. Looked for at every photo, it would change where two views get half a
+    /// turn apart, and the picture would flip over.
     fn decide_turns(&mut self) {
         let last = self.segments.len().saturating_sub(1);
         for k in 0..self.overs.len() {
+            // Where a move below comes in or goes, another way may be the short one.
+            let below = self.overs[..k].iter().filter(|o| o.join == Join::Mix).flat_map(|o| o.above.iter().copied().chain([(o.from, o.to)]));
+            let news: Vec<f32> = below.map(|(a, b)| (a, b, self.ease.min((b - a) * 0.5) * 0.5)).flat_map(|(a, b, e)| [a + e, b - e]).collect();
             for i in 0..=last {
                 let o = &self.overs[k];
                 let from = if i == 0 { o.from } else { o.from.max(self.segments[i].from - self.half(i)) };
                 let to = if i == last { o.to } else { o.to.min(self.segments[i].to + self.half(i + 1)) };
-                let n = if o.join == Join::Mix && to > from { 64 } else { 0 };
-                let seen = (0..n).map(|j| from + (to - from) * (j as f32 + 0.5) / n as f32).map(|f| (self.stacked(i, f, k), Camera { yaw: sample(&o.path, f).yaw, roll: sample(&o.path, f).roll, ..self.base }));
-                let turns = nearest(&seen.collect::<Vec<_>>());
+                let n = if o.join == Join::Mix && to > from { (to - from).clamp(64.0, 512.0) as usize } else { 0 };
+                let step = (to - from) / n.max(1) as f32;
+                let at: Vec<(f32, f32)> = (0..n).map(|j| from + step * (j as f32 + 0.5)).map(|f| (f, self.weight(o, f))).collect();
+                // Where it is not seen, or nothing but it, all ways look the same. So there it can change.
+                let counts = |w: f32| w * (1.0 - w);
+                let on = |a: &(f32, f32), b: &(f32, f32)| counts(a.1) > 1e-4 && counts(b.1) > 1e-4 && !news.iter().any(|n| *n > a.0 && *n <= b.0);
+                let mut turns = vec![(from, [0.0; 2])];
+                for part in at.chunk_by(on).filter(|p| counts(p[0].1) > 1e-4) {
+                    let own = |f: f32| Camera { yaw: sample(&o.path, f).yaw, roll: sample(&o.path, f).roll, ..self.base };
+                    let pairs: Vec<(Camera, Camera, f32)> = part.iter().map(|&(f, w)| (self.stacked(i, f, k), own(f), counts(w))).collect();
+                    turns.push((part[0].0 - step, nearest(&pairs)));
+                }
                 self.overs[k].turns.push(turns);
             }
         }
         for i in 1..=last {
             let f = self.segments[i].from;
-            self.segments[i].turns = nearest(&[(self.view_on(i - 1, f), self.view_on(i, f))]);
+            self.segments[i].turns = nearest(&[(self.view_on(i - 1, f), self.view_on(i, f), 1.0)]);
         }
     }
 
@@ -664,17 +684,17 @@ fn mix(a: Camera, b: Camera, t: f32) -> Camera {
 }
 
 /// Whole turns, sideways and rolled, that bring the second view of each pair nearest to the first,
-/// as it is for most of them. Of two as good, those that come first.
-fn nearest(pairs: &[(Camera, Camera)]) -> [f32; 2] {
+/// as it is for most of them, counted by how much each matters. Of two as good, those that come first.
+fn nearest(pairs: &[(Camera, Camera, f32)]) -> [f32; 2] {
     let of = |v: fn(&Camera) -> f32| {
-        let mut votes: Vec<(f32, usize)> = vec![];
-        for k in pairs.iter().map(|(a, b)| ((v(a) - v(b)) / 360.0).round()) {
+        let mut votes: Vec<(f32, f32)> = vec![];
+        for (k, w) in pairs.iter().map(|(a, b, w)| (((v(a) - v(b)) / 360.0).round(), *w)) {
             match votes.iter_mut().find(|v| v.0 == k) {
-                Some(v) => v.1 += 1,
-                None => votes.push((k, 1)),
+                Some(v) => v.1 += w,
+                None => votes.push((k, w)),
             }
         }
-        votes.iter().rev().max_by_key(|v| v.1).map_or(0.0, |v| v.0 * 360.0)
+        votes.into_iter().reduce(|a, b| if b.1 > a.1 * 1.001 { b } else { a }).map_or(0.0, |v| v.0 * 360.0)
     };
     [of(|c| c.yaw), of(|c| c.roll)]
 }
@@ -928,7 +948,7 @@ fn overs(all: &[Move]) -> Vec<Over> {
 
 /// Splits the timeline between the takes that take over. Where they overlap the later one wins.
 /// Gaps between takes are shared: each side holds its framing up to the middle.
-fn segments(all: &[Move]) -> Vec<Segment> {
+fn segments(all: &[Move], ease: f32) -> Vec<Segment> {
     let takes: Vec<&Move> = all.iter().filter(|t| t.join == Join::Replace).collect();
     let mut cuts: Vec<f32> = takes.iter().flat_map(|t| [t.from, t.to]).collect();
     cuts.sort_by(f32::total_cmp);
@@ -943,6 +963,12 @@ fn segments(all: &[Move]) -> Vec<Segment> {
             }
         }
     }
+    // What others leave of a move for less than half an ease is no more than a gap between them.
+    let (mut k, n) = (0, out.len());
+    out.retain(|&(i, from, to)| {
+        k += 1;
+        k == 1 || k == n || to - from >= ease * 0.5 || to - from > (takes[i].to - takes[i].from) * 0.999
+    });
     for k in 1..out.len() {
         let m = (out[k - 1].2 + out[k].1) * 0.5;
         out[k - 1].2 = m;
@@ -1132,6 +1158,31 @@ pub(crate) mod tests {
         p.takes = vec![take(1, 0.0, 50.0, |_| 0.0, 1.0), take(2, 50.0, 99.0, |f| 175.0 + (f - 50.0) * 1.5, 1.0)];
         let t = Timeline::build(&p, &a).unwrap();
         assert!(biggest_step(&t) < 3.0, "{}", biggest_step(&t));
+    }
+
+    /// Where two moves nearly touch, the one below them would only flash up.
+    #[test]
+    fn what_peeks_through_for_a_moment_is_passed_over() {
+        let (mut p, a) = project(100);
+        p.takes = vec![take(1, 0.0, 99.0, |_| 90.0, 1.0), take(2, 5.0, 50.0, |_| 10.0, 1.0), take(3, 50.4, 95.0, |_| 20.0, 1.0)];
+        let t = Timeline::build(&p, &a).unwrap();
+        assert!((200..800).all(|f| (9.9..20.1).contains(&t.camera(f as f32 / 10.0).yaw)), "{}", t.camera(50.2).yaw);
+        // Left alone for longer, it is seen.
+        p.takes[2] = take(3, 60.0, 95.0, |_| 20.0, 1.0);
+        assert!((Timeline::build(&p, &a).unwrap().camera(55.0).yaw - 90.0).abs() < 0.1);
+    }
+
+    /// Fully mixed in, a move is all that is seen, and where it goes the view turns back the short way.
+    #[test]
+    fn a_move_mixed_in_fully_ends_the_short_way() {
+        let (mut p, a) = project(100);
+        p.view.yaw = 0.0;
+        p.takes = vec![take(1, 20.0, 80.0, |f| (f - 20.0) * 5.0, 1.0)];
+        p.takes[0].join = Join::Mix;
+        let t = Timeline::build(&p, &a).unwrap();
+        let yaw = |f: f32| short(t.camera(f).yaw);
+        assert!((yaw(50.0) - 150.0).abs() < 0.1 && (yaw(74.0) + 45.0).abs() < 1.0, "{} {}", yaw(50.0), yaw(74.0));
+        assert!((200..800).all(|f| short(t.camera(f as f32 / 10.0).yaw - t.camera(f as f32 / 10.0 + 0.1).yaw).abs() < 2.0));
     }
 
     /// Whatever is below, a mixed move lies between it and itself, not behind both of them.
