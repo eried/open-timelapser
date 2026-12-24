@@ -26,9 +26,11 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final log = File('${dir.path}/log.txt');
     expect(reportOf('A system\nA card', log), 'Open Timelapser $appVersion\nA system\nA card');
-    log.writeAsStringSync([for (var i = 1; i <= 100; i++) 'line $i'].join('\n'));
+    // The last one was cut off in the middle of a letter, as by the crash it tells of.
+    log.writeAsBytesSync([...utf8.encode([for (var i = 1; i <= 100; i++) 'line $i'].join('\n')), 0xC3]);
     final lines = reportOf('A system', log).split('\n');
-    expect((lines.length, lines[3], lines.last), (33, 'line 71', 'line 100'));
+    expect((lines.length, lines[3]), (33, 'line 71'));
+    expect(lines.last, startsWith('line 100'));
   });
 
   test('choices are written down and come back', () {

@@ -295,7 +295,14 @@ class _ExportSheetState extends State<ExportSheet> {
               TextButton(onPressed: () => s.run('export_cancel'), child: const Text('Cancel export')),
               FilledButton.tonal(onPressed: () => Navigator.pop(context), child: const Text('Keep editing')),
             ] else ...[
-              TextButton(onPressed: () => s.export.value = const ExportState(), child: const Text('Export another')),
+              TextButton(
+                onPressed: () {
+                  // The last one took room.
+                  _asked = null;
+                  s.export.value = const ExportState();
+                },
+                child: const Text('Export another'),
+              ),
               FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
             ],
           ],

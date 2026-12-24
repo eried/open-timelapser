@@ -98,6 +98,29 @@ void main() {
     expect(t.widget<FilledButton>(go).onPressed, isNotNull);
   });
 
+  testWidgets('after an export the sheet asks anew what is free', (t) async {
+    await sheet(t);
+    await press(t, '4K');
+    await t.tap(go);
+    await t.pump();
+    // The first video took the room of a second one.
+    e.size = {'bytes': 3200000000, 'free': 1100000000};
+    e
+      ..emit({
+        'event': 'export',
+        'state': 'done',
+        'item': 1,
+        'items': 1,
+        'report': {'path': r'C:\v\night.mp4', 'seconds': 3.3, 'took': 2.0, 'bytes': 9000000},
+      })
+      ..emit({'event': 'export', 'state': 'idle'});
+    await t.pump();
+    await press(t, 'Export another');
+    expect(find.text('3.2 GB, and 1.1 GB is free'), findsOneWidget);
+    expect(t.widget<FilledButton>(go).onPressed, isNull);
+    await t.pump(const Duration(seconds: 10));
+  });
+
   testWidgets('the picture at the playhead can be saved', (t) async {
     await sheet(t);
     await press(t, '1080p');

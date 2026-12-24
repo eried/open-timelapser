@@ -1,6 +1,7 @@
 /// Which version this is, whose work is inside, and where to get help.
 library;
 
+import 'dart:convert' show Utf8Codec;
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -21,7 +22,8 @@ const _project = 'https://github.com/eried/open-timelapser';
 String reportOf(String computer, File log) {
   var lines = const <String>[];
   try {
-    lines = log.readAsLinesSync();
+    // A crash can cut off its last letter.
+    lines = log.readAsLinesSync(encoding: const Utf8Codec(allowMalformed: true));
   } on FileSystemException {
     // Nothing went wrong yet.
   }
