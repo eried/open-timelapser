@@ -356,7 +356,7 @@ fn cards() -> Vec<Card> {
             let of = std::path::Path::new("/sys/class/net").join(&id);
             let (name, kind) = match () {
                 _ if on(libc::IFF_POINTOPOINT) || is_tunnel(&id) => ("VPN", Kind::Tunnel),
-                _ if of.join("wireless").exists() => ("Wi-Fi", Kind::Wifi),
+                _ if ["wireless", "phy80211"].iter().any(|k| of.join(k).exists()) => ("Wi-Fi", Kind::Wifi),
                 _ if of.join("device").exists() => ("Cable", Kind::Cable),
                 _ if cfg!(target_os = "macos") && id.starts_with("en") => ("Network", Kind::Cable),
                 _ => ("Network", Kind::Made),
