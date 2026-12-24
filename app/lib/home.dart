@@ -172,6 +172,10 @@ class _HomeState extends State<Home> {
 
   /// What a look found, the camera's clips and the projects, in this order.
   List<Widget> _lists() => [
+    ValueListenableBuilder(
+      valueListenable: copying,
+      builder: (_, on, _) => on ? const Column(children: [SizedBox(height: 30), LinearProgressIndicator(minHeight: 2), Quiet('Copying the video')]) : const SizedBox(),
+    ),
     if (s.scanning) ...[const SizedBox(height: 30), const LinearProgressIndicator(minHeight: 2), const Quiet('Looking for timelapses')],
     if (s.sets case final all?) ...[
       // A timelapse opened before is under Recent, with its edit, not here again.
@@ -191,12 +195,13 @@ class _HomeState extends State<Home> {
         for (final f in found) _Found(s, f),
       ],
     ],
-    if (s.clips.isNotEmpty) ...[
+    if (s.clips.isNotEmpty || s.cutOff > 0) ...[
       const SizedBox(height: 30),
       const Text('Camera clips', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
       const Quiet('Clips from an Osmo 360. Each one becomes a folder of 360 photos, its two lenses joined here.'),
       const SizedBox(height: 8),
       for (final c in s.clips) _Clip(s, c),
+      if (s.cutOff > 0) Quiet(s.cutOff == 1 ? '1 clip can\'t be read: the recording was cut short.' : '${s.cutOff} clips can\'t be read: the recordings were cut short.'),
     ],
     if (s.projects.isNotEmpty) ...[
       const SizedBox(height: 34),
@@ -778,6 +783,9 @@ class _VideoImportState extends State<VideoImport> {
         else ...[
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
           if (_problem == null) FilledButton(onPressed: few ? null : _start, child: const Text('Import and convert')),
+          // The part Windows needs for most phones' videos and all camera clips.
+          if (_problem?.contains('Microsoft Store') ?? false)
+            FilledButton(onPressed: () => openVideo('ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7'), child: const Text('Open the Store')),
         ],
       ],
     );

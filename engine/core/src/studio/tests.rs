@@ -1048,14 +1048,20 @@ fn a_video_is_imported_as_a_set() {
         }
         e.finish().unwrap();
     }
-    assert_eq!(r.go(json!({"op": "video_info", "path": v}))["frames"], 20);
+    let i = r.go(json!({"op": "video_info", "path": v}));
+    assert_eq!((&i["frames"], i.get("imported")), (&json!(20), None), "{i}");
     r.go(json!({"op": "import_video", "path": v, "every": 2}));
     let dir = r.wait("done", |v| v["event"] == "import_video" && v["state"] == "done");
+    assert_eq!((&dir["made"], &dir["wanted"], &dir["dim"]), (&json!(10), &json!(10), &json!(false)), "{dir}");
+    // From now on it says how many photos there are already.
+    let i = r.go(json!({"op": "video_info", "path": v}));
+    assert_eq!((&i["imported"], &i["folder"]), (&json!(10), &dir["folder"]), "{i}");
     assert!(r.events.lock().unwrap().iter().any(|v| v["event"] == "import_video" && v["state"] == "running"));
     // The photos live in the library, and are a project at once, there after a restart too.
     assert!(dir["folder"].as_str().unwrap().contains("library"), "{dir}");
     let list = r.go(json!({"op": "projects"}));
     assert_eq!((&list[0]["count"], list[0]["strip"].as_array().unwrap().len()), (&json!(10), 8), "{list}");
+    assert_eq!(list[0]["stamp"], i["stamp"]);
     let id = list[0]["id"].clone();
     r.enter(json!({"op": "open", "project": id}));
     r.go(json!({"op": "edit", "patch": {"name": "From a video"}}));
@@ -1084,7 +1090,7 @@ fn osv_info_has_space_and_times() {
     let p = osv_at(r.dir.path(), "CAM_20260924220639_0012_D.OSV", 1674, true);
     let i = r.go(json!({"op": "video_info", "path": p}));
     assert_eq!((i["kind"].as_str(), i["frames"].as_u64(), i["w"].as_u64(), i["h"].as_u64()), (Some("osv"), Some(1674), Some(7680), Some(3840)), "{i}");
-    assert_eq!((i["interval_s"].as_f64(), i["start"].as_str(), i["bytes_per_photo"].as_u64()), (Some(5.0), Some("2026-09-24 22:06"), Some(10_500_000)), "{i}");
+    assert_eq!((i["interval_s"].as_f64(), i["start"].as_str(), i["bytes_per_photo"].as_u64()), (Some(5.0), Some("2026-09-24 22:06"), Some(8_500_000)), "{i}");
     assert!((i["fps"].as_f64().unwrap() - 0.2).abs() < 1e-9);
     assert!(i["free"].as_u64().unwrap() > 0, "{i}");
     // An ordinary video says what it is and how much room there is too.
@@ -1115,10 +1121,101 @@ fn scan_lists_clips_but_not_empty_ones() {
     let s = r.event("sets");
     let clips = s["clips"].as_array().unwrap();
     assert_eq!(clips.len(), 1, "{s}");
+    // The empty one is told of, as a recording that broke off.
+    assert_eq!(s["cut_off"], 1, "{s}");
     let c = &clips[0];
     assert_eq!((c["name"].as_str(), c["frames"].as_u64(), c["interval_s"].as_f64(), c["start"].as_str()), (Some("CAM_20260924220639_0012_D.OSV"), Some(1674), Some(5.0), Some("2026-09-24 22:06")), "{c}");
     assert!(Path::new(c["thumb"].as_str().unwrap()).is_file(), "{c}");
     assert!(c["path"].as_str().unwrap().ends_with("CAM_20260924220639_0012_D.OSV"));
+}
+
+#[test]
+fn a_clip_imported_before_says_so() {
+    let r = Rig::new(0);
+    let card = r.dir.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    let p = osv_at(&card, "CAM_20260924220639_0012_D.OSV", 1674, true);
+    osv_at(&card, "CAM_20260925220639_0013_D.OSV", 1674, true);
+    // Once into the library, once more into a folder chosen for it, and one of another clip.
+    let other = r.dir.path().join("other");
+    let names = [(r.library().join("photos"), "CAM_20260924220639_0012_D 20260924_220639", 4), (other.clone(), "CAM_20260924220639_0012_D 20260924_220639 2", 6), (other.clone(), "CAM_20260924220639_0012_D 20260924_220639 old", 9)];
+    for (at, name, photos) in &names {
+        std::fs::create_dir_all(at.join(name)).unwrap();
+        (0..*photos).for_each(|k| std::fs::write(at.join(name).join(format!("IMG_{k}.jpg")), b"x").unwrap());
+    }
+    std::fs::write(r.library().join("imports.json"), json!([other]).to_string()).unwrap();
+    let i = r.go(json!({"op": "video_info", "path": p}));
+    assert_eq!((&i["imported"], &i["folder"], &i["stamp"]), (&json!(6), &json!(other.join(names[1].1)), &json!("20260924_220639")), "{i}");
+    r.go(json!({"op": "scan", "folders": [card]}));
+    let s = r.event("sets");
+    assert_eq!((&s["clips"][0]["imported"], &s["clips"][0]["folder"], s["clips"][1].get("imported")), (&i["imported"], &i["folder"], None), "{s}");
+}
+
+/// As if last changed long ago.
+fn age(p: &Path) {
+    let mut o = std::fs::File::options();
+    #[cfg(windows)]
+    let f = std::os::windows::fs::OpenOptionsExt::custom_flags(o.write(true), 0x0200_0000).open(p);
+    #[cfg(not(windows))]
+    let f = o.read(true).open(p);
+    f.unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 86_400)).unwrap();
+}
+
+#[test]
+fn what_imports_left_behind_is_gone_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (library, other) = (dir.path().join("library"), dir.path().join("other"));
+    let half = |at: &Path| {
+        let p = at.join(".unfinished clip 20260620_220639");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("IMG_1.jpg"), b"x").unwrap();
+        std::fs::write(p.join("lock"), b"").unwrap();
+        p
+    };
+    let mut gone = vec![half(&library.join("photos")), half(&other)];
+    std::fs::write(library.join("imports.json"), json!([other]).to_string()).unwrap();
+    // Videos a phone copied from other apps go too, but nothing a project may use.
+    let picked = library.join("picked");
+    let copy = |name: &str, old: bool| {
+        let p = picked.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"x").unwrap();
+        if old {
+            age(&p);
+            // In a folder of its own, that one's age counts.
+            if p.parent().unwrap() != picked {
+                age(p.parent().unwrap());
+            }
+        }
+        p
+    };
+    gone.extend([copy("1-old.mp4", true), copy("2/CAM_1.OSV", true)]);
+    let kept = [copy("3-now.mp4", false), copy("4/now.mov", false), copy("5-song.mp3", true), copy("6/song.mp4", true)];
+    std::fs::create_dir_all(library.join("projects/a")).unwrap();
+    std::fs::write(library.join("projects/a/project.json"), json!({"music": {"path": kept[3]}}).to_string()).unwrap();
+    let r = Rig::over(dir);
+    let until = Instant::now() + Duration::from_secs(20);
+    while gone.iter().any(|p| p.exists()) {
+        assert!(Instant::now() < until, "{:?}", gone.iter().filter(|p| p.exists()).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(kept.iter().all(|p| p.exists()), "{:?}", kept.iter().filter(|p| !p.exists()).collect::<Vec<_>>());
+    drop(r);
+}
+
+#[test]
+fn a_phones_copy_of_a_video_goes_once_it_is_imported() {
+    let r = Rig::new(0);
+    let v = r.library().join("picked").join("17").join("clip.mp4");
+    std::fs::create_dir_all(v.parent().unwrap()).unwrap();
+    std::fs::write(&v, include_bytes!("../../testdata/untagged_hd.mp4")).unwrap();
+    // It stays for another try as long as there are no photos.
+    r.go(json!({"op": "import_video", "path": v, "every": 100, "to": v.join("not a folder")}));
+    r.wait("failed", |v| v["event"] == "import_video" && v["state"] == "failed");
+    assert!(v.exists());
+    r.go(json!({"op": "import_video", "path": v, "every": 1}));
+    r.wait("done", |v| v["event"] == "import_video" && v["state"] == "done");
+    assert!(!v.exists() && !v.parent().unwrap().exists());
 }
 
 fn red() -> crate::ai::Maker {

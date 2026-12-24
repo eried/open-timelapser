@@ -96,10 +96,9 @@ fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
 fn clip(file: &str, out: &str) -> anyhow::Result<()> {
     let out = PathBuf::from(out);
     let t = std::time::Instant::now();
-    let mut src = otl_core::osv::MfSource::open(file.as_ref())?;
-    let mut n = 0;
-    let dir = otl_core::osv::to_photos(&mut src, 1, otl_core::osv::OUT, &out, &out.join("lenses"), otl_core::render::Gpu::new()?, &Default::default(), &mut |k, _| n = k)?;
-    println!("{n} photos in {:.1} s: {}", t.elapsed().as_secs_f32(), dir.display());
+    let mut src = otl_core::osv::MfSource::open(file.as_ref(), None)?;
+    let r = otl_core::osv::to_photos(&mut src, 1, otl_core::osv::OUT, &out, &out.join("lenses"), otl_core::render::Gpu::new()?, &Default::default(), &mut |_, _| {})?;
+    println!("{} of {} photos in {:.1} s: {}", r.made, r.wanted, t.elapsed().as_secs_f32(), r.dir.display());
     Ok(())
 }
 

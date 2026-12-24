@@ -5,15 +5,17 @@
 
 use crate::audio::RATE;
 use crate::encode::{Codec, Encoder, Spec};
+use crate::jpeg::Rgb;
 use crate::video_in::Info;
+use crate::yuv::{colours, Hdr, Layout};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -239,25 +241,76 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok())
 }
 
-pub fn info(path: &Path) -> Result<Info> {
+/// The part of `ffmpeg -decoders` that names what it reads: a line for each, after its abilities.
+fn listed(decoders: &str, codec: &str) -> bool {
+    decoders.lines().filter_map(|l| l.split_whitespace().nth(1)).any(|n| n == codec || n.strip_prefix(codec).is_some_and(|r| r.starts_with('_')))
+}
+
+/// Some systems leave HEVC out of their FFmpeg. Says where there is one with it.
+fn lacks_hevc(decoders: &str, release: &str) -> Option<String> {
+    if listed(decoders, "hevc") {
+        return None;
+    }
+    let from = match install_for(release) {
+        Some(c) if c.contains("dnf") => "The one from RPM Fusion does.",
+        Some(c) if c.contains("zypper") => "The one from Packman does.",
+        _ => "Install a complete one.",
+    };
+    Some(format!("This computer's FFmpeg does not read HEVC video, which this is. {from}"))
+}
+
+/// Says what to do when FFmpeg is missing, or lacks what it takes to read videos of this kind.
+pub fn can_read(codec: &str) -> Result<()> {
+    let mut c = tool("ffmpeg")?;
+    if codec == "hevc" {
+        let o = c.arg("-decoders").stdin(Stdio::null()).output().context("FFmpeg could not start.")?;
+        if let Some(why) = lacks_hevc(&String::from_utf8_lossy(&o.stdout), &std::fs::read_to_string("/etc/os-release").unwrap_or_default()) {
+            bail!(why);
+        }
+    }
+    Ok(())
+}
+
+/// How the pictures of a video come, going by what `ffprobe` says of its stream.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Of the picture as it is shown. FFmpeg turns the pictures of a video filmed upright.
+    w: u32,
+    h: u32,
+    hdr: Option<Hdr>,
+    full: bool,
+    /// Large, but without a word on its colours. FFmpeg would take them for those of small video.
+    unsaid: bool,
+}
+
+fn look(s: &Value) -> Option<Look> {
+    let (w, h) = (s["width"].as_u64()? as u32, s["height"].as_u64()? as u32);
+    let turned = s["side_data_list"].as_array().into_iter().flatten().filter_map(|d| number(&d["rotation"])).any(|r| (r.round() as i64).rem_euclid(180) == 90);
+    let hdr = match s["color_transfer"].as_str() {
+        Some("arib-std-b67") => Some(Hdr::Hlg),
+        Some("smpte2084") => Some(Hdr::Pq),
+        _ => None,
+    };
+    let unsaid = h >= 720 && s["color_space"].as_str().is_none_or(|c| c == "unknown" || c == "unspecified");
+    let (w, h) = if turned { (h, w) } else { (w, h) };
+    Some(Look { w, h, hdr, full: s["color_range"] == "pc", unsaid })
+}
+
+/// A video's first stream of pictures and what `ffprobe` says of the file.
+fn first(path: &Path) -> Result<(Value, Look, Info)> {
     let v = probe(path, &["-select_streams", "v:0", "-show_streams", "-show_format"])?;
     let s = &v["streams"][0];
-    let (Some(w), Some(h)) = (s["width"].as_u64(), s["height"].as_u64()) else { bail!("{} could not be opened as a video.", path.display()) };
+    let l = look(s).with_context(|| format!("{} could not be opened as a video.", path.display()))?;
     let fps = s["avg_frame_rate"].as_str().and_then(|r| r.split_once('/')).and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?)).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);
     let long = number(&s["duration"]).or_else(|| number(&v["format"]["duration"])).unwrap_or(0.0);
     let frames = number(&s["nb_frames"]).map_or((long * fps).round() as u64, |n| n as u64);
-    // FFmpeg turns the pictures of a video filmed upright.
-    let turned = s["side_data_list"].as_array().into_iter().flatten().filter_map(|d| number(&d["rotation"])).any(|r| (r.round() as i64).rem_euclid(180) == 90);
-    let (w, h) = if turned { (h, w) } else { (w, h) };
-    Ok(Info { frames, fps, w: w as u32, h: h as u32 })
+    Ok((s.clone(), l, Info { frames, fps, w: l.w, h: l.h }))
 }
 
-/// The times of a video's pictures, in the order they are shown.
-fn times(path: &Path) -> Result<Vec<f64>> {
-    let v = probe(path, &["-select_streams", "v:0", "-show_entries", "packet=pts_time"])?;
-    let mut t: Vec<f64> = v["packets"].as_array().into_iter().flatten().filter_map(|p| number(&p["pts_time"])).collect();
-    t.sort_by(f64::total_cmp);
-    Ok(t)
+pub fn info(path: &Path) -> Result<Info> {
+    let (s, _, i) = first(path)?;
+    can_read(s["codec_name"].as_str().unwrap_or_default())?;
+    Ok(i)
 }
 
 /// The option for no pictures left out or doubled. Before 5.1 it had another name.
@@ -278,32 +331,72 @@ fn before_5_1(said: &str) -> bool {
 pub struct Reader {
     c: Child,
     from: ChildStdout,
+    look: Look,
+    /// Bytes of a picture as FFmpeg hands it over, and of a point once it is in colours.
     size: usize,
+    points: usize,
+    /// When each picture is shown. FFmpeg says so among its messages, just before it hands it over.
+    times: Receiver<f64>,
+    /// When the next one is due, for one without a time of its own, and how far apart they are.
+    due: f64,
+    apart: f64,
     said: Option<JoinHandle<String>>,
 }
 
 impl Reader {
-    /// Every `every`-th picture of video `stream`, `px` bytes for each point.
-    fn open(path: &Path, stream: &str, every: u64, (w, h): (u32, u32), px: (&str, usize)) -> Result<Reader> {
+    /// The pictures of video `stream` that `select` lets through, some `apart` seconds from each
+    /// other, with `points` bytes a point.
+    fn open(path: &Path, stream: &str, select: &str, apart: f64, look: Look, points: usize) -> Result<Reader> {
+        let kind = match (look.hdr, points) {
+            (Some(_), _) => "p010le",
+            (None, 3) => "rgb24",
+            _ => "rgba",
+        };
+        // With something noted on each picture, the filter that prints notes tells its time as well.
+        let mut filter = format!("{select},metadata=mode=add:key=n:value=1,metadata=mode=print");
+        if look.unsaid && look.hdr.is_none() {
+            filter += ",scale=in_color_matrix=bt709";
+        }
         let mut c = tool("ffmpeg")?;
-        c.arg("-i").arg(path).args(["-map", stream, "-vf", &format!("select=not(mod(n\\,{every}))"), as_they_come(), "passthrough", "-f", "rawvideo", "-pix_fmt", px.0, "pipe:1"]);
+        c.args(["-loglevel", "level+info", "-nostats", "-i"]).arg(path).args(["-map", stream, "-vf", &filter, as_they_come(), "passthrough", "-f", "rawvideo", "-pix_fmt", kind, "pipe:1"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut c = c.spawn().context("FFmpeg could not start.")?;
-        let said = Some(listen(&mut c));
-        Ok(Reader { from: c.stdout.take().unwrap(), c, size: w as usize * h as usize * px.1, said })
+        let (tx, times) = channel();
+        let e = BufReader::new(c.stderr.take().unwrap());
+        let said = std::thread::spawn(move || {
+            let mut wrong = String::new();
+            for l in e.split(b'\n').map_while(|l| l.ok()) {
+                let l = String::from_utf8_lossy(&l);
+                if let Some(t) = l.split_once("pts_time:") {
+                    let _ = tx.send(t.1.split_whitespace().next().and_then(|t| t.parse().ok()).unwrap_or(f64::NAN));
+                } else if let Some(l) = ["[error] ", "[fatal] "].iter().find_map(|k| l.split_once(k)) {
+                    wrong = l.1.trim().to_string();
+                }
+            }
+            wrong
+        });
+        let size = look.hdr.map_or(look.w as usize * look.h as usize * points, |h| Layout::packed(look.w as usize, look.h as usize, look.full, h).bytes());
+        Ok(Reader { from: c.stdout.take().unwrap(), c, look, size, points, times, due: 0.0, apart, said: Some(said) })
     }
 
-    fn next(&mut self) -> Result<Option<Vec<u8>>> {
+    /// The next picture in colours, and when it is shown.
+    pub fn next(&mut self) -> Result<Option<(f64, Vec<u8>)>> {
         let mut b = Vec::with_capacity(self.size);
         (&mut self.from).take(self.size as u64).read_to_end(&mut b)?;
-        if b.len() == self.size {
-            return Ok(Some(b));
+        if b.len() < self.size {
+            if !self.c.wait()?.success() {
+                let said = self.said.take().and_then(|t| t.join().ok()).unwrap_or_default();
+                bail!("This video's pictures could not be read. ({})", last_line(&said));
+            }
+            return Ok(None);
         }
-        if !self.c.wait()?.success() {
-            let said = self.said.take().and_then(|t| t.join().ok()).unwrap_or_default();
-            bail!("This video's pictures could not be read. ({})", last_line(&said));
+        let at = self.times.recv_timeout(Duration::from_secs(5)).ok().filter(|t| t.is_finite()).unwrap_or(self.due).max(0.0);
+        self.due = at + self.apart;
+        if let Some(h) = self.look.hdr {
+            let l = Layout::packed(self.look.w as usize, self.look.h as usize, self.look.full, h);
+            b = if self.points == 3 { colours::<3>(&b, &l)? } else { colours::<4>(&b, &l)? };
         }
-        Ok(None)
+        Ok(Some((at, b)))
     }
 }
 
@@ -314,39 +407,30 @@ impl Drop for Reader {
     }
 }
 
-pub fn frames(path: &Path, f: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb) -> Result<()>) -> Result<()> {
-    let i = info(path)?;
-    let at = times(path)?;
-    let mut r = Reader::open(path, "0:v:0", 1, (i.w, i.h), ("rgb24", 3))?;
+pub fn frames(path: &Path, every: u64, f: &mut dyn FnMut(u64, u64, Duration, Rgb) -> Result<()>) -> Result<()> {
+    let (_, l, i) = first(path)?;
+    let mut r = Reader::open(path, "0:v:0", &format!("select=not(mod(n\\,{every}))"), every as f64 / i.fps, l, 3)?;
     let mut n = 0u64;
-    while let Some(px) = r.next()? {
-        let t = at.get(n as usize).copied().unwrap_or(n as f64 / i.fps);
-        f(n, i.frames.max(n + 1), Duration::from_secs_f64(t.max(0.0)), &crate::jpeg::Rgb { w: i.w as usize, h: i.h as usize, px })?;
-        n += 1;
+    while let Some((at, px)) = r.next()? {
+        f(n, i.frames.max(n + 1), Duration::from_secs_f64(at), Rgb { w: l.w as usize, h: l.h as usize, px })?;
+        n += every;
     }
     Ok(())
 }
 
-/// Both lens videos of a clip in step: `f` gets the number, the size and the two pictures as RGBA.
-pub fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, (u32, u32), [Vec<u8>; 2]) -> Result<bool>) -> Result<()> {
-    let every = every.max(1);
-    let v = probe(path, &["-select_streams", "v", "-show_entries", "stream=index,codec_name,width,height"])?;
-    let lenses: Vec<(u64, u32, u32)> = v["streams"].as_array().into_iter().flatten().filter(|s| s["codec_name"] == "hevc").filter_map(|s| Some((s["index"].as_u64()?, s["width"].as_u64()? as u32, s["height"].as_u64()? as u32))).collect();
-    let [a, b, ..] = lenses[..] else { bail!("This clip's lens videos could not be found.") };
-    if (a.1, a.2) != (b.1, b.2) {
+/// Readers for both lens videos of a clip, giving every `every`-th picture as RGBA, and the size
+/// of those. Going by the time, not by count, they choose the same ones also where some are damaged.
+pub fn lenses(path: &Path, every: u64, step: f64) -> Result<((u32, u32), [Reader; 2])> {
+    let v = probe(path, &["-select_streams", "v", "-show_streams"])?;
+    let all: Vec<(u64, Look)> = v["streams"].as_array().into_iter().flatten().filter(|s| s["codec_name"] == "hevc").filter_map(|s| Some((s["index"].as_u64()?, look(s)?))).collect();
+    let [a, b, ..] = all[..] else { bail!("This clip's lens videos could not be found.") };
+    let size = (a.1.w, a.1.h);
+    if size != (b.1.w, b.1.h) {
         bail!("This clip's lens videos differ in size.");
     }
-    let size = (a.1, a.2);
-    let open = |i: u64| Reader::open(path, &format!("0:{i}"), every, size, ("rgba", 4));
-    let (mut x, mut y) = (open(a.0)?, open(b.0)?);
-    let mut n = 0;
-    while let (Some(p), Some(q)) = (x.next()?, y.next()?) {
-        if !f(n, size, [p, q])? {
-            break;
-        }
-        n += every;
-    }
-    Ok(())
+    let select = format!("select=not(mod(round(t/{step})\\,{every}))");
+    let open = |(i, l): (u64, Look)| Reader::open(path, &format!("0:{i}"), &select, every as f64 * step, l, 4);
+    Ok((size, [open(a)?, open(b)?]))
 }
 
 /// Opus packets put back in an Ogg file, which FFmpeg decodes at the end.
@@ -441,30 +525,17 @@ mod tests {
     }
 
     #[test]
-    fn both_lens_videos_are_read_in_step() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("two.mp4");
-        // One lens gets brighter, the other darker, so a slip would show.
-        let made = tool("ffmpeg").unwrap()
-            .args(["-f", "lavfi", "-i", "color=black:s=128x128:r=10:d=1.2,format=yuv420p,geq=lum='40+N*8':cb=128:cr=128", "-f", "lavfi", "-i", "color=black:s=128x128:r=10:d=1.2,format=yuv420p,geq=lum='200-N*8':cb=128:cr=128"])
-            .args(["-map", "0:v", "-map", "1:v", "-c:v", "libx265", "-x265-params", "log-level=error"])
-            .arg(&p)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let mut seen = vec![];
-        pairs(&p, 3, &mut |n, size, [a, b]| {
-            assert_eq!((size, a.len(), b.len()), ((128, 128), 128 * 128 * 4, 128 * 128 * 4));
-            seen.push((n, a[0] as i32, b[0] as i32));
-            Ok(true)
-        })
-        .unwrap();
-        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 3, 6, 9]);
-        assert!(seen.windows(2).all(|w| w[1].1 > w[0].1 + 15 && w[1].2 < w[0].2 - 15), "{seen:?}");
-        // Stopping early is fine.
-        let mut n = 0;
-        pairs(&p, 1, &mut |_, _, _| { n += 1; Ok(n < 2) }).unwrap();
-        assert_eq!(n, 2);
+    fn an_ffmpeg_without_hevc_says_where_there_is_one() {
+        let some = " VFS..D h264                 H.264 / AVC\n V....D hevc_cuvid           Nvidia CUVID HEVC decoder (codec hevc)\n";
+        assert_eq!(lacks_hevc(some, "ID=fedora\n"), None);
+        assert_eq!(lacks_hevc(" VFS..D hevc                 HEVC (High Efficiency Video Coding)\n", "ID=fedora\n"), None);
+        let none = " VFS..D h264                 H.264 / AVC\n V....D h264_cuvid           Nvidia CUVID H264 decoder (codec h264)\n VF...D vp9                  Google VP9, not hevc\n";
+        for (release, name) in [("ID=fedora\n", "RPM Fusion"), ("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n", "Packman"), ("ID=ubuntu\n", "complete")] {
+            let why = lacks_hevc(none, release).unwrap();
+            assert!(why.contains("HEVC") && why.contains(name), "{why}");
+        }
+        // This one has it, or the other tests could not run.
+        can_read("hevc").unwrap();
     }
 
     #[test]

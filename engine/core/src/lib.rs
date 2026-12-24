@@ -36,6 +36,7 @@ pub mod timeline;
 pub mod tools;
 pub mod video_in;
 pub mod viewer;
+pub mod yuv;
 
 /// Tests that time the preview never run beside tests that keep every core busy.
 #[cfg(test)]

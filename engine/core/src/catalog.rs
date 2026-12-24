@@ -154,7 +154,7 @@ fn split_by_gap(v: Vec<Found>) -> Vec<Vec<Found>> {
     out
 }
 
-/// Non-empty Osmo `.OSV` clips in these folders.
+/// Osmo `.OSV` clips in these folders, also those the camera left empty.
 pub fn clips(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for r in roots {
@@ -162,7 +162,6 @@ pub fn clips(roots: &[PathBuf]) -> Vec<PathBuf> {
     }
     out.sort();
     out.dedup();
-    out.retain(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0));
     out
 }
 

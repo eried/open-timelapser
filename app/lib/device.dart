@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Phones have no windows, keys or mouse, and their own storage rules.
@@ -28,10 +29,19 @@ Future<void> findPlaces() async {
   phonePictures = (await _files.invokeMethod<String>('pictures'))!;
 }
 
+/// A phone copies a file picked in another app, which takes minutes for a long video.
+final copying = ValueNotifier(false);
+
 /// Calls [f] when a card came or went, or the app came back into sight.
 void onDrives(void Function()? f) {
   if (!Platform.isAndroid) return;
-  _files.setMethodCallHandler(f == null ? null : (_) async => f());
+  _files.setMethodCallHandler(f == null ? null : (c) async {
+    if (c.method == 'copying') {
+      copying.value = true;
+    } else {
+      f();
+    }
+  });
 }
 
 /// Whether the app may read photos where they are. Only phones ask.
@@ -94,7 +104,7 @@ Future<String?> pickFolder({String button = 'Open', String? from}) =>
 
 /// Asks for one file. Phones know kinds of files, such as `video/*`, rather than endings.
 Future<String?> pickFile(String label, List<String> endings, List<String> kinds, {String? button}) async => Platform.isAndroid
-    ? _files.invokeMethod<String>('file', kinds)
+    ? _files.invokeMethod<String>('file', kinds).whenComplete(() => copying.value = false)
     : (await openFile(
         acceptedTypeGroups: [XTypeGroup(label: label, extensions: endings)],
         confirmButtonText: button,

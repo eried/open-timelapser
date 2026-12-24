@@ -116,19 +116,60 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
 /// What a camera writes about a photo: when (its own local time), which camera, what size.
 pub struct Stamp {
     pub local_ms: i64,
+    /// Empty when it is not known.
     pub model: String,
     pub w: u32,
     pub h: u32,
 }
 
 /// A JPEG with the camera's EXIF: `DateTimeOriginal`, `SubSecTimeOriginal`, `Model` and size,
-/// so the photo is dated and sized exactly like one straight from a camera.
+/// so the photo is dated and sized exactly like one straight from a camera. Colour is kept at half
+/// size, as videos hold it, which takes a fifth less room.
 pub fn encode_stamped(rgb: &[u8], w: usize, h: usize, quality: u8, s: &Stamp) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut e = jpeg_encoder::Encoder::new(&mut out, quality);
+    e.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
     e.add_app_segment(1, &exif(s))?;
-    e.encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)?;
+    e.encode_image(Halved { px: rgb, w, h })?;
     Ok(out)
+}
+
+/// A picture whose colour is the mean of each four points. The writer alone would take that of one
+/// of them, and small lights would lose theirs.
+struct Halved<'a> {
+    px: &'a [u8],
+    w: usize,
+    h: usize,
+}
+
+impl jpeg_encoder::ImageBuffer for Halved<'_> {
+    fn get_jpeg_color_type(&self) -> jpeg_encoder::JpegColorType {
+        jpeg_encoder::JpegColorType::Ycbcr
+    }
+    fn width(&self) -> u16 {
+        self.w as u16
+    }
+    fn height(&self) -> u16 {
+        self.h as u16
+    }
+    fn fill_buffers(&self, y: u16, to: &mut [Vec<u8>; 4]) {
+        let (row, y) = (self.w * 3, y as usize);
+        let (a, b) = (&self.px[y * row..], &self.px[(y + 1).min(self.h - 1) * row..]);
+        // Only every second row and column of these is used, and the last ones to fill up with.
+        let used = y % 2 == 0 || y + 1 == self.h;
+        let mut colour = (128, 128);
+        for x in 0..self.w {
+            let (i, j) = (x * 3, (x + 1).min(self.w - 1) * 3);
+            if used && x % 2 == 0 {
+                let mean = |c: usize| ((a[i + c] as u16 + a[j + c] as u16 + b[i + c] as u16 + b[j + c] as u16 + 2) / 4) as u8;
+                let (_, u, v) = jpeg_encoder::rgb_to_ycbcr(mean(0), mean(1), mean(2));
+                colour = (u, v);
+            }
+            to[0].push(jpeg_encoder::rgb_to_ycbcr(a[i], a[i + 1], a[i + 2]).0);
+            to[1].push(colour.0);
+            to[2].push(colour.1);
+        }
+    }
 }
 
 /// A little-endian TIFF block: the first directory names the camera and points to the EXIF one.
@@ -138,9 +179,10 @@ fn exif(s: &Stamp) -> Vec<u8> {
     let secs = ms / 1000;
     let when = format!("{y:04}:{mo:02}:{d:02} {:02}:{:02}:{:02}\0", secs / 3600, secs / 60 % 60, secs % 60);
     let sub = format!("{:03}\0", ms % 1000);
-    let model = format!("{}\0", s.model);
-    // Header, then two directories (2 and 4 entries), then the longer values.
-    let (first, second) = (8u32, 8 + 2 + 2 * 12 + 4);
+    let model = if s.model.is_empty() { String::new() } else { format!("{}\0", s.model) };
+    // Header, then two directories (1 or 2 and 4 entries), then the longer values.
+    let named = !model.is_empty() as u32;
+    let (first, second) = (8u32, 8 + 2 + (1 + named) * 12 + 4);
     let data = second + 2 + 4 * 12 + 4;
     let (model_at, when_at) = (data, data + model.len() as u32);
     let mut t = b"II*\0".to_vec();
@@ -152,8 +194,10 @@ fn exif(s: &Stamp) -> Vec<u8> {
         t.extend_from_slice(&value);
     };
     let (ascii, long) = (2u16, 4u16);
-    t.extend_from_slice(&2u16.to_le_bytes());
-    entry(&mut t, 0x0110, ascii, model.len() as u32, model_at.to_le_bytes());
+    t.extend_from_slice(&(1 + named as u16).to_le_bytes());
+    if named > 0 {
+        entry(&mut t, 0x0110, ascii, model.len() as u32, model_at.to_le_bytes());
+    }
     entry(&mut t, 0x8769, long, 1, second.to_le_bytes());
     t.extend_from_slice(&0u32.to_le_bytes());
     t.extend_from_slice(&4u16.to_le_bytes());
@@ -375,6 +419,24 @@ mod tests {
         }
         let p = decode(&tag(3)).unwrap();
         assert!((p.w, p.h) == (64, 32) && p.px[2] > 200);
+    }
+
+    #[test]
+    fn photos_from_clips_hold_colour_at_half_size_as_the_mean_of_what_was_there() {
+        // Every second column red: taking the colour of single points, all of it would be red, or none.
+        let (w, h) = (66, 34);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| if i % w % 2 == 0 { [200u8, 60, 60] } else { [60; 3] }).collect();
+        let j = encode_stamped(&px, w, h, 92, &Stamp { local_ms: 0, model: String::new(), w: w as u32, h: h as u32 }).unwrap();
+        // Frame header: length 17, 8 bits, height, width, then three parts with their sizes.
+        let at = j.windows(4).position(|b| b == [0xFF, 0xC0, 0, 17]).unwrap();
+        assert_eq!([j[at + 11], j[at + 14], j[at + 17]], [0x22, 0x11, 0x11]);
+        let p = decode(&j).unwrap();
+        // Everywhere, also at the edges, where the writer has to fill up.
+        for (x0, y0) in [(20, 10), (w - 8, 10), (20, h - 8), (w - 8, h - 8)] {
+            let mean = |c: usize| (0..64).map(|i| p.px[((y0 + i / 8) * w + x0 + i % 8) * 3 + c] as f32).sum::<f32>() / 64.0;
+            assert!((mean(0) - 130.0).abs() < 6.0 && (mean(1) - 60.0).abs() < 6.0 && (mean(2) - 60.0).abs() < 6.0, "{x0},{y0}: {} {} {}", mean(0), mean(1), mean(2));
+        }
+        assert!(j.len() < encode(&px, w, h, 92).unwrap().len());
     }
 
     #[test]

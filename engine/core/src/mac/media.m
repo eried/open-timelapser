@@ -226,7 +226,20 @@ typedef struct {
   int64_t frames;
   double fps;
   int w, h, tracks;
+  // How far the pictures have to be turned to be upright, clockwise in degrees.
+  int turn;
+  // For HDR the number that standards give its brightness curve, else 0.
+  int curve;
 } OtlVideo;
+
+// Which kind of HDR a video is: 18 is HLG, 16 is PQ.
+static int curve_of(AVAssetTrack *t) {
+  CMFormatDescriptionRef f = (__bridge CMFormatDescriptionRef)t.formatDescriptions.firstObject;
+  CFStringRef c = f ? CMFormatDescriptionGetExtension(f, kCMFormatDescriptionExtension_TransferFunction) : NULL;
+  if (!c) return 0;
+  if (CFEqual(c, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG)) return 18;
+  return CFEqual(c, kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ) ? 16 : 0;
+}
 
 static NSArray<AVAssetTrack *> *tracks_of(AVAsset *a) {
 #pragma clang diagnostic push
@@ -261,10 +274,16 @@ void *otl_mac_reader(const char *path, int at, bool lenses, OtlVideo *out, char 
     out->w = (int)lround(t.naturalSize.width), out->h = (int)lround(t.naturalSize.height);
     out->fps = t.nominalFrameRate > 0 ? t.nominalFrameRate : 30;
     out->frames = llround(CMTimeGetSeconds(t.timeRange.duration) * out->fps);
+    // Only a player turns a video that was filmed upright.
+    CGAffineTransform m = t.preferredTransform;
+    out->turn = (int)lround(atan2(m.b, m.a) * 180 / M_PI);
+    // HDR comes as it is stored, and the engine turns it into ordinary colours.
+    out->curve = curve_of(t);
+    OSType kind = out->curve ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
     NSError *e = nil;
     me->r = [AVAssetReader assetReaderWithAsset:a error:&e];
     if (!me->r) return say(why, e, @"no reader"), NULL;
-    me->from = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
+    me->from = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kind)}];
     me->from.alwaysCopiesSampleData = NO;
     if (![me->r canAddOutput:me->from]) return say(why, nil, @"It can't be decoded."), NULL;
     [me->r addOutput:me->from];
@@ -291,15 +310,24 @@ int otl_mac_next(void *p, double *at, char *why) {
   }
 }
 
-// Copies the current picture as BGRA.
+// Copies the current picture as BGRA. For HDR, first its brightness and then its colour at half
+// size, two bytes a value.
 bool otl_mac_copy(void *p, uint8_t *to, int w, int h) {
   OtlReader *me = (__bridge OtlReader *)p;
   CVImageBufferRef b = me->held ? CMSampleBufferGetImageBuffer(me->held) : NULL;
   if (!b || CVPixelBufferGetWidth(b) < (size_t)w || CVPixelBufferGetHeight(b) < (size_t)h) return false;
   if (CVPixelBufferLockBaseAddress(b, kCVPixelBufferLock_ReadOnly)) return false;
-  const uint8_t *from = CVPixelBufferGetBaseAddress(b);
-  size_t row = CVPixelBufferGetBytesPerRow(b);
-  for (int y = 0; y < h; y++) memcpy(to + (size_t)y * w * 4, from + y * row, (size_t)w * 4);
+  if (CVPixelBufferIsPlanar(b)) {
+    for (int part = 0; part < 2; part++) {
+      const uint8_t *from = CVPixelBufferGetBaseAddressOfPlane(b, part);
+      size_t row = CVPixelBufferGetBytesPerRowOfPlane(b, part);
+      for (int y = 0; y < (part ? h / 2 : h); y++, to += (size_t)w * 2) memcpy(to, from + y * row, (size_t)w * 2);
+    }
+  } else {
+    const uint8_t *from = CVPixelBufferGetBaseAddress(b);
+    size_t row = CVPixelBufferGetBytesPerRow(b);
+    for (int y = 0; y < h; y++) memcpy(to + (size_t)y * w * 4, from + y * row, (size_t)w * 4);
+  }
   CVPixelBufferUnlockBaseAddress(b, kCVPixelBufferLock_ReadOnly);
   return true;
 }

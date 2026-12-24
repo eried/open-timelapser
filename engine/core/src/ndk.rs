@@ -3,8 +3,8 @@
 use crate::audio::RATE;
 use crate::encode::{Codec, Encoder, Spec};
 use crate::video_in::Info;
+use crate::yuv::{self, Hdr, Layout};
 use anyhow::{bail, Context, Result};
-use rayon::prelude::*;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -138,6 +138,14 @@ impl Format {
             unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
         } else {
             String::new()
+        }
+    }
+    /// Whether the video is HDR, and of which kind.
+    fn hdr(&self) -> Option<Hdr> {
+        match self.int("color-transfer") {
+            Some(6) => Some(Hdr::Pq),
+            Some(7) => Some(Hdr::Hlg),
+            _ => None,
         }
     }
     /// Left, top, right and bottom of what is shown, the last two included.
@@ -588,25 +596,6 @@ pub fn streams(path: &Path, mime: &str) -> Result<Vec<usize>> {
     Ok(Extractor::open(path)?.formats().iter().enumerate().filter(|(_, f)| f.mime() == mime).map(|(i, _)| i).collect())
 }
 
-/// When each picture of a stream is shown, in order.
-pub fn times(path: &Path, stream: usize) -> Result<Vec<Duration>> {
-    let e = Extractor::open(path)?;
-    let mut v = vec![];
-    unsafe {
-        c::AMediaExtractor_selectTrack(e.0, stream);
-        loop {
-            let t = c::AMediaExtractor_getSampleTime(e.0);
-            if t < 0 {
-                break;
-            }
-            v.push(Duration::from_micros(t as u64));
-            c::AMediaExtractor_advance(e.0);
-        }
-    }
-    v.sort();
-    Ok(v)
-}
-
 /// A picture as red, green, blue and a spare byte per pixel.
 pub struct Picture {
     pub n: u64,
@@ -625,23 +614,12 @@ pub struct Reader {
     fed: bool,
     ended: bool,
     n: u64,
+    /// Of the pictures as they are stored.
     pub info: Info,
-}
-
-/// How a decoded picture lies in memory.
-#[derive(Clone, Copy, Debug)]
-struct Layout {
-    w: usize,
-    h: usize,
-    left: usize,
-    top: usize,
-    /// Bytes per row.
-    stride: usize,
-    rows: usize,
-    kind: i32,
-    /// 1: BT.709, 2 and 4: BT.601, 6: BT.2020.
-    standard: i32,
-    full: bool,
+    /// How far they have to be turned to be upright, clockwise in degrees. Only a screen would
+    /// have it done.
+    pub turn: i32,
+    hdr: Option<Hdr>,
 }
 
 impl Reader {
@@ -661,11 +639,12 @@ impl Reader {
         for (k, v) in [("priority", 1), ("operating-rate", 5), ("frame-rate", 5)] {
             unsafe { c::AMediaFormat_setInt32(f.0, cs(k).as_ptr(), v) };
         }
-        // 10-bit video comes out as 8-bit where the phone can do that itself.
-        for colour in [FLEXIBLE, P010] {
+        let (turn, hdr) = (f.int("rotation-degrees").unwrap_or(0), f.hdr());
+        // 10-bit video comes out as 8-bit where the phone can do that itself. HDR would show steps.
+        for colour in if hdr.is_some() { [P010, FLEXIBLE] } else { [FLEXIBLE, P010] } {
             unsafe { c::AMediaFormat_setInt32(f.0, cs("color-format").as_ptr(), colour) };
             match Coder::begin(unsafe { c::AMediaCodec_createDecoderByType(mime.as_ptr()) }, f, 0) {
-                Ok(coder) => return Ok(Reader { coder, from, out: None, fed: false, ended: false, n: 0, info }),
+                Ok(coder) => return Ok(Reader { coder, from, out: None, fed: false, ended: false, n: 0, info, turn, hdr }),
                 Err(e) => {
                     last.get_or_insert(e);
                 }
@@ -709,9 +688,16 @@ impl Reader {
             top: top as usize,
             stride: given("stride", if kind == P010 { w * 2 } else { w }),
             rows: given("slice-height", h),
-            kind,
-            standard: f.int("color-standard").unwrap_or(if h >= 720 { 1 } else { 4 }),
+            deep: kind == P010,
+            planar: kind == PLANAR,
+            weights: match f.int("color-standard").unwrap_or(if self.hdr.is_some() { 6 } else if h >= 720 { 1 } else { 4 }) {
+                2 | 4 => yuv::BT601,
+                6 => yuv::BT2020,
+                _ => yuv::BT709,
+            },
             full: f.int("color-range") == Some(1),
+            // Some phones make HDR ordinary by themselves, and then say so here.
+            hdr: if f.int("color-transfer").is_some() { f.hdr() } else { self.hdr },
         }
     }
 
@@ -757,51 +743,9 @@ impl Reader {
         if p.is_null() {
             bail!("The phone gave an empty picture.");
         }
-        let rgba = rgba(unsafe { std::slice::from_raw_parts(p, len) }, &l)?;
+        let rgba = yuv::colours::<4>(unsafe { std::slice::from_raw_parts(p, len) }, &l)?;
         Ok(Picture { n, at: Duration::from_micros(info.time_us.max(0) as u64), w: l.w, h: l.h, rgba })
     }
-}
-
-/// Brightness and colour planes to red, green and blue.
-fn rgba(b: &[u8], l: &Layout) -> Result<Vec<u8>> {
-    let deep = l.kind == P010;
-    let size = if deep { 2 } else { 1 };
-    let planar = l.kind == PLANAR;
-    let base = l.stride * l.rows;
-    let need = if planar { base * 3 / 2 } else { base + l.stride * ((l.top + l.h).div_ceil(2).max(1) - 1) + (l.left + l.w) * size };
-    if l.w == 0 || b.len() < need {
-        bail!("The phone gave a picture of an unknown kind ({}).", l.kind);
-    }
-    // How much red and blue weigh in the brightness.
-    let (kr, kb) = match l.standard {
-        2 | 4 => (0.299f32, 0.114f32),
-        6 => (0.2627, 0.0593),
-        _ => (0.2126, 0.0722),
-    };
-    let kg = 1.0 - kr - kb;
-    let (black, bright, vivid) = if l.full { (0.0, 1.0, 1.0) } else { (16.0, 255.0 / 219.0, 255.0 / 224.0) };
-    let (rv, bu) = (2.0 * (1.0 - kr) * vivid, 2.0 * (1.0 - kb) * vivid);
-    let (gv, gu) = (-rv * kr / kg, -bu * kb / kg);
-    let at = |i: usize| if deep { u16::from_le_bytes([b[i], b[i + 1]]) as f32 / 256.0 } else { b[i] as f32 };
-    let mut px = vec![255u8; l.w * l.h * 4];
-    px.par_chunks_exact_mut(l.w * 4).enumerate().for_each(|(y, row)| {
-        let (y, c) = ((y + l.top) * l.stride, (y + l.top) / 2);
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let x = x + l.left;
-            let (u, v) = if planar {
-                (at(base + c * l.stride / 2 + x / 2), at(base + base / 4 + c * l.stride / 2 + x / 2))
-            } else {
-                let i = base + c * l.stride + (x & !1) * size;
-                (at(i), at(i + size))
-            };
-            let (e, u, v) = ((at(y + x * size) - black) * bright, u - 128.0, v - 128.0);
-            // Casting stops at 0 and 255.
-            p[0] = (e + rv * v + 0.5) as u8;
-            p[1] = (e + gu * u + gv * v + 0.5) as u8;
-            p[2] = (e + bu * u + 0.5) as u8;
-        }
-    });
-    Ok(px)
 }
 
 /// What `ffprobe` says about a video on a computer, for tests.

@@ -189,6 +189,9 @@ class Session extends ChangeNotifier {
 
   /// Osmo camera clips found by the last look, each turned into photos on request.
   List<Json> clips = const [];
+
+  /// How many more there were that the camera could not finish. Those can't be read.
+  int cutOff = 0;
   bool scanning = false;
   final strips = <String, List<String>>{};
 
@@ -252,7 +255,10 @@ class Session extends ChangeNotifier {
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
         // A look at folders lists clips; the sets made by an import come without them.
-        if (e.containsKey('clips')) clips = List<Json>.from(e['clips'] as List);
+        if (e.containsKey('clips')) {
+          clips = List<Json>.from(e['clips'] as List);
+          cutOff = e['cut_off'] as int? ?? 0;
+        }
         for (final s in sets!) {
           run('strip', {'set': s['id']});
         }
@@ -429,6 +435,7 @@ class Session extends ChangeNotifier {
     scanning = true;
     sets = null;
     clips = const [];
+    cutOff = 0;
     strips.clear();
     notifyListeners();
     run('scan', {'folders': folders});
