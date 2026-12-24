@@ -20,6 +20,9 @@ pub struct FrameStats {
     /// Average colour of a 32 x 16 grid.
     pub cells: Vec<[f32; 3]>,
     pub error: Option<String>,
+    /// The photo is not damaged, it could not be got at. Tried again when the set is opened again.
+    #[serde(default)]
+    pub away: bool,
 }
 
 fn luma(c: &[f32; 3]) -> f32 {
@@ -56,6 +59,7 @@ pub fn measure(p: &Rgb) -> FrameStats {
         sharp,
         cells,
         error: None,
+        away: false,
     }
 }
 

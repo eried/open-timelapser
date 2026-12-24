@@ -33,11 +33,13 @@ class _EditorState extends State<Editor> {
   void initState() {
     super.initState();
     s.panelAsked.addListener(_asked);
+    s.unsaved.addListener(_unsaved);
   }
 
   @override
   void dispose() {
     s.panelAsked.removeListener(_asked);
+    s.unsaved.removeListener(_unsaved);
     super.dispose();
   }
 
@@ -46,6 +48,25 @@ class _EditorState extends State<Editor> {
     if (name == null) return;
     s.panelAsked.value = null;
     setState(() => _panel = PanelKind.values.byName(name));
+  }
+
+  /// The project stays open when it can't be saved, until its user says otherwise.
+  Future<void> _unsaved() async {
+    final why = s.unsaved.value;
+    if (why == null || !mounted) return;
+    s.unsaved.value = null;
+    final again = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Your last changes are not saved'),
+        content: Text(why),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Close without saving')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Try again')),
+        ],
+      ),
+    );
+    if (again != null) s.closeProject(anyway: !again);
   }
 
   void _export() => showDialog<void>(context: context, builder: (_) => ExportSheet(s));
@@ -132,7 +153,7 @@ class _EditorState extends State<Editor> {
               return Column(
                 children: [
                   _TopBar(s, _export, narrow: narrow),
-                  if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
+                  if (s.cardGone) _cardGone,
                   const Divider(height: 1),
                   Expanded(
                     child: narrow
@@ -175,6 +196,12 @@ class _EditorState extends State<Editor> {
     );
   }
 
+  Widget get _cardGone => _Band(
+    Icons.sd_card_alert_outlined,
+    'The card is gone. Copying goes on when it is back.',
+    action: TextButton(onPressed: () => s.run('without_card'), child: const Text('Go on without it')),
+  );
+
   /// A phone shows one lane, the one that belongs to the open panel.
   Widget _strip() => ColoredBox(
     color: Tone.slate,
@@ -193,7 +220,7 @@ class _EditorState extends State<Editor> {
     final open = s.managerOpen ? PhotoManager(s) : panel;
     final top = [
       _TopBar(s, _export, narrow: true, shape: size.width > size.height),
-      if (s.cardGone) const _Band(Icons.sd_card_alert_outlined, 'The card is gone. Copying goes on when it is back.'),
+      if (s.cardGone) _cardGone,
       const Divider(height: 1),
     ];
     if (size.width > size.height) {
@@ -281,9 +308,10 @@ class _EditorState extends State<Editor> {
 }
 
 class _Band extends StatelessWidget {
-  const _Band(this.icon, this.text);
+  const _Band(this.icon, this.text, {this.action});
   final IconData icon;
   final String text;
+  final Widget? action;
   @override
   Widget build(BuildContext context) => Container(
     color: Tone.ridge,
@@ -293,6 +321,7 @@ class _Band extends StatelessWidget {
         Icon(icon, size: 16, color: Tone.lamp),
         const SizedBox(width: 10),
         Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+        ?action,
       ],
     ),
   );

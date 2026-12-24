@@ -163,11 +163,42 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   late final _session = Session(widget.engine, vsync: this);
   late final _life = AppLifecycleListener(
     onExitRequested: () async {
+      if (_asking) return AppExitResponse.cancel;
+      if (!await _mayClose()) return AppExitResponse.cancel;
       // Saves the project and lets a running export clean up after itself.
       widget.engine.stop();
       return AppExitResponse.exit;
     },
   );
+  bool _asking = false;
+
+  /// Asks before work or changes would be lost.
+  Future<bool> _mayClose() async {
+    String? why = _session.lost;
+    if (why == null) {
+      try {
+        widget.engine.call('close');
+        return true;
+      } on EngineError catch (e) {
+        why = e.message;
+      }
+    }
+    if (!mounted) return true;
+    _asking = true;
+    final close = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Close the app?'),
+        content: Text(why!),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Close anyway')),
+          FilledButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it open')),
+        ],
+      ),
+    );
+    _asking = false;
+    return close == true;
+  }
 
   @override
   void initState() {

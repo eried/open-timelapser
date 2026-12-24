@@ -101,6 +101,9 @@ class FakeEngine extends Engine {
   };
   List<int> review = [20, 40];
 
+  /// Photos that could not be read, and those of them that were only out of reach.
+  Set<int> unreadable = {}, away = {};
+
   void emit(Json e) => _events.add(e);
 
   static const _whole = {'pace', 'anchor'};
@@ -155,11 +158,14 @@ class FakeEngine extends Engine {
           for (final k in ['luma', 'sky', 'ground', 'sharp', 'gain', 'pitch', 'yaw', 'roll', 'match', 'fix_pitch', 'fix_yaw', 'fix_roll', 'light_flicker', 'light_trend'])
             k: flat(1),
           'light_recipe': {'from': -60.0, 'to': -2.0, 'window': 4, 'trend': 'none', 'follow': 12.0, 'limit': 2.5, 'colour': true},
-          'used': [for (var i = 0; i < n; i++) i != n - 1],
+          'used': [for (var i = 0; i < n; i++) i != n - 1 && !unreadable.contains(i)],
+          'away': [...away],
           'time': [for (var i = 0; i < n; i++) 1775169092000 + i * 10000],
           'verdicts': [
             for (var i = 0; i < n; i++)
-              review.contains(i)
+              unreadable.contains(i)
+                  ? {'state': 'out', 'reason': 'unreadable'}
+                  : review.contains(i)
                   ? {'state': 'review', 'reason': 'brighter', 'amount': 0.3}
                   : i == n - 1
                   ? {'state': 'out', 'reason': 'black'}

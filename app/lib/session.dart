@@ -119,6 +119,7 @@ class Frames {
       used = List<bool>.from(j['used'] as List),
       time = List<int>.from(j['time'] as List),
       verdicts = List<Json>.from(j['verdicts'] as List),
+      away = {...List<int>.from((j['away'] as List?) ?? const [])},
       errors = j['errors'] as Json;
   static Float32List _col(dynamic v) => Float32List.fromList([for (final x in v as List) num_(x)]);
   final Float32List luma, sky, ground, sharp, gain, pitch, yaw, roll, match;
@@ -133,6 +134,9 @@ class Frames {
   final List<int> time;
   final List<Json> verdicts;
   final Json errors;
+
+  /// Photos that could not be got at, as on a card that is not there. They are not damaged.
+  final Set<int> away;
 }
 
 class Curves {
@@ -214,6 +218,13 @@ class Session extends ChangeNotifier {
   /// Draws how each photo is turned to steady it, over the picture.
   final showSteady = ValueNotifier(false);
 
+  /// Work that is lost when the app is closed now, or null. Copying photos goes on next time.
+  String? get lost => export.value.running
+      ? 'A video is still being made.'
+      : video.value['state'] == 'running'
+      ? 'A clip is still being turned into photos.'
+      : null;
+
   /// Short text about background work, or null.
   String? working;
   bool cardGone = false;
@@ -272,6 +283,17 @@ class Session extends ChangeNotifier {
         cardGone = true;
       case 'card_back':
         cardGone = false;
+      case 'moving':
+        working = 'Clearing the card, ${e['done']} of ${e['total']}';
+      case 'moved':
+        working = null;
+        final (moved, locked, other) = (e['moved'] as int, e['locked'] as int? ?? 0, e['other'] as int? ?? 0);
+        final said = [
+          if (moved > 0) '$moved photos moved. The card is free of them.',
+          if (locked > 0) '$locked stayed on the card, because it is locked or read-only.',
+          if (other > 0) '$other stayed on the card, because their copies are not the same.',
+        ].join(' ');
+        if (said.isNotEmpty) notice.value = said;
       case 'take':
         if (e['message'] != null) {
           notice.value = e['message'] as String;
@@ -292,6 +314,7 @@ class Session extends ChangeNotifier {
       case 'import_video':
         video.value = e;
         if (e['state'] == 'failed') notice.value = e['message'] as String;
+        if (e['state'] == 'done') notice.value = 'The photos are ready, under Recent.';
       case 'ai':
         switch (e['state']) {
           case 'running':
@@ -335,12 +358,12 @@ class Session extends ChangeNotifier {
   void _read({bool all = false}) {
     try {
       model = Model(engine.call('project') as Json);
-      if (model!.problem == null) {
-        if (all || frames == null) {
-          frames = Frames(engine.call('frames') as Json);
-        }
-        curves = Curves(engine.call('curves', {'n': 600}) as Json);
+      if (all || frames == null || model!.problem != null) {
+        // With every photo left out there is a problem, and these are how one comes back.
+        final f = Frames(engine.call('frames') as Json);
+        frames = f.used.isEmpty ? null : f;
       }
+      if (model!.problem == null) curves = Curves(engine.call('curves', {'n': 600}) as Json);
     } on EngineError {
       model = null;
       frames = null;
@@ -414,9 +437,18 @@ class Session extends ChangeNotifier {
   /// The phone's Back: closes what is open on top, then the project.
   void back() => managerOpen ? showManager(false) : closeProject();
 
-  void closeProject() {
+  /// Why the open project could not be saved when it was to be closed. Asked about by the editor.
+  final unsaved = ValueNotifier<String?>(null);
+
+  void closeProject({bool anyway = false}) {
     follow(false);
-    run('close');
+    try {
+      engine.call('close', {if (anyway) 'anyway': true});
+    } on EngineError catch (e) {
+      unsaved.value = e.message;
+      return;
+    }
+    unsaved.value = null;
     outlining.value = false;
     model = null;
     frames = null;

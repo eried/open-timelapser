@@ -257,7 +257,7 @@ pub fn settings(path: &Path) -> [f32; 3] {
 }
 
 fn exif_is_longer_than(head: &[u8]) -> bool {
-    head.len() > 4 && head[2..4] == [0xFF, 0xE1] && u16::from_be_bytes([head[4], head[5]]) as usize + 4 > head.len()
+    head.len() > 5 && head[2..4] == [0xFF, 0xE1] && u16::from_be_bytes([head[4], head[5]]) as usize + 4 > head.len()
 }
 
 fn exif_text(x: &exif::Exif, tag: exif::Tag) -> Option<String> {
@@ -287,6 +287,32 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let yoe = y - era * 400;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// A moment in UTC as the clock on the wall showed it here, both in milliseconds since 1970.
+#[cfg(windows)]
+pub fn on_the_wall(utc_ms: i64) -> i64 {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    let (days, ms) = (utc_ms.div_euclid(86_400_000), utc_ms.rem_euclid(86_400_000));
+    let (y, m, d) = crate::overlay::civil(days);
+    let part = |unit: i64, of: i64| (ms / unit % of) as u16;
+    let t = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, wHour: part(3_600_000, 24), wMinute: part(60_000, 60), wSecond: part(1000, 60), ..Default::default() };
+    let mut l = SYSTEMTIME::default();
+    if unsafe { windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime(None, &t, &mut l) }.is_err() {
+        return utc_ms;
+    }
+    let days = days_from_civil(l.wYear as i64, l.wMonth as i64, l.wDay as i64);
+    (days * 86_400 + l.wHour as i64 * 3600 + l.wMinute as i64 * 60 + l.wSecond as i64) * 1000 + ms % 1000
+}
+/// A moment in UTC as the clock on the wall showed it here, both in milliseconds since 1970.
+#[cfg(not(windows))]
+pub fn on_the_wall(utc_ms: i64) -> i64 {
+    let at = utc_ms.div_euclid(1000) as libc::time_t;
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&at, &mut t) }.is_null() {
+        return utc_ms;
+    }
+    utc_ms + t.tm_gmtoff as i64 * 1000
 }
 
 fn parse_stamp(stem: &str) -> Option<(String, u32)> {
@@ -333,6 +359,16 @@ pub fn jpeg_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
 pub fn library_path(dest: &Path, set: &SetInfo, f: &FileInfo) -> PathBuf {
     let dir = f.path.parent().and_then(|p| p.file_name()).unwrap_or_default();
     dest.join(&set.id).join(dir).join(f.path.file_name().unwrap_or_default())
+}
+
+/// Whether the photos already lie where [`library_path`] would put them.
+pub fn already_in(dest: &Path, set: &SetInfo) -> bool {
+    let mut dirs: Vec<(Option<&Path>, PathBuf)> = set.files.iter().map(|f| (f.path.parent(), library_path(dest, set, f))).collect();
+    dirs.dedup_by(|a, b| a.0 == b.0);
+    dirs.iter().all(|(from, to)| {
+        let real = |p: Option<&Path>| p.and_then(|p| fs::canonicalize(p).ok());
+        real(*from).is_some_and(|a| real(to.parent()) == Some(a))
+    })
 }
 
 /// Copies one photo and returns its bytes. Skips a finished copy, replaces a partial one.
@@ -383,6 +419,21 @@ pub fn copy_set(set: &SetInfo, dest: &Path, progress: &(dyn Fn(usize, usize) + S
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_photo_cut_after_five_bytes_is_passed_over() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("x.jpg"), [0xFF, 0xD8, 0xFF, 0xE1, 0]).unwrap();
+        assert!(scan(&[d.path().to_path_buf()]).is_empty());
+    }
+
+    #[test]
+    fn the_clock_on_the_wall_is_a_few_hours_off_at_most() {
+        for utc in [0i64, 951_782_399_123, 1_775_169_092_000, 1_782_000_000_500] {
+            let off = on_the_wall(utc) - utc;
+            assert!(off.abs() <= 14 * 3_600_000 && off % 900_000 == 0, "{utc}: {off}");
+        }
+    }
 
     fn photo(dir: &Path, name: &str, sec: u64) -> PathBuf {
         fs::create_dir_all(dir).unwrap();

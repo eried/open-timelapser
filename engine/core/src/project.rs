@@ -11,10 +11,13 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const VERSION: u32 = 1;
+/// What [`Project::load`] says of a file it can make nothing of.
+pub const DAMAGED: &str = "the project file is damaged";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -668,6 +671,10 @@ pub struct Project {
     pub fx: Effects,
     #[serde(default)]
     pub music: Music,
+    /// Where the photos are being copied to, until all of them are there. A project opened again
+    /// before that goes on copying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copying_to: Option<PathBuf>,
 }
 
 impl Project {
@@ -699,7 +706,18 @@ impl Project {
             look: Default::default(),
             fx: Default::default(),
             music: Default::default(),
+            copying_to: None,
         }
+    }
+
+    /// The same edit, with its photos where they were found now.
+    pub fn found_at(mut self, mut set: SetInfo) -> Self {
+        // How wide plain photos are was only found out when they were read.
+        if set.fov == 0.0 {
+            set.fov = self.set.fov;
+        }
+        (self.set, self.copying_to) = (Arc::new(set), None);
+        self
     }
 
     /// The photos turned out to be `fov` degrees wide. The view keeps showing the same part.
@@ -711,20 +729,57 @@ impl Project {
         self.set = set.clone();
     }
 
+    /// Writes the edit to `path`. The one saved before stays beside it, as `.bak`.
     pub fn save(&self, path: &Path) -> Result<()> {
         fs::create_dir_all(path.parent().context("no folder")?)?;
         let part = path.with_extension("part");
-        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+        let mut f = fs::File::create(&part)?;
+        f.write_all(&serde_json::to_vec_pretty(self)?)?;
+        // On the disk before it gets its name, or a power cut could leave an empty file.
+        f.sync_all()?;
+        drop(f);
+        if path.exists() {
+            fs::rename(path, path.with_extension("bak"))?;
+        }
         fs::rename(part, path)?;
         Ok(())
     }
 
+    /// Whether an edit was saved there, readable or not.
+    pub fn saved(path: &Path) -> bool {
+        path.exists() || path.with_extension("bak").exists()
+    }
+
+    /// Reads the edit saved at `path`, or the one before it when that file is damaged or gone.
     pub fn load(path: &Path) -> Result<Self> {
-        let p: Project = serde_json::from_slice(&fs::read(path)?).context("the project file is damaged")?;
+        let read = |at: &Path| -> Result<Project> { serde_json::from_slice(&fs::read(at)?).context(DAMAGED) };
+        let p = read(path).or_else(|e| read(&path.with_extension("bak")).map_err(|b| if path.exists() { e } else { b }))?;
         if p.version > VERSION {
             bail!("this project was made with a newer version of Open Timelapser");
         }
         Ok(p)
+    }
+
+    /// Takes out what is long and not changed by the screens: photos, recordings and, if asked
+    /// to, what was heard in the song. [`Project::restore`] puts it back.
+    pub fn lighten(&mut self, song: bool) -> Project {
+        let whole = self.clone();
+        self.set = Arc::new(SetInfo { id: String::new(), camera: String::new(), stamp: String::new(), files: vec![], ..*self.set });
+        (self.takes, self.copying_to) = (vec![], None);
+        if song {
+            let m = &mut self.music;
+            (m.beats, m.loud, m.wave, m.rise) = Default::default();
+        }
+        whole
+    }
+
+    /// Puts back what [`Project::lighten`] took out.
+    pub fn restore(&mut self, whole: Project) {
+        (self.set, self.takes, self.copying_to) = (whole.set, whole.takes, whole.copying_to);
+        if self.music.wave.is_empty() && self.music.path == whole.music.path {
+            let m = whole.music;
+            (self.music.beats, self.music.loud, self.music.wave, self.music.rise) = (m.beats, m.loud, m.wave, m.rise);
+        }
     }
 
     /// Keeps values that come from outside within sane limits.
@@ -865,9 +920,9 @@ impl History {
     pub fn before(&self) -> Option<&Project> {
         self.past.last()
     }
-    /// The photos moved to another folder. Applies to every step.
+    /// The photos were copied, and are used from there. Applies to every step.
     pub fn relink(&mut self, set: &Arc<SetInfo>) {
-        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| p.set = set.clone());
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|p| (p.set, p.copying_to) = (set.clone(), None));
     }
     /// See [`Project::set_width`]. Applies to every step.
     pub fn set_width(&mut self, fov: f32) {

@@ -117,7 +117,10 @@ class _HomeState extends State<Home> {
 
   /// The sets not opened before, and how many were.
   (List<Json>, int) _split(List<Json> all) {
-    final ids = {for (final p in s.projects) p['id']};
+    final ids = {
+      for (final p in s.projects)
+        if (p['problem'] == null) p['id'],
+    };
     final found = [
       for (final f in all)
         if (!ids.contains(f['id'])) f,
@@ -404,6 +407,28 @@ class _Recent extends StatelessWidget {
   final Session s;
   final Json p;
 
+  /// An edit that can't be opened. It can still be removed.
+  Widget _problem(BuildContext context, String why) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+    decoration: BoxDecoration(color: Tone.slate, borderRadius: BorderRadius.circular(7)),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(p['name'] as String, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text('This edit can\'t be opened: $why.', style: quiet),
+            ],
+          ),
+        ),
+        ListIcon(Icons.close, 'Remove project', () => _delete(context)),
+      ],
+    ),
+  );
+
   Future<void> _delete(BuildContext context) async {
     final yes = await showDialog<bool>(
       context: context,
@@ -424,6 +449,7 @@ class _Recent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (p['problem'] case final String why) return _problem(context, why);
     final strip = [for (final f in (p['strip'] as List?) ?? const []) f as String];
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -645,7 +671,8 @@ class _VideoImportState extends State<VideoImport> {
   void initState() {
     super.initState();
     try {
-      _info = widget.s.engine.call('video_info', {'path': widget.path}) as Json;
+      final to = photosFolder();
+      _info = widget.s.engine.call('video_info', {'path': widget.path, if (to.isNotEmpty) 'to': to}) as Json;
       // Every photo of a camera clip is a timelapse photo.
       if (_osv) _keep = 1;
     } on EngineError catch (e) {

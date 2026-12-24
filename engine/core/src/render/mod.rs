@@ -12,7 +12,8 @@ use crate::project::Projection;
 use crate::rot::{apply, Span, M3, V3};
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -23,6 +24,24 @@ pub struct Gpu {
     pub backend: wgpu::Backend,
     /// Compiled once, because compiling takes long enough to notice.
     pipes: OnceLock<Pipes>,
+    trouble: Arc<Trouble>,
+}
+
+/// What the graphics card refused. Left alone, the first refusal would end the thread it came to.
+#[derive(Default)]
+struct Trouble {
+    first: Mutex<Option<String>>,
+    /// Tests want to know at once, unless they provoke it.
+    calm: AtomicBool,
+}
+
+impl Trouble {
+    fn tell(&self, why: String) {
+        if cfg!(test) && !self.calm.load(Ordering::Relaxed) {
+            panic!("the graphics card refused: {why}");
+        }
+        self.first.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+    }
 }
 
 impl Gpu {
@@ -62,7 +81,33 @@ impl Gpu {
         limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
         limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
-        Ok(Arc::new(Gpu { instance, adapter, device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new() }))
+        let trouble: Arc<Trouble> = Default::default();
+        let t = trouble.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            t.tell(match e {
+                wgpu::Error::OutOfMemory { .. } => "The graphics card has too little memory for this.".into(),
+                e => format!("The graphics card could not do this. ({})", e.to_string().lines().next().unwrap_or_default()),
+            })
+        }));
+        let t = trouble.clone();
+        device.set_device_lost_callback(move |why, _| {
+            // Let go of on purpose, as at the end.
+            if why != wgpu::DeviceLostReason::Destroyed {
+                t.tell("The graphics card stopped. Start the app again to go on.".into());
+            }
+        });
+        Ok(Arc::new(Gpu { instance, adapter, device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new(), trouble }))
+    }
+
+    /// The first thing the graphics card refused since this was last asked, in plain words.
+    pub fn trouble(&self) -> Option<String> {
+        self.trouble.first.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// From now on refusals are only noted, as they are outside tests.
+    #[cfg(test)]
+    pub fn stay_calm(&self) {
+        self.trouble.calm.store(true, Ordering::Relaxed);
     }
 
     /// Gets the programs that draw the preview ready in the background, so the first picture

@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 /// Film strip and sky strip pictures.
 pub const THUMB: (usize, usize) = (256, 128);
@@ -76,6 +77,18 @@ pub fn gray1280(p: &Rgb) -> Gray {
     g
 }
 
+/// Photos are read on threads of their own. The window's small jobs run on the common ones, and
+/// would otherwise wait behind a slow card, or for ever behind one that was pulled out.
+fn readers() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // Every photo is decoded whole, and a phone has little memory.
+        let n = if cfg!(target_os = "android") { cores.min(4) } else { (cores - 1).max(1) };
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("reader {i}")).build().expect("threads")
+    })
+}
+
 /// Reads a whole photo while copying it somewhere.
 pub type Copier<'a> = &'a (dyn Fn(&FileInfo) -> Result<Vec<u8>> + Sync);
 
@@ -90,47 +103,57 @@ pub fn run_copying(set: &SetInfo, cache: &Path, copy: Option<Copier>, cancel: &A
     let n = set.files.len();
     let version = if set.is_360 { CACHE_VERSION } else { PLAIN_VERSION };
     if let Some(a) = fs::read(&store).ok().and_then(|b| serde_json::from_slice::<Analysis>(&b).ok()) {
-        if a.version == version && a.stats.len() == n && a.gap.is_some() {
+        // Photos on a card that was not there are read once it is.
+        let back = a.stats.iter().zip(&set.files).any(|(s, f)| s.away && f.path.exists());
+        // With a copier every photo has to be copied, however well it is known.
+        if a.version == version && a.stats.len() == n && a.gap.is_some() && !back && copy.is_none() {
             on(Step::Ready { done: n, total: n, analysis: &a });
             return Ok(a);
         }
     }
     let mut a = Analysis { version, stats: vec![], matches: vec![], gap: None, fov: 0.0 };
     let mut aligner = Aligner::new(Anchor::Ground, set.span());
-    let batch = (rayon::current_num_threads() * 2).max(8);
+    let batch = (readers().current_num_threads() * 2).max(8);
     for (b, files) in set.files.chunks(batch).enumerate() {
+        let read = |(k, f): (usize, &FileInfo)| {
+            if cancel.load(Ordering::Relaxed) {
+                return Default::default();
+            }
+            match prepare(f, cache, b * batch + k, copy) {
+                Ok((s, g)) => (s, Some(g)),
+                Err(e) => {
+                    let away = e.chain().any(|c| c.is::<std::io::Error>());
+                    (FrameStats { error: Some(format!("{e:#}")), away, ..Default::default() }, None)
+                }
+            }
+        };
+        let got: Vec<(FrameStats, Option<Gray>)> = readers().install(|| files.par_iter().enumerate().map(read).collect());
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("cancelled");
         }
-        let got: Vec<(FrameStats, Option<Gray>)> = files
-            .par_iter()
-            .enumerate()
-            .map(|(k, f)| match prepare(f, cache, b * batch + k, copy) {
-                Ok((s, g)) => (s, Some(g)),
-                Err(e) => (FrameStats { error: Some(format!("{e:#}")), ..Default::default() }, None),
-            })
-            .collect();
         let (stats, grays): (Vec<_>, Vec<_>) = got.into_iter().unzip();
-        a.matches.extend(aligner.next(&stats, &grays));
+        a.matches.extend(readers().install(|| aligner.next(&stats, &grays)));
         a.stats.extend(stats);
         on(Step::Ready { done: a.stats.len(), total: n, analysis: &a });
     }
     centre(&mut a.matches);
     let mut span = set.span();
     if set.fov == 0.0 && !set.is_360 {
-        if let Some(fov) = find_width(set, cache, &a) {
+        if let Some(fov) = readers().install(|| find_width(set, cache, &a)) {
             a.fov = fov;
             span = SetInfo { fov, ..set.clone() }.span();
             a.matches = realign(cache, &a.stats, &Anchor::Ground, span, cancel, &mut |_| {})?;
         }
     }
-    a.gap = Some(choose_gap_method(cache, &a, span));
+    a.gap = Some(readers().install(|| choose_gap_method(cache, &a, span)));
     fs::write(&store, serde_json::to_vec(&a)?)?;
     on(Step::Ready { done: n, total: n, analysis: &a });
     Ok(a)
 }
 
-fn prepare(f: &FileInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result<(FrameStats, Gray)> {
+/// Makes photo `i`'s preview and small picture, unless they are there, and measures it.
+pub fn prepare(f: &FileInfo, cache: &Path, i: usize, copy: Option<Copier>) -> Result<(FrameStats, Gray)> {
+    fs::create_dir_all(cache)?;
     let at = preview_path(cache, i);
     let bytes = copy.map(|c| c(f)).transpose()?;
     let p = match fs::read(&at).ok().and_then(|b| jpeg::decode(&b).ok()) {
@@ -212,17 +235,15 @@ impl Aligner {
 /// Aligns again from the stored previews, for another anchor.
 pub fn realign(cache: &Path, stats: &[FrameStats], anchor: &Anchor, span: Span, cancel: &AtomicBool, on: &mut dyn FnMut(usize)) -> Result<Vec<Option<Match>>> {
     let mut al = Aligner::new(anchor.clone(), span);
-    let batch = (rayon::current_num_threads() * 2).max(8);
+    let batch = (readers().current_num_threads() * 2).max(8);
     let mut out = Vec::with_capacity(stats.len());
     for (b, s) in stats.chunks(batch).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("cancelled");
         }
-        let g: Vec<Option<Gray>> = (0..s.len())
-            .into_par_iter()
-            .map(|k| s[k].ok.then(|| load_cached(cache, b * batch + k).ok().map(|p| gray1280(&p))).flatten())
-            .collect();
-        out.extend(al.next(s, &g));
+        let load = |k: usize| s[k].ok.then(|| load_cached(cache, b * batch + k).ok().map(|p| gray1280(&p))).flatten();
+        let g: Vec<Option<Gray>> = readers().install(|| (0..s.len()).into_par_iter().map(load).collect());
+        out.extend(readers().install(|| al.next(s, &g)));
         on(out.len());
     }
     centre(&mut out);
@@ -373,6 +394,44 @@ mod tests {
         }
         let again = run(&set, &cache, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(again.matches, a.matches);
+    }
+
+    #[test]
+    fn photos_out_of_reach_are_read_once_they_are_back() {
+        let t = tempfile::tempdir().unwrap();
+        let set = make(t.path(), 8);
+        let cache = t.path().join("cache");
+        let away = t.path().join("away");
+        fs::rename(&set.files[6].path, &away).unwrap();
+        let a = run(&set, &cache, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(!a.stats[6].ok && a.stats[6].away && a.stats[5].ok);
+        fs::rename(&away, &set.files[6].path).unwrap();
+        let a = run(&set, &cache, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(a.stats[6].ok && a.matches[6].is_some());
+    }
+
+    /// The window works out light and frames on the common threads.
+    #[test]
+    fn a_card_that_hangs_does_not_hold_up_the_rest() {
+        let t = tempfile::tempdir().unwrap();
+        let set = make(t.path(), 60);
+        let go = AtomicBool::new(false);
+        let copy = |f: &FileInfo| -> Result<Vec<u8>> {
+            while !go.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(fs::read(&f.path)?)
+        };
+        std::thread::scope(|s| {
+            let reading = s.spawn(|| run_copying(&set, &t.path().join("cache"), Some(&copy), &AtomicBool::new(false), &mut |_| {}).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.spawn(move || tx.send((0..1000).into_par_iter().map(|i| i * 2).sum::<usize>()));
+            let done = rx.recv_timeout(std::time::Duration::from_secs(5));
+            go.store(true, Ordering::Relaxed);
+            assert_eq!(done, Ok(999_000));
+            assert!(reading.join().unwrap().stats.iter().all(|s| s.ok));
+        });
     }
 
     #[test]

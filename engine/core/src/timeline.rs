@@ -113,14 +113,7 @@ impl Timeline {
     /// by default, and pictures not made yet are listed to be made.
     pub fn build_with(p: &Project, a: &Analysis, made: &dyn Fn(usize) -> bool, tool: bool) -> Result<Timeline> {
         let n = a.stats.len().min(p.set.files.len());
-        let mut verdicts = judge(&a.stats[..n], &a.matches[..n.min(a.matches.len())], p.threshold);
-        // Photos not read yet are simply not there yet.
-        verdicts.truncate(n);
-        let used: Vec<bool> = verdicts
-            .iter()
-            .enumerate()
-            .map(|(i, v)| a.stats[i].ok && p.decisions.get(&(i as u32)).copied().unwrap_or(!matches!(v, Verdict::Out { .. })))
-            .collect();
+        let (verdicts, used) = Self::chosen(p, a);
         let calm: Vec<bool> = verdicts.iter().zip(&used).map(|(v, u)| *u && *v == Verdict::Good).collect();
         let (from, to) = (p.section[0] as usize, (p.section[1] as usize).min(n));
         let (slots, gaps) = slots(&used, from, to, &p.gaps);
@@ -189,6 +182,20 @@ impl Timeline {
             }
         }
         Ok(t)
+    }
+
+    /// What the app thinks of each photo read so far, and which are used after the user's decisions.
+    pub fn chosen(p: &Project, a: &Analysis) -> (Vec<Verdict>, Vec<bool>) {
+        let n = a.stats.len().min(p.set.files.len());
+        let mut verdicts = judge(&a.stats[..n], &a.matches[..n.min(a.matches.len())], p.threshold);
+        // Photos not read yet are simply not there yet.
+        verdicts.truncate(n);
+        let used = verdicts
+            .iter()
+            .enumerate()
+            .map(|(i, v)| a.stats[i].ok && p.decisions.get(&(i as u32)).copied().unwrap_or(!matches!(v, Verdict::Out { .. })))
+            .collect();
+        (verdicts, used)
     }
 
     /// AI pictures this timeline would show that are not made yet.

@@ -270,6 +270,17 @@ impl Viewer {
             s.dirty = true;
         })
     }
+    /// Ends a recording at once and hands over what there is, before the project goes away.
+    pub fn cut(&self) -> Option<Vec<Sample>> {
+        self.with(|s| {
+            let r = s.rec.take();
+            if r.is_some() {
+                s.now.playing = false;
+                s.aim = None;
+            }
+            r
+        })
+    }
     /// Draws again, for example because a phone wants to see it.
     pub fn redraw(&self) {
         self.with(|s| s.dirty = true)

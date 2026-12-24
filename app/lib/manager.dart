@@ -22,6 +22,7 @@ enum PhotoState {
   review,
   outByApp,
   outByYou,
+  away,
   broken;
 
   IconData get icon => switch (this) {
@@ -29,6 +30,7 @@ enum PhotoState {
     review => Icons.help_outline,
     outByApp => Icons.block,
     outByYou => Icons.remove_circle_outline,
+    away => Icons.link_off,
     broken => Icons.broken_image_outlined,
   };
   Color get color => switch (this) {
@@ -36,6 +38,7 @@ enum PhotoState {
     review => Tone.lamp,
     outByApp => Tone.brake,
     outByYou => Tone.fog,
+    away => Tone.fog,
     broken => Tone.brake,
   };
   String get words => switch (this) {
@@ -43,13 +46,14 @@ enum PhotoState {
     review => 'To review',
     outByApp => 'Left out by the app',
     outByYou => 'Left out by you',
+    away => 'Not there',
     broken => 'Damaged file',
   };
 }
 
 PhotoState stateOf(Session s, Model m, int i) {
   final f = s.frames!;
-  if (i < f.verdicts.length && f.verdicts[i]['reason'] == 'unreadable') return PhotoState.broken;
+  if (i < f.verdicts.length && f.verdicts[i]['reason'] == 'unreadable') return f.away.contains(i) ? PhotoState.away : PhotoState.broken;
   if (i >= f.used.length || f.used[i]) return m.review.contains(i) ? PhotoState.review : PhotoState.used;
   return m.decisions['$i'] == false ? PhotoState.outByYou : PhotoState.outByApp;
 }
@@ -320,7 +324,7 @@ class _PhotoManagerState extends State<PhotoManager> {
                             value: used,
                             visualDensity: VisualDensity.compact,
                             semanticLabel: used ? 'In the video' : 'Left out',
-                            onChanged: state == PhotoState.broken ? null : (v) => _decide([i], v == true ? (f.verdicts[i]['state'] == 'out' ? true : null) : false),
+                            onChanged: state == PhotoState.broken || state == PhotoState.away ? null : (v) => _decide([i], v == true ? (f.verdicts[i]['state'] == 'out' ? true : null) : false),
                           ),
                         ),
                       ),

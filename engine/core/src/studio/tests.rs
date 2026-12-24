@@ -187,6 +187,291 @@ fn copying_to_a_folder_leaves_the_card_alone() {
     assert!(!r.events.lock().unwrap().iter().any(|v| v["event"] == "moved"));
 }
 
+/// The photos as they lie on disk, by name.
+fn jpgs(d: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<_> = walk(d).into_iter().filter(|p| p.extension().is_some_and(|e| e == "jpg")).collect();
+    v.sort();
+    v
+}
+
+/// The copies lie where they would be copied to, as when the folder they are in is on a drive that
+/// can be taken out, and is looked through again.
+#[test]
+fn moving_photos_to_where_they_are_keeps_them() {
+    let r = Rig::new(6);
+    let to = r.dir.path().join("my photos");
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
+    let id = r.event("sets")["sets"][0]["id"].clone();
+    r.go(json!({"op": "open", "set": id, "to": to, "copy": true}));
+    r.event("ready");
+    r.go(json!({"op": "close"}));
+    r.go(json!({"op": "delete_project", "id": id}));
+    assert_eq!(r.find(&to), id);
+    r.forget();
+    r.go(json!({"op": "open", "set": id, "to": to, "copy": true, "move": true}));
+    r.event("ready");
+    assert_eq!(jpgs(&to).len(), 6, "the only photos there are");
+    r.go(json!({"op": "close"}));
+}
+
+/// The project was made from copies. Moving the same photos from the card must not take those.
+#[test]
+fn moving_photos_that_were_copied_before_keeps_the_copies() {
+    let r = Rig::new(6);
+    let to = r.dir.path().join("my photos");
+    r.go(json!({"op": "scan", "folders": [r.dir.path().join("shots")]}));
+    let id = r.event("sets")["sets"][0]["id"].clone();
+    r.go(json!({"op": "open", "set": id, "to": to, "copy": true}));
+    r.event("ready");
+    r.go(json!({"op": "close"}));
+    r.forget();
+    r.go(json!({"op": "open", "set": id, "to": to, "copy": true, "move": true}));
+    r.event("ready");
+    assert_eq!(jpgs(&to).len(), 6, "the copies stay");
+    r.go(json!({"op": "close"}));
+}
+
+impl Rig {
+    fn library(&self) -> PathBuf {
+        self.dir.path().join("library")
+    }
+    /// The edit as it lies on the disk.
+    fn saved(&self, id: &Value) -> Project {
+        Project::load(&self.library().join("projects").join(id.as_str().unwrap()).join("project.json")).unwrap()
+    }
+    /// Looks through a folder and gives the only set in it.
+    fn find(&self, folder: &Path) -> Value {
+        self.forget();
+        self.go(json!({"op": "scan", "folders": [folder]}));
+        let s = self.event("sets");
+        assert_eq!(s["sets"].as_array().unwrap().len(), 1, "{s}");
+        s["sets"][0]["id"].clone()
+    }
+    /// Opens something and waits until its photos are there.
+    fn enter(&self, how: Value) {
+        self.forget();
+        self.go(how);
+        self.event("ready");
+    }
+}
+
+fn shots_are_a_card(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "shots")
+}
+
+#[test]
+fn a_project_opened_from_the_card_stays_there() {
+    let r = Rig::new(6);
+    *r.studio.0.card.lock().unwrap() = shots_are_a_card;
+    let shots = r.dir.path().join("shots");
+    let id = r.find(&shots);
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    r.go(json!({"op": "close"}));
+    // From the list of projects, without a word on copying.
+    r.enter(json!({"op": "open", "project": id}));
+    r.go(json!({"op": "close"}));
+    assert!(r.saved(&id).set.files.iter().all(|f| f.path.starts_with(&shots)), "the photos are still used from the card");
+    assert!(jpgs(&r.library().join("photos")).is_empty(), "nothing is copied unasked");
+}
+
+#[test]
+fn copying_cut_short_goes_on_into_the_same_folder() {
+    let r = Rig::new(40);
+    *r.studio.0.card.lock().unwrap() = shots_are_a_card;
+    let to = r.dir.path().join("my photos");
+    let id = r.find(&r.dir.path().join("shots"));
+    r.go(json!({"op": "open", "set": id, "copy": true, "to": to}));
+    r.go(json!({"op": "close"}));
+    assert_eq!(r.saved(&id).copying_to.as_ref(), Some(&to));
+    r.enter(json!({"op": "open", "project": id}));
+    r.go(json!({"op": "close"}));
+    let p = r.saved(&id);
+    assert!(p.copying_to.is_none() && p.set.files.iter().all(|f| f.path.starts_with(&to) && f.path.exists()));
+    assert_eq!(jpgs(&to).len(), 40);
+    assert!(jpgs(&r.library().join("photos")).is_empty(), "no second copy elsewhere");
+}
+
+#[test]
+fn photos_moved_to_another_folder_are_found_again() {
+    let r = Rig::new(6);
+    let id = r.find(&r.dir.path().join("shots"));
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    r.go(json!({"op": "edit", "patch": {"name": "Moved"}}));
+    r.go(json!({"op": "close"}));
+    let new = r.dir.path().join("another drive");
+    std::fs::rename(r.dir.path().join("shots"), &new).unwrap();
+    r.forget();
+    r.go(json!({"op": "open", "project": id}));
+    let told = r.event("trouble");
+    assert!(told["message"].as_str().unwrap().contains("not where they were"), "{told}");
+    r.event("ready");
+    r.go(json!({"op": "close"}));
+    assert_eq!(r.find(&new), id);
+    r.enter(json!({"op": "open", "project": id}));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["name"], "Moved");
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["planet"], "folder": out}));
+    let end = r.wait("an end", |v| v["event"] == "export" && (v["state"] == "done" || v["state"] == "failed"));
+    assert_eq!(end["state"], "done", "{end}");
+}
+
+#[test]
+fn a_photo_whose_copy_differs_stays_on_the_card() {
+    let r = Rig::new(6);
+    let (shots, to) = (r.dir.path().join("shots"), r.dir.path().join("my photos"));
+    let id = r.find(&shots);
+    let set = r.studio.0.set(id.as_str().unwrap()).unwrap();
+    // As long as the photo, and something else.
+    let stale = catalog::library_path(&to, &set, &set.files[2]);
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, vec![7u8; set.files[2].size as usize]).unwrap();
+    r.enter(json!({"op": "open", "set": id, "to": to, "move": true}));
+    let m = r.event("moved");
+    assert_eq!((m["moved"].as_u64(), m["other"].as_u64(), m["locked"].as_u64()), (Some(5), Some(1), Some(0)), "{m}");
+    assert_eq!(jpgs(&shots), [set.files[2].path.clone()]);
+}
+
+#[test]
+fn a_damaged_edit_falls_back_and_never_locks_the_photos() {
+    let r = Rig::new(5);
+    let id = r.find(&r.dir.path().join("shots"));
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    for name in ["First", "Second"] {
+        r.go(json!({"op": "edit", "patch": {"name": name}}));
+        r.studio.0.save().unwrap();
+    }
+    r.go(json!({"op": "close"}));
+    let at = r.library().join("projects").join(id.as_str().unwrap()).join("project.json");
+    // What a power cut can leave.
+    let long = std::fs::metadata(&at).unwrap().len() as usize;
+    std::fs::write(&at, vec![0u8; long]).unwrap();
+    assert_eq!(r.go(json!({"op": "projects"}))[0]["name"], "First", "the one saved before");
+    std::fs::write(&at, "{").unwrap();
+    std::fs::write(at.with_extension("bak"), "").unwrap();
+    let list = r.go(json!({"op": "projects"}));
+    assert!(list[0]["problem"].as_str().unwrap().contains("damaged"), "{list}");
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    assert_eq!(r.go(json!({"op": "project"}))["ready"], 5);
+    r.go(json!({"op": "close"}));
+    assert!(at.with_extension("damaged").exists());
+    r.go(json!({"op": "delete_project", "id": id}));
+    assert!(!at.parent().unwrap().exists());
+}
+
+#[test]
+fn an_edit_that_cannot_be_saved_stays_open_and_is_told_once() {
+    let r = Rig::new(4);
+    r.open(false);
+    let id = r.go(json!({"op": "project"}))["set"]["id"].clone();
+    r.studio.0.save().unwrap();
+    // A folder where the file is written first.
+    let part = r.library().join("projects").join(id.as_str().unwrap()).join("project.part");
+    std::fs::create_dir(&part).unwrap();
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"name": "Kept"}}));
+    std::thread::sleep(Duration::from_millis(2600));
+    let told = r.events.lock().unwrap().iter().filter(|v| v["event"] == "trouble").count();
+    assert_eq!(told, 1);
+    assert!(r.ask(json!({"op": "close"})).unwrap_err().contains("could not be saved"));
+    assert_eq!(r.go(json!({"op": "project"}))["edit"]["name"], "Kept");
+    std::fs::remove_dir(&part).unwrap();
+    r.go(json!({"op": "close"}));
+    assert_eq!(r.saved(&id).name, "Kept");
+}
+
+#[test]
+fn a_recording_is_kept_when_the_project_is_left() {
+    let r = Rig::new(20);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 4.0}}}));
+    r.go(json!({"op": "size", "w": 320, "h": 180}));
+    r.still();
+    let id = r.go(json!({"op": "project"}))["set"]["id"].clone();
+    r.go(json!({"op": "record", "on": true}));
+    r.run(1.0);
+    r.go(json!({"op": "close"}));
+    assert_eq!(r.saved(&id).takes.len(), 1);
+}
+
+#[test]
+fn a_timelapse_is_open_in_one_window_only() {
+    let r = Rig::new(4);
+    r.open(false);
+    let id = r.go(json!({"op": "project"}))["set"]["id"].clone();
+    r.studio.0.save().unwrap();
+    let gpu = Gpu::new().unwrap();
+    let other = Studio::new(r.library(), gpu.clone(), gpu.clone(), Box::new(Memory::new(gpu, |_, _, _| {})), (256, 128), 8, Arc::new(|_| {}));
+    let open = json!({"op": "open", "project": id}).to_string();
+    assert!(other.call(&open).contains("open in another window"), "{}", other.call(&open));
+    assert!(other.call(&json!({"op": "delete_project", "id": id}).to_string()).contains("open in another window"));
+    r.go(json!({"op": "close"}));
+    assert_eq!(other.call(&open), r#"{"ok":null}"#);
+}
+
+#[test]
+fn photos_all_left_out_can_be_brought_back() {
+    let r = Rig::new(5);
+    r.open(false);
+    let all: serde_json::Map<String, Value> = (0..5).map(|i| (i.to_string(), json!(false))).collect();
+    r.go(json!({"op": "edit", "patch": {"decisions": all}}));
+    assert!(r.go(json!({"op": "project"}))["problem"].as_str().unwrap().contains("No photos left"));
+    assert_eq!(r.go(json!({"op": "frames"}))["used"], json!([false, false, false, false, false]));
+    r.go(json!({"op": "edit", "patch": {"decisions": {"2": null}}}));
+    assert!(r.go(json!({"op": "project"}))["problem"].is_null());
+}
+
+#[test]
+fn a_slider_dragged_back_tells_the_lanes() {
+    let r = Rig::new(8);
+    r.open(false);
+    r.forget();
+    for v in [0.5, 1.0] {
+        r.go(json!({"op": "edit", "label": "light", "patch": {"light": {"strength": v}}}));
+    }
+    let told: Vec<_> = r.events.lock().unwrap().iter().filter(|v| v["event"] == "edited").map(|v| v["frames"].clone()).collect();
+    assert_eq!(told, [json!(true), json!(true)]);
+}
+
+#[test]
+fn work_that_crashes_is_told_and_ends() {
+    let r = Rig::new(3);
+    let ended = Arc::new(AtomicBool::new(false));
+    let e = ended.clone();
+    r.studio.0.work(move |_| e.store(true, Ordering::Relaxed), |_| panic!("made up for a test")).join().unwrap();
+    assert!(ended.load(Ordering::Relaxed));
+    r.event("trouble");
+}
+
+#[test]
+fn closing_the_app_leaves_no_half_video() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 20.0}}}));
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
+    r.wait("some of the video", |v| v["event"] == "export" && v["state"] == "running");
+    drop(r.studio);
+    let left: Vec<_> = std::fs::read_dir(&out).map_or(vec![], |d| d.flatten().map(|f| f.file_name()).collect());
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A colon is an ordinary letter there, and cameras made of a small computer like it.
+#[cfg(not(windows))]
+#[test]
+fn a_name_with_a_colon_opens_again() {
+    let r = Rig::new(4);
+    let shots = r.dir.path().join("shots");
+    for (i, f) in jpgs(&shots).into_iter().enumerate() {
+        std::fs::rename(f, shots.join(format!("2026-12-24_22:06:{i:02}.jpg"))).unwrap();
+    }
+    let id = r.find(&shots);
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    r.go(json!({"op": "close"}));
+    r.enter(json!({"op": "open", "project": id}));
+    r.go(json!({"op": "close"}));
+    r.go(json!({"op": "delete_project", "id": id}));
+}
+
 fn walk(d: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
@@ -765,14 +1050,21 @@ fn a_video_is_imported_as_a_set() {
     }
     assert_eq!(r.go(json!({"op": "video_info", "path": v}))["frames"], 20);
     r.go(json!({"op": "import_video", "path": v, "every": 2}));
-    let s = r.wait("sets", |v| v["event"] == "sets");
-    assert_eq!(s["sets"][0]["count"], 10, "{s}");
-    assert!(r.events.lock().unwrap().iter().any(|v| v["event"] == "import_video" && v["state"] == "running"));
-    // The photos live in the library, and the set opens like any other.
     let dir = r.wait("done", |v| v["event"] == "import_video" && v["state"] == "done");
+    assert!(r.events.lock().unwrap().iter().any(|v| v["event"] == "import_video" && v["state"] == "running"));
+    // The photos live in the library, and are a project at once, there after a restart too.
     assert!(dir["folder"].as_str().unwrap().contains("library"), "{dir}");
-    r.go(json!({"op": "open", "set": s["sets"][0]["id"], "copy": false}));
-    r.event("ready");
+    let list = r.go(json!({"op": "projects"}));
+    assert_eq!((&list[0]["count"], list[0]["strip"].as_array().unwrap().len()), (&json!(10), 8), "{list}");
+    let id = list[0]["id"].clone();
+    r.enter(json!({"op": "open", "project": id}));
+    r.go(json!({"op": "edit", "patch": {"name": "From a video"}}));
+    r.go(json!({"op": "close"}));
+    // Once more: the edit of the first time is not lost.
+    r.forget();
+    r.go(json!({"op": "import_video", "path": v, "every": 2}));
+    r.wait("done", |v| v["event"] == "import_video" && v["state"] == "done");
+    assert_eq!(r.go(json!({"op": "projects"}))[0]["name"], "From a video");
     // A file that is not a video says so.
     r.forget();
     r.go(json!({"op": "import_video", "path": r.dir.path().join("none.mp4"), "every": 2}));

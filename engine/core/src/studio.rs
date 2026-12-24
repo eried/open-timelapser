@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,13 @@ struct Open {
     cancel: Arc<AtomicBool>,
     /// Still reading or copying.
     busy: bool,
+    /// The thread that reads or copies.
+    reading: Option<std::thread::JoinHandle<()>>,
     unsaved: bool,
+    /// Held while it is open, so a second window can't write over this edit.
+    _lock: Option<std::fs::File>,
+    /// Photos on a card that is gone are left out instead of waited for.
+    go_on: bool,
     /// The anchor the matches belong to, or are being worked out for.
     anchor: Anchor,
 }
@@ -61,6 +67,14 @@ struct Inner {
     open: Mutex<Option<Open>>,
     /// Held while a project is written, so a late save can't bring back a deleted one.
     saving: Mutex<()>,
+    /// The last try at saving failed, and the user was told.
+    unsaveable: AtomicBool,
+    /// The thread that read the photos of the project before this one. It may need a moment to end.
+    leaving: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Found sets that wait for their strip of small pictures, and whether someone makes them.
+    strips: Mutex<(VecDeque<SetInfo>, bool)>,
+    /// Whether photos lie on a camera's card. Tests answer this themselves.
+    card: Mutex<fn(&Path) -> bool>,
     remote: Mutex<Option<Remote>>,
     steer: Mutex<Steer>,
     /// The sky of every photo, kept for the sky strip.
@@ -147,6 +161,10 @@ impl Studio {
             sets: Default::default(),
             open: Default::default(),
             saving: Default::default(),
+            unsaveable: Default::default(),
+            leaving: Default::default(),
+            strips: Default::default(),
+            card: Mutex::new(on_card),
             remote: Default::default(),
             steer: Default::default(),
             dome: Default::default(),
@@ -168,7 +186,7 @@ impl Studio {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(700));
             match w.upgrade() {
-                Some(i) if !i.quit.load(Ordering::Relaxed) => i.save(),
+                Some(i) if !i.quit.load(Ordering::Relaxed) => i.keep_saved(),
                 _ => return,
             }
         });
@@ -203,8 +221,16 @@ impl Drop for Studio {
         // The phone link talks to us, so it ends first.
         let r = self.0.remote.lock().unwrap().take();
         drop(r);
-        self.0.close();
+        if let Some(c) = self.0.importing.lock().unwrap().as_ref() {
+            c.store(true, Ordering::Relaxed);
+        }
+        let _ = self.0.close(true);
         self.0.quit.store(true, Ordering::Relaxed);
+        // Halves of videos and of photo folders are taken away by those who made them.
+        let end = Instant::now() + Duration::from_secs(4);
+        while (self.0.export.lock().unwrap().is_some() || self.0.importing.lock().unwrap().is_some()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
 }
 
@@ -232,11 +258,13 @@ impl Inner {
             "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
-                let me = self.clone();
-                std::thread::spawn(move || {
+                self.strips.lock().unwrap().0.clear();
+                let nothing = |me: &Arc<Inner>| me.emit(json!({"event": "sets", "sets": [], "clips": []}));
+                self.work(nothing, move |me| {
                     let s = catalog::scan(&dirs);
-                    let list: Vec<Value> = s.iter().map(set_model).collect();
+                    let list: Vec<Value> = s.iter().map(|s| me.set_model(s)).collect();
                     let clips: Vec<Value> = catalog::clips(&dirs).iter().filter_map(|p| me.clip_model(p)).collect();
+                    me.find_again(&s);
                     *me.sets.lock().unwrap() = s;
                     me.emit(json!({"event": "sets", "sets": list, "clips": clips}));
                 });
@@ -252,9 +280,12 @@ impl Inner {
                     }
                     *g = Some(stop.clone());
                 }
-                let me = self.clone();
-                std::thread::spawn(move || {
-                    let mut told = Instant::now() - Duration::from_secs(1);
+                let crashed = |me: &Arc<Inner>| {
+                    *me.importing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    me.emit(json!({"event": "import_video", "state": "cancelled"}));
+                };
+                self.work(crashed, move |me| {
+                    let mut told = Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now);
                     let mut progress = |n, total| {
                         if told.elapsed() > Duration::from_millis(100) {
                             told = Instant::now();
@@ -269,11 +300,14 @@ impl Inner {
                     *me.importing.lock().unwrap() = None;
                     match r {
                         Ok(dir) => {
+                            // A project at once, so the photos are found again whenever that is.
+                            for set in catalog::scan(std::slice::from_ref(&dir)) {
+                                if let Err(e) = me.keep(set) {
+                                    me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+                                }
+                            }
+                            me.emit(json!({"event": "projects"}));
                             me.emit(json!({"event": "import_video", "state": "done", "folder": dir}));
-                            let s = catalog::scan(std::slice::from_ref(&dir));
-                            let list: Vec<Value> = s.iter().map(set_model).collect();
-                            *me.sets.lock().unwrap() = s;
-                            me.emit(json!({"event": "sets", "sets": list}));
                         }
                         Err(_) if stop.load(Ordering::Relaxed) => me.emit(json!({"event": "import_video", "state": "cancelled"})),
                         Err(e) => me.emit(json!({"event": "import_video", "state": "failed", "message": format!("{e:#}")})),
@@ -282,7 +316,8 @@ impl Inner {
             }
             "video_info" => {
                 let path = arg::<PathBuf>(v, "path")?;
-                let free = crate::tools::free_bytes(&self.root.join("photos"));
+                let to = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| self.root.join("photos"), PathBuf::from);
+                let free = crate::tools::free_bytes(&to);
                 if crate::osv::is_clip(&path) {
                     let c = crate::osv::read(&path)?;
                     crate::osv::check(&c)?;
@@ -310,31 +345,60 @@ impl Inner {
             }
             "strip" => {
                 let set = self.set(&arg::<String>(v, "set")?)?;
-                let me = self.clone();
-                std::thread::spawn(move || {
-                    let files = tools::strip_thumbs(&set, &me.root.join("strips").join(&set.id), 8);
-                    me.emit(json!({"event": "strip", "set": set.id, "files": files}));
-                });
+                let mut g = self.strips.lock().unwrap();
+                g.0.push_back(set);
+                // One at a time: a folder of holiday pictures can hold hundreds of sets.
+                if !std::mem::replace(&mut g.1, true) {
+                    self.work(|me| me.strips.lock().unwrap().1 = false, |me| loop {
+                        let next = {
+                            let mut g = me.strips.lock().unwrap();
+                            let next = g.0.pop_front();
+                            g.1 = next.is_some();
+                            next
+                        };
+                        let Some(set) = next else { return };
+                        let files = tools::strip_thumbs(&set, &me.root.join("strips").join(&set.id), 8);
+                        me.emit(json!({"event": "strip", "set": set.id, "files": files}));
+                    });
+                }
             }
             "projects" => return Ok(Value::Array(self.projects())),
             "delete_project" => self.delete(&arg::<String>(v, "id")?)?,
             "open" => {
                 let home = self.root.join("projects");
+                let take = v.get("move").and_then(Value::as_bool).unwrap_or(false);
                 let p = if v.get("set").is_some() {
                     let set = self.set(&arg::<String>(v, "set")?)?;
+                    let to = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map(PathBuf::from);
+                    // Moving or choosing a folder means copying.
+                    let copy = v.get("copy").and_then(Value::as_bool).unwrap_or_else(|| take || to.is_some() || self.is_card(&set.files[0].path));
                     let at = home.join(&set.id).join("project.json");
-                    if at.exists() { Project::load(&at)? } else { Project::new(set) }
+                    let mut p = match Project::saved(&at).then(|| Project::load(&at)) {
+                        // An edit from before goes on with the photos just found, not with its own copies.
+                        Some(Ok(p)) => p.found_at(set),
+                        Some(Err(e)) if e.to_string() == crate::project::DAMAGED => {
+                            // Kept beside the new one, as somebody may still get something out of it.
+                            let _ = std::fs::rename(&at, at.with_extension("damaged"));
+                            let _ = std::fs::remove_file(at.with_extension("bak"));
+                            self.emit(json!({"event": "trouble", "message": "The edit of this timelapse was damaged, so it begins anew."}));
+                            Project::new(set)
+                        }
+                        Some(Err(e)) => return Err(e),
+                        None => Project::new(set),
+                    };
+                    p.copying_to = copy.then(|| to.unwrap_or_else(|| self.root.join("photos")));
+                    p
                 } else {
+                    // Its photos are used where they are, unless copying them was cut short.
                     Project::load(&home.join(folder_name(&arg::<String>(v, "project")?)?).join("project.json"))?
                 };
-                let bring = Bring {
-                    copy: v.get("copy").and_then(Value::as_bool),
-                    to: v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map(PathBuf::from),
-                    take: v.get("move").and_then(Value::as_bool).unwrap_or(false),
-                };
-                self.open(p, bring)?;
+                self.open(p, take)?;
             }
-            "close" => self.close(),
+            "close" => self.close(v.get("anyway") == Some(&Value::Bool(true)))?,
+            "without_card" => self.with(|o| {
+                o.go_on = true;
+                Ok(())
+            })?,
             "project" => return self.model(),
             "frames" => return self.frames(),
             "curves" => return self.curves(arg(v, "n")?),
@@ -342,12 +406,13 @@ impl Inner {
                 let label = v.get("label").and_then(Value::as_str).unwrap_or("").to_string();
                 let change = v.get("patch").cloned().context("no patch")?;
                 self.edit(&label, |p| {
+                    // Recordings and photos are not changed this way, and too long to write out
+                    // at every step of a slider. Nor is what was heard in the song.
+                    let kept = p.lighten(change.get("music").is_none());
                     let mut whole = serde_json::to_value(&*p)?;
                     patch(&mut whole, change);
-                    let mut new: Project = serde_json::from_value(whole).context("bad edit")?;
-                    // Recordings and photos are not changed this way.
-                    (new.takes, new.set) = (p.takes.clone(), p.set.clone());
-                    *p = new;
+                    *p = serde_json::from_value(whole).context("bad edit")?;
+                    p.restore(kept);
                     Ok(())
                 })?;
             }
@@ -449,6 +514,28 @@ impl Inner {
     fn emit(&self, v: Value) {
         (self.emit)(v)
     }
+
+    /// Runs long work on a thread of its own. Should it crash, `crashed` tidies up after it, so
+    /// nothing waits for its end for ever.
+    fn work(self: &Arc<Self>, crashed: impl FnOnce(&Arc<Inner>) + Send + 'static, f: impl FnOnce(&Arc<Inner>) + Send + 'static) -> std::thread::JoinHandle<()> {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&me))).is_err() {
+                crashed(&me);
+                me.emit(json!({"event": "trouble", "message": "Something went wrong inside the app. If it happens again, start the app anew."}));
+            }
+        })
+    }
+    fn is_card(&self, p: &Path) -> bool {
+        let f = *self.card.lock().unwrap();
+        f(p)
+    }
+    /// A found set, for the start screen.
+    fn set_model(&self, s: &SetInfo) -> Value {
+        let mut m = set_facts(s);
+        m["card"] = self.is_card(&s.files[0].path).into();
+        m
+    }
     fn set(&self, id: &str) -> Result<SetInfo> {
         self.sets.lock().unwrap().iter().find(|s| s.id == id).cloned().context("unknown set")
     }
@@ -459,10 +546,17 @@ impl Inner {
             .flatten()
             .filter_map(|e| {
                 let f = e.path().join("project.json");
-                let p = Project::load(&f).ok()?;
-                let mut m = set_model(&p.set);
+                let id = e.file_name().to_string_lossy().into_owned();
+                let when = || std::fs::metadata(&f).or_else(|_| std::fs::metadata(e.path())).ok()?.modified().ok();
+                let p = match Project::load(&f) {
+                    Ok(p) => p,
+                    // It can still be removed.
+                    Err(e) if Project::saved(&f) => return Some((when()?, json!({"id": id, "name": id, "problem": e.to_string()}))),
+                    Err(_) => return None,
+                };
+                let mut m = set_facts(&p.set);
                 m["name"] = p.name.clone().into();
-                m["id"] = e.file_name().to_string_lossy().into();
+                m["id"] = id.into();
                 m["first"] = first_picture(&e.path()).filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned()).into();
                 let cache = e.path().join("cache");
                 let n = p.set.files.len();
@@ -474,7 +568,7 @@ impl Inner {
                     .map(|t| t.to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .into();
-                Some((std::fs::metadata(f).ok()?.modified().ok()?, m))
+                Some((when()?, m))
             })
             .collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -482,37 +576,99 @@ impl Inner {
     }
 
     /// Removes the edit and its previews. Photos are never touched.
-    fn delete(&self, id: &str) -> Result<()> {
+    fn delete(self: &Arc<Self>, id: &str) -> Result<()> {
         let dir = self.root.join("projects").join(folder_name(id)?);
         if self.lock().as_ref().is_some_and(|o| o.dir == dir) {
-            self.close();
+            self.close(true)?;
         }
+        drop(only_window(&dir)?);
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::remove_file(dir.join("project.json"))?;
+        // The one before goes first, or it would come back in place of the last.
+        for f in ["project.bak", "project.part", "project.damaged", "project.json", "lock"] {
+            match std::fs::remove_file(dir.join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         let _ = std::fs::remove_dir_all(dir.join("cache"));
         // Only goes when nothing else is in it.
         let _ = std::fs::remove_dir(dir);
         Ok(())
     }
 
-    fn save(&self) {
+    fn save(&self) -> Result<()> {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let (p, at) = {
             let mut g = self.lock();
-            let Some(o) = g.as_mut().filter(|o| o.unsaved) else { return };
+            let Some(o) = g.as_mut().filter(|o| o.unsaved) else { return Ok(()) };
             o.unsaved = false;
             (o.history.now.clone(), o.dir.join("project.json"))
         };
-        if let Err(e) = p.save(&at) {
-            self.emit(json!({"event": "trouble", "message": format!("The project could not be saved: {e:#}")}));
+        let r = p.save(&at).context("The project could not be saved");
+        if r.is_err() {
             if let Some(o) = self.lock().as_mut() {
                 o.unsaved = true;
             }
         }
+        r
     }
 
-    fn close(&self) {
-        self.save();
+    /// Saves, and tells of a failure once, not each time it is tried again.
+    fn keep_saved(&self) {
+        let r = self.save();
+        let before = self.unsaveable.swap(r.is_err(), Ordering::Relaxed);
+        if let (Err(e), false) = (r, before) {
+            self.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
+        }
+    }
+
+    /// Gives a set found just now a project, without opening it. One it has already stays as it is.
+    fn keep(&self, set: SetInfo) -> Result<()> {
+        let dir = self.root.join("projects").join(&set.id);
+        if Project::saved(&dir.join("project.json")) {
+            self.find_again(&[set]);
+            return Ok(());
+        }
+        let n = set.files.len();
+        for i in (0..8).map(|k| k * n.saturating_sub(1) / 7) {
+            // What the list of projects shows. Not worth a word when it fails.
+            let _ = ingest::prepare(&set.files[i], &dir.join("cache"), i, None);
+        }
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        Project::new(set).save(&dir.join("project.json"))
+    }
+
+    /// Projects whose photos are gone from where they were use the ones just found instead: the
+    /// same names and sizes, moved to another folder or on a drive with another letter.
+    fn find_again(&self, sets: &[SetInfo]) {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut any = false;
+        for s in sets {
+            let dir = self.root.join("projects").join(&s.id);
+            let at = dir.join("project.json");
+            let open = self.lock().as_ref().is_some_and(|o| o.dir == dir);
+            let Some(p) = (!open && Project::saved(&at)).then(|| Project::load(&at).ok()).flatten() else { continue };
+            if !p.set.files[0].path.exists() {
+                // Copying that was cut short goes on from there.
+                let to = p.copying_to.clone();
+                any |= Project { copying_to: to, ..p.found_at(s.clone()) }.save(&at).is_ok();
+            }
+        }
+        if any {
+            self.emit(json!({"event": "projects"}));
+        }
+    }
+
+    /// Puts the project away. One that can't be saved stays open, unless it is to go `anyway`.
+    fn close(self: &Arc<Self>, anyway: bool) -> Result<()> {
+        // A move that is still being recorded is kept.
+        if let Some(r) = self.viewer.cut().filter(|r| r.len() > 2) {
+            self.add_take(r, None);
+        }
+        let saved = self.save();
+        if !anyway {
+            saved?;
+        }
         {
             let mut g = self.ai.lock().unwrap();
             g.stop.store(true, Ordering::Relaxed);
@@ -521,33 +677,39 @@ impl Inner {
             g.failed.clear();
             g.stopped_at = None;
         }
-        let left = self.lock().take();
-        if let Some(o) = &left {
+        let mut left = self.lock().take();
+        if let Some(o) = &mut left {
             o.cancel.store(true, Ordering::Relaxed);
+            if let Some(h) = o.reading.take() {
+                *self.leaving.lock().unwrap() = Some(h);
+            }
         }
         match left.filter(|o| !o.busy).and_then(|o| first_picture(&o.dir)) {
             // Already there from the last time, with the same edit.
             Some(f) if !f.exists() => self.viewer.leave(f),
             _ => self.viewer.set_scene(None, true),
         }
+        Ok(())
     }
 
-    fn open(self: &Arc<Self>, p: Project, bring: Bring) -> Result<()> {
-        self.close();
+    /// With `take`, photos leave the place they are copied from.
+    fn open(self: &Arc<Self>, mut p: Project, take: bool) -> Result<()> {
+        self.close(false)?;
         let dir = self.root.join("projects").join(&p.set.id);
         std::fs::create_dir_all(&dir)?;
+        let lock = only_window(&dir)?;
         let set = p.set.clone();
-        // Moving or choosing a folder means copying.
-        let card = bring.copy.unwrap_or_else(|| bring.take || bring.to.is_some() || on_card(&set.files[0].path));
-        let store = bring.to.clone().unwrap_or_else(|| self.root.join("photos"));
-        if card {
-            std::fs::create_dir_all(&store).with_context(|| format!("cannot make the folder {}", store.display()))?;
-            let need: u64 = set.files.iter().filter(|f| !catalog::library_path(&store, &set, f).exists()).map(|f| f.size).sum();
-            if let Some(free) = free_space(&store).filter(|free| *free < need + (2 << 30)) {
-                bail!("There is not enough room to copy these photos. They need {:.1} GB and {:.1} GB is free.", need as f64 / 1e9, free as f64 / 1e9);
+        let first = &set.files[0].path;
+        // Photos that lie where they would be copied to stay as they are.
+        p.copying_to = p.copying_to.filter(|to| !catalog::already_in(to, &set));
+        let store = p.copying_to.clone();
+        if let Some(store) = &store {
+            if self.is_card(first) && camera_drive(first) && same_drive(first, store) {
+                bail!("That folder is on the card itself. Choose one on this {}.", if cfg!(target_os = "android") { "phone" } else { "computer" });
             }
+            std::fs::create_dir_all(store).with_context(|| format!("cannot make the folder {}", store.display()))?;
         }
-        let take = card && bring.take;
+        room(&set, &dir.join("cache"), store.as_deref())?;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.lock() = Some(Open {
             dir: dir.clone(),
@@ -555,23 +717,36 @@ impl Inner {
             timeline: Err("Reading photos".into()),
             cancel: cancel.clone(),
             busy: true,
+            reading: None,
             unsaved: true,
+            _lock: lock,
+            go_on: false,
             anchor: Anchor::Ground,
             history: History::new(p),
         });
         self.emit(json!({"event": "opened"}));
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let r = me.import(&set, &dir, card.then_some(store.as_path()), &cancel);
-            let r = r.and_then(|()| {
-                if take && !cancel.load(Ordering::Relaxed) {
-                    me.take_away(&set, &store);
-                }
-                Ok(())
-            });
+        if store.is_none() && !first.exists() {
+            self.emit(json!({"event": "trouble", "message": "The photos are not where they were. Connect their drive, or open the folder they are in now."}));
+        }
+        let before = self.leaving.lock().unwrap().take();
+        let end = {
+            let cancel = cancel.clone();
+            move |me: &Arc<Inner>| {
+                me.mine(&cancel, |o| o.busy = false);
+                me.emit(json!({"event": "ready"}));
+            }
+        };
+        let mine = cancel.clone();
+        let reading = self.work(end, move |me| {
+            // The same photos may still be on their way from the last time.
+            if let Some(h) = before {
+                let _ = h.join();
+            }
+            let r = me.import(&set, &dir, store.as_deref(), &cancel);
             if me.mine(&cancel, |o| o.busy = false).is_none() {
                 return;
             }
+            let read = r.is_ok();
             let r = r.and_then(|()| me.changed(true));
             if let Err(e) = r {
                 me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
@@ -581,29 +756,42 @@ impl Inner {
             if let Ok(Some(f)) = me.with(|o| Ok(o.history.now.music.path.clone().filter(|_| o.history.now.music.wave.is_empty()))) {
                 me.listen(f);
             }
+            if let (Some(store), true) = (&store, take && read) {
+                me.take_away(&set, store, &cancel);
+            }
         });
+        self.mine(&mine, |o| o.reading = Some(reading));
         Ok(())
     }
 
     /// After a move: removes each photo from where it came from, once its copy reads back the same.
-    fn take_away(&self, set: &SetInfo, store: &Path) {
-        let (mut moved, mut kept) = (0usize, 0usize);
-        for f in &set.files {
+    fn take_away(&self, set: &SetInfo, store: &Path, cancel: &Arc<AtomicBool>) {
+        // Photos whose copy is not the same, and those the card did not let go.
+        let (mut moved, mut other, mut locked) = (0usize, 0usize, 0usize);
+        let mut told: Option<Instant> = None;
+        for (i, f) in set.files.iter().enumerate() {
+            if self.mine(cancel, |_| ()).is_none() {
+                break;
+            }
+            if told.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
+                told = Some(Instant::now());
+                self.emit(json!({"event": "moving", "done": i, "total": set.files.len()}));
+            }
             let to = catalog::library_path(store, set, f);
-            let same = match (std::fs::read(&f.path), std::fs::read(&to)) {
-                (Ok(a), Ok(b)) => a.len() as u64 == f.size && a.len() == b.len() && crc32fast::hash(&a) == crc32fast::hash(&b),
-                _ => false,
-            };
-            if same && std::fs::remove_file(&f.path).is_ok() {
-                moved += 1;
-            } else {
-                kept += 1;
+            // The very same file, reached another way, is no copy.
+            let two = std::fs::canonicalize(&f.path).ok().zip(std::fs::canonicalize(&to).ok()).is_some_and(|(a, b)| a != b);
+            let same = two
+                && match (std::fs::read(&f.path), std::fs::read(&to)) {
+                    (Ok(a), Ok(b)) => a.len() as u64 == f.size && a == b,
+                    _ => false,
+                };
+            match same.then(|| std::fs::remove_file(&f.path)) {
+                Some(Ok(())) => moved += 1,
+                Some(Err(_)) => locked += 1,
+                None => other += 1,
             }
         }
-        self.emit(json!({"event": "moved", "moved": moved, "kept": kept}));
-        if kept > 0 {
-            self.emit(json!({"event": "trouble", "message": format!("{kept} photos stayed on the card because their copies did not match. The copies are in use.")}));
-        }
+        self.emit(json!({"event": "moved", "moved": moved, "kept": set.files.len() - moved, "locked": locked, "other": other}));
     }
 
     /// Reads the photos, copying them into `store` first when it is given.
@@ -616,7 +804,7 @@ impl Inner {
             loop {
                 let r = catalog::copy_file(f, &to);
                 let gone = r.is_err() && !f.path.parent().is_some_and(Path::exists);
-                if !gone || cancel.load(Ordering::Relaxed) {
+                if !gone || cancel.load(Ordering::Relaxed) || self.mine(cancel, |o| o.go_on) != Some(false) {
                     if waiting.swap(false, Ordering::Relaxed) {
                         self.emit(json!({"event": "card_back"}));
                     }
@@ -640,12 +828,20 @@ impl Inner {
                 self.emit(json!({"event": "progress", "done": done, "total": total}));
             }
         })?;
+        let mut copies = (**set).clone();
+        if card {
+            // One that could not be copied is still where it was.
+            for f in &mut copies.files {
+                let to = catalog::library_path(&store, set, f);
+                if to.exists() {
+                    f.path = to;
+                }
+            }
+        }
         self.mine(cancel, |o| {
             o.analysis = Arc::new(a);
             if card {
-                let mut s = (**set).clone();
-                s.files.iter_mut().for_each(|f| f.path = catalog::library_path(&store, set, f));
-                o.history.relink(&Arc::new(s));
+                o.history.relink(&Arc::new(copies));
             }
             if o.analysis.fov > 0.0 && o.history.now.set.fov != o.analysis.fov {
                 o.history.set_width(o.analysis.fov);
@@ -815,13 +1011,14 @@ impl Inner {
 
     fn edit(self: &Arc<Self>, label: &str, f: impl FnOnce(&mut Project) -> Result<()>) -> Result<()> {
         let frames = self.with(|o| {
-            let mut p = o.history.now.clone();
+            let old = o.history.now.clone();
+            let mut p = old.clone();
             f(&mut p)?;
             p.tidy();
             self.follow_song(&mut p, o)?;
             o.history.edit(label, p);
-            let (new, old) = (&o.history.now, o.history.before());
-            Ok(old.is_none_or(|old| new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align))
+            let new = &o.history.now;
+            Ok(new.decisions != old.decisions || new.threshold != old.threshold || new.light != old.light || new.align != old.align)
         })?;
         self.changed(frames)
     }
@@ -981,7 +1178,9 @@ impl Inner {
     fn model(&self) -> Result<Value> {
         self.with(|o| {
             let p = &o.history.now;
-            let mut e = serde_json::to_value(p)?;
+            let mut light = p.clone();
+            light.lighten(false);
+            let mut e = serde_json::to_value(&light)?;
             let m = e.as_object_mut().unwrap();
             m.remove("set");
             let takes = p.takes.iter().map(|t| {
@@ -996,7 +1195,7 @@ impl Inner {
             m.insert("takes".into(), takes.collect());
             let (undo, redo) = o.history.can();
             let mut v = json!({
-                "edit": e, "set": set_model(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
+                "edit": e, "set": set_facts(&p.set), "undo": undo, "redo": redo, "ready": o.analysis.stats.len(), "busy": o.busy,
                 "cache": o.dir.join("cache"), "gap_auto": o.analysis.gap, "review": o.review(), "ai": self.maker.lock().unwrap().is_some(),
             });
             match &o.timeline {
@@ -1018,27 +1217,32 @@ impl Inner {
     /// Per-photo numbers for the lanes and graphs.
     fn frames(&self) -> Result<Value> {
         self.with(|o| {
-            let (t, a) = (o.timeline()?, &o.analysis);
-            let n = t.used.len();
+            // With no photo left in use there is no timeline, but photos can still be brought back.
+            let (t, a) = (o.timeline().ok(), &o.analysis);
+            let (verdicts, used) = match t {
+                Some(t) => (t.verdicts.clone(), t.used.clone()),
+                None => Timeline::chosen(&o.history.now, a),
+            };
+            let n = used.len();
             let col = |f: &dyn Fn(usize) -> f32| (0..n).map(|i| (f(i) as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
             let pose = |k: usize| col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.pose.arr()[k]));
             let light = {
-                let used: Vec<bool> = t.used.clone();
                 let r = o.history.now.light.recipe();
                 let (f, tr) = crate::analyze::light_steps(&a.stats[..n], &used, &r);
                 let round = |v: Vec<f32>| v.into_iter().map(|x| (x as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
                 (round(f), round(tr))
             };
+            let turn = |i: usize| t.and_then(|t| t.poses.get(i));
             let errors: Map<String, Value> = a.stats.iter().enumerate().filter_map(|(i, s)| Some((i.to_string(), s.error.clone()?.into()))).collect();
             Ok(json!({
                 "luma": col(&|i| a.stats[i].luma), "sky": col(&|i| a.stats[i].sky), "ground": col(&|i| a.stats[i].ground), "sharp": col(&|i| a.stats[i].sharp),
-                "gain": col(&|i| t.gains[i][1]), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
+                "gain": col(&|i| t.map_or(1.0, |t| t.gains[i][1])), "pitch": pose(0), "yaw": pose(1), "roll": pose(2),
                 "match": col(&|i| a.matches.get(i).copied().flatten().map_or(0.0, |m| m.conf)),
                 // How the light is evened, step by step: flicker, then the slow trend.
                 "light_flicker": light.0, "light_trend": light.1, "light_recipe": o.history.now.light.recipe(),
                 // The turn each photo gets to steady it, after strength and smoothing.
-                "fix_pitch": col(&|i| t.poses.get(i).map_or(0.0, |p| p.x)), "fix_yaw": col(&|i| t.poses.get(i).map_or(0.0, |p| p.y)), "fix_roll": col(&|i| t.poses.get(i).map_or(0.0, |p| p.z)),
-                "used": t.used, "verdicts": t.verdicts, "errors": errors,
+                "fix_pitch": col(&|i| turn(i).map_or(0.0, |p| p.x)), "fix_yaw": col(&|i| turn(i).map_or(0.0, |p| p.y)), "fix_roll": col(&|i| turn(i).map_or(0.0, |p| p.z)),
+                "used": used, "verdicts": verdicts, "errors": errors, "away": (0..n).filter(|i| a.stats[*i].away).collect::<Vec<_>>(),
                 "time": o.history.now.set.files[..n].iter().map(|f| f.time_ms).collect::<Vec<_>>(),
             }))
         })
@@ -1076,8 +1280,13 @@ impl Inner {
             }
             *g = Some(stop.clone());
         }
-        let me = self.clone();
-        std::thread::spawn(move || {
+        let crashed = |me: &Arc<Inner>| {
+            me.viewer.lean(false);
+            *me.export.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            me.emit(json!({"event": "export", "state": "failed", "message": "The video could not be finished."}));
+            me.emit(json!({"event": "export", "state": "idle"}));
+        };
+        self.work(crashed, move |me| {
             me.prepare_ai(&want, &cache, &p.set, &stop);
             if stop.load(Ordering::Relaxed) {
                 *me.export.lock().unwrap() = None;
@@ -1433,16 +1642,6 @@ impl Item {
     }
 }
 
-/// How photos are brought in when a set is opened.
-struct Bring {
-    /// Copy them first. Unset: only when they are on a card.
-    copy: Option<bool>,
-    /// Where copies go, instead of the library.
-    to: Option<PathBuf>,
-    /// Remove them from where they were once copied and checked.
-    take: bool,
-}
-
 /// The phone's side of the app. Does not keep the app alive.
 struct Link(std::sync::Weak<Inner>);
 
@@ -1526,12 +1725,12 @@ impl Inner {
     }
 }
 
-fn set_model(s: &SetInfo) -> Value {
+fn set_facts(s: &SetInfo) -> Value {
     let f = &s.files[0];
     json!({
         "id": s.id, "camera": s.camera, "stamp": s.stamp, "count": s.files.len(), "interval": s.interval_s, "is_360": s.is_360, "fov": s.width_seen(),
         "first_ms": f.time_ms, "last_ms": s.files[s.files.len() - 1].time_ms, "width": f.width, "height": f.height,
-        "bytes": s.files.iter().map(|f| f.size).sum::<u64>(), "card": on_card(&f.path),
+        "bytes": s.files.iter().map(|f| f.size).sum::<u64>(),
     })
 }
 
@@ -1569,10 +1768,61 @@ fn first_picture(dir: &Path) -> Option<PathBuf> {
 
 /// Project folders are named by us. Anything that could lead elsewhere is refused.
 fn folder_name(s: &str) -> Result<&str> {
-    if s.is_empty() || s.starts_with('.') || s.contains(['/', '\\', ':']) {
+    let mut parts = Path::new(s).components();
+    let one = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(n)), None) if n == s);
+    // Elsewhere photos may well have a colon in their names. On Windows it leads to other drives.
+    if !one || s.starts_with('.') || cfg!(windows) && s.contains(':') {
         bail!("bad project name");
     }
     Ok(s)
+}
+
+/// Says no when another window of the app has this project open. What it gives is kept while open.
+fn only_window(dir: &Path) -> Result<Option<std::fs::File>> {
+    let Ok(f) = std::fs::File::create(dir.join("lock")) else { return Ok(None) };
+    match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => bail!("This timelapse is open in another window."),
+        // Not every drive can lock files.
+        _ => Ok(Some(f)),
+    }
+}
+
+/// About what a preview and its small picture take.
+const PREVIEW_ROOM: u64 = 800_000;
+
+/// Whether an import fits: previews beside the project, copies in `store`.
+fn room(set: &SetInfo, cache: &Path, store: Option<&Path>) -> Result<()> {
+    let done = std::fs::read_dir(cache).map_or(0, |d| d.flatten().filter(|f| f.file_name().to_string_lossy().starts_with('p')).count());
+    let previews = set.files.len().saturating_sub(done) as u64 * PREVIEW_ROOM;
+    let copies: u64 = store.map_or(0, |to| set.files.iter().filter(|f| !catalog::library_path(to, set, f).exists()).map(|f| f.size).sum());
+    let one = store.is_some_and(|to| same_drive(to, cache));
+    let fits = |at: &Path, need: u64, what: &str| {
+        // Some room is left for the rest of the computer.
+        match crate::tools::free_bytes(at).filter(|free| need > 0 && *free < need + (2 << 30)) {
+            Some(free) => bail!("There is not enough room {what}. They need {:.1} GB and {:.1} GB is free.", need as f64 / 1e9, free as f64 / 1e9),
+            None => Ok(()),
+        }
+    };
+    if let Some(to) = store {
+        fits(to, if one { copies + previews } else { copies }, "to copy these photos")?;
+    }
+    if one { Ok(()) } else { fits(cache, previews, "for the previews of these photos") }
+}
+
+/// Whether both are on the same drive. The nearest folders there are count.
+fn same_drive(a: &Path, b: &Path) -> bool {
+    let of = |p: &Path| {
+        let p = p.ancestors().find(|p| p.exists())?;
+        #[cfg(windows)]
+        {
+            let mut at = [0u16; 512];
+            unsafe { windows::Win32::Storage::FileSystem::GetVolumePathNameW(&windows::core::HSTRING::from(p.as_os_str()), &mut at) }.ok()?;
+            Some(String::from_utf16_lossy(&at[..at.iter().position(|c| *c == 0)?]).to_lowercase())
+        }
+        #[cfg(not(windows))]
+        Some(std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(p).ok()?))
+    };
+    of(a).is_some_and(|x| of(b) == Some(x))
 }
 
 /// A name that works as a file name everywhere.
@@ -1602,6 +1852,17 @@ fn removable(p: &Path) -> Option<PathBuf> {
     (p.components().count() >= deep).then(|| p.components().take(deep).collect())
 }
 
+/// Whether the drive is a camera's, or was formatted by one.
+fn camera_drive(p: &Path) -> bool {
+    #[cfg(windows)]
+    let root = p.ancestors().last().map(Path::to_path_buf);
+    #[cfg(target_os = "android")]
+    let root = Some(p.components().take(3).collect::<PathBuf>());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let root = removable(p);
+    root.is_some_and(|r| r.join("DCIM").is_dir())
+}
+
 /// Photos on a removable drive are copied. Others are used where they are.
 fn on_card(p: &Path) -> bool {
     #[cfg(windows)]
@@ -1622,18 +1883,6 @@ fn on_card(p: &Path) -> bool {
     {
         removable(p).is_some_and(|root| root.join("DCIM").is_dir())
     }
-}
-
-fn free_space(p: &Path) -> Option<u64> {
-    #[cfg(windows)]
-    {
-        use windows::core::HSTRING;
-        let mut n = 0u64;
-        unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&HSTRING::from(p.as_os_str()), Some(&mut n), None, None).ok()? };
-        Some(n)
-    }
-    #[cfg(not(windows))]
-    crate::tools::free_bytes(p)
 }
 
 #[cfg(test)]
