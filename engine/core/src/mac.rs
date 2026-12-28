@@ -37,6 +37,9 @@ mod c {
         pub fn otl_mac_opus_feed(p: *mut c_void, packet: *const u8, size: c_int, out: *mut f32, room: c_int) -> c_int;
         pub fn otl_mac_opus_free(p: *mut c_void);
 
+        pub fn otl_mac_awake() -> *mut c_void;
+        pub fn otl_mac_awake_end(p: *mut c_void);
+
         pub fn otl_mac_out(rate: c_int, room: c_int) -> *mut c_void;
         pub fn otl_mac_ahead(p: *mut c_void) -> f64;
         pub fn otl_mac_play(p: *mut c_void, pcm: *const i16, count: c_int) -> bool;
@@ -216,6 +219,21 @@ impl Drop for Opus {
         if !self.p.is_null() {
             unsafe { c::otl_mac_opus_free(self.p) }
         }
+    }
+}
+
+/// The Mac stays awake, and works at full speed, for as long as this is kept.
+pub struct Activity(*mut c_void);
+
+impl Activity {
+    pub fn begin() -> Activity {
+        Activity(unsafe { c::otl_mac_awake() })
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        unsafe { c::otl_mac_awake_end(self.0) }
     }
 }
 

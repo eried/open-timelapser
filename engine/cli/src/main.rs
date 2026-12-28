@@ -1,7 +1,40 @@
 //! Headless access to the engine, for tests on real photo sets.
+use anyhow::Context;
+use otl_core::awake::Awake;
+use otl_core::catalog::{self, SetInfo};
 use std::path::PathBuf;
+
+const USAGE: &str = "usage:
+  otl scan <folder>...
+  otl analyse <folder> <set> <cache>
+  otl check <folder>
+  otl export <folder> <set> <cache> <preset> <out.mp4> [<edit.json>]
+  otl clip <file.OSV> <folder>
+<set> is how the name of a set begins, as scan shows it.
+<preset> is vertical, flat, flat4k, planet or full360.";
+
+/// Whether this is a command with all the words it needs.
+fn complete(a: &[String]) -> bool {
+    let more = match a.first().map(String::as_str) {
+        Some("scan" | "check") => 1,
+        Some("clip") => 2,
+        Some("analyse") => 3,
+        Some("export") => 5,
+        _ => return false,
+    };
+    a.len() > more
+}
+
+fn find(root: &str, name: &str) -> anyhow::Result<SetInfo> {
+    catalog::scan(&[PathBuf::from(root)]).into_iter().find(|s| s.id.starts_with(name)).with_context(|| format!("No timelapse in {root} begins with {name}."))
+}
+
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if !complete(&a) {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
     match a.first().map(String::as_str) {
         Some("scan") => {
             for s in otl_core::catalog::scan(&a[1..].iter().map(PathBuf::from).collect::<Vec<_>>()) {
@@ -11,15 +44,14 @@ fn main() -> anyhow::Result<()> {
         Some("analyse") => analyse(&a[1], &a[2], &a[3])?,
         Some("check") => check(&a[1])?,
         Some("export") => export(&a[1..])?,
-        Some("clip") => clip(&a[1], &a[2])?,
-        _ => println!("usage: otl scan <folder>... | analyse <folder> <set stamp> <cache> | check <folder> | export <folder> <set stamp> <cache> <preset> <out.mp4> [<edit.json>] | clip <file.OSV> <folder>"),
+        _ => clip(&a[1], &a[2])?,
     }
     Ok(())
 }
 
 fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
     use otl_core::{analyze::*, ingest};
-    let set = otl_core::catalog::scan(&[PathBuf::from(root)]).into_iter().find(|s| s.id.starts_with(stamp)).expect("no such set");
+    let set = find(root, stamp)?;
     let t = std::time::Instant::now();
     let a = ingest::run(&set, &PathBuf::from(cache).join(&set.id), &Default::default(), &mut |_| {})?;
     let n = a.stats.len();
@@ -35,11 +67,17 @@ fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
     let m: Vec<_> = a.matches.iter().flatten().collect();
     let mut conf: Vec<f32> = m.iter().map(|m| m.conf).collect();
     conf.sort_by(f32::total_cmp);
+    if conf.is_empty() {
+        println!("no photo could be lined up");
+        return Ok(());
+    }
     println!("match quality: lowest {:.2}, 5% {:.2}, middle {:.2}", conf[0], conf[conf.len() / 20], conf[conf.len() / 2]);
     for (name, f) in [("pitch", 0), ("yaw", 1), ("roll", 2)] {
         let mut d: Vec<f32> = m.iter().filter(|m| m.conf > 0.35).map(|m| m.pose.arr()[f] * px).collect();
         d.sort_by(f32::total_cmp);
-        println!("{name}: {:.1} to {:.1} px at full size", d[0], d[d.len() - 1]);
+        if let (Some(low), Some(high)) = (d.first(), d.last()) {
+            println!("{name}: {low:.1} to {high:.1} px at full size");
+        }
     }
     let g = gains(&a.stats, &v.iter().map(|v| *v == Verdict::Good).collect::<Vec<_>>(), LightPreset::Starlight, 1.0);
     let smooth = |f: &dyn Fn(usize) -> f32, i: usize| {
@@ -52,7 +90,7 @@ fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
     let flick = |f: &dyn Fn(usize) -> f32| {
         let mut d: Vec<f32> = (1..n).filter(|&i| v[i] == Verdict::Good && v[i - 1] == Verdict::Good).map(|i| (f(i) / f(i - 1) - 1.0).abs() * 100.0).collect();
         d.sort_by(f32::total_cmp);
-        (d[d.len() / 2], d[d.len() * 95 / 100])
+        if d.is_empty() { (0.0, 0.0) } else { (d[d.len() / 2], d[d.len() * 95 / 100]) }
     };
     println!("ground flicker %: {:.2?} before, {:.2?} after (middle, 95%)", flick(&|i| a.stats[i].ground), flick(&|i| a.stats[i].ground * g[i][1]));
     Ok(())
@@ -61,7 +99,9 @@ fn analyse(root: &str, stamp: &str, cache: &str) -> anyhow::Result<()> {
 /// `edit.json` holds the parts of the project to change, for example {"view":{"yaw":90}}.
 fn export(a: &[String]) -> anyhow::Result<()> {
     use otl_core::{export::*, ingest, project::Project, render::Gpu};
-    let set = otl_core::catalog::scan(&[PathBuf::from(&a[0])]).into_iter().find(|s| s.id.starts_with(a[1].as_str())).expect("no such set");
+    let preset: Preset = serde_json::from_value(a[3].as_str().into()).context("There is no such preset.")?;
+    let set = find(&a[0], &a[1])?;
+    let _awake = Awake::now();
     let cache = PathBuf::from(&a[2]).join(&set.id);
     let analysis = ingest::run(&set, &cache, &Default::default(), &mut |_| {})?;
     let mut p = Project::new(set);
@@ -75,11 +115,16 @@ fn export(a: &[String]) -> anyhow::Result<()> {
         p = serde_json::from_value(v)?;
         p.tidy();
     }
-    let preset: Preset = serde_json::from_value(a[3].as_str().into())?;
     let gpu = Gpu::new()?;
-    let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, size: None, out: &PathBuf::from(&a[4]), ai: false };
+    let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, size: None, fps: FPS, out: &|_, _| PathBuf::from(&a[4]), ai: false, open: otl_core::encode::open, notes: None, make_room: &|| () };
     let r = run(&gpu, &job, &Default::default(), &mut |_, _| {})?;
-    println!("{}: {} pictures, {:.1} s of video in {:.1} s ({:.0} per second), {:.0} MB, on {}", r.path.display(), r.frames, r.seconds, r.took, r.frames as f64 / r.took, r.bytes as f64 / 1e6, gpu.name);
+    println!("{}: {} x {}, {} pictures, {:.1} s of video in {:.1} s ({:.0} per second), {:.0} MB, on {}", r.path.display(), r.w, r.h, r.frames, r.seconds, r.took, r.frames as f64 / r.took, r.bytes as f64 / 1e6, gpu.name);
+    if !r.poor.is_empty() {
+        println!("damaged photos, shown from their previews: {:?}", r.poor);
+    }
+    if r.soft {
+        println!("the photos were made smaller, as the graphics card has too little memory");
+    }
     println!("{:.1?}", r.waits);
     Ok(())
 }
@@ -94,6 +139,7 @@ fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
 
 /// Joins the two lenses of an Osmo clip into 360 photos.
 fn clip(file: &str, out: &str) -> anyhow::Result<()> {
+    let _awake = Awake::now();
     let out = PathBuf::from(out);
     let t = std::time::Instant::now();
     let mut src = otl_core::osv::MfSource::open(file.as_ref())?;
@@ -112,4 +158,22 @@ fn check(root: &str) -> anyhow::Result<()> {
     println!("{} photos in {:.1} s, {} damaged", files.len(), t.elapsed().as_secs_f32(), bad.len());
     bad.iter().for_each(|b| println!("  {b}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_needs_all_its_words() {
+        let ok = |s: &str| complete(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        assert!(ok("scan a") && ok("scan a b") && ok("analyse a b c") && ok("check a") && ok("export a b c vertical d.mp4") && ok("export a b c flat d.mp4 e.json") && ok("clip a b"));
+        assert!(!ok("") && !ok("fly") && !ok("scan") && !ok("analyse a b") && !ok("export") && !ok("export a b c vertical") && !ok("clip a"));
+    }
+
+    #[test]
+    fn an_unknown_set_is_said_plainly() {
+        let e = find("nowhere at all", "2026").unwrap_err().to_string();
+        assert!(e.contains("begins with 2026"), "{e}");
+    }
 }

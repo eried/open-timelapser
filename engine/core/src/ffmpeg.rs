@@ -4,7 +4,7 @@
 //! programs. Without them everything but video still works, and the app says how to get them.
 
 use crate::audio::RATE;
-use crate::encode::{Codec, Encoder, Spec};
+use crate::encode::{Breaker, Codec, Encoder, Spec};
 use crate::video_in::Info;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -14,9 +14,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn found(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
@@ -85,10 +85,11 @@ const CARD: &str = "/dev/dri/renderD128";
 
 /// What goes before the inputs, and what makes the picture.
 fn coding(coder: &str, s: &Spec) -> (Vec<String>, Vec<String>) {
-    let rate = s.bitrate.to_string();
+    // A picture that stands on its own every two seconds makes the video easy to cut.
+    let (rate, apart) = (s.bitrate.to_string(), (s.fps * 2).to_string());
     let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let before = if coder.ends_with("_vaapi") { v(&["-vaapi_device", CARD]) } else { vec![] };
-    let mut o = v(&["-c:v", coder, "-b:v", &rate]);
+    let mut o = v(&["-c:v", coder, "-b:v", &rate, "-g", &apart]);
     match coder {
         "libx264" => o.extend(v(&["-preset", "fast", "-profile:v", "high", "-pix_fmt", "yuv420p"])),
         "libx265" => o.extend(v(&["-preset", "fast", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error"])),
@@ -103,13 +104,31 @@ fn coding(coder: &str, s: &Spec) -> (Vec<String>, Vec<String>) {
     (before, o)
 }
 
+/// Whether a program ends well, and in time. One that uses the graphics card can hang.
+fn ends_well(c: &mut Command, limit: Duration) -> bool {
+    let Ok(mut c) = c.spawn() else { return false };
+    let since = Instant::now();
+    loop {
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if since.elapsed() < limit => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// Tries a coder on a few pictures of the real size, as a listed one may still not work here.
 fn works(coder: &str, s: &Spec) -> bool {
     let (before, coding) = coding(coder, s);
     let Ok(mut c) = tool("ffmpeg") else { return false };
     c.args(before).args(["-f", "lavfi", "-i", &format!("color=gray:s={}x{}:r={},format=nv12", s.w, s.h, s.fps), "-frames:v", "3"]).args(coding).args(["-f", "null", "-"]);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
+    // The processor may need long for large pictures.
+    let limit = if coder.contains("_") { 20 } else { 60 };
+    ends_well(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), Duration::from_secs(limit))
 }
 
 fn coder_for(s: &Spec) -> Result<&'static str> {
@@ -130,12 +149,17 @@ fn coder_for(s: &Spec) -> Result<&'static str> {
 }
 
 pub struct Writer {
-    c: Child,
+    /// Shared with whoever ends it when it hangs.
+    c: Arc<Mutex<Child>>,
     video: Option<ChildStdin>,
     /// FFmpeg reads pictures and sound in turns of its own, so the sound waits on its own thread.
     sound: Option<Sender<Vec<i16>>>,
     sounding: Option<JoinHandle<()>>,
     said: Option<JoinHandle<String>>,
+}
+
+fn held(c: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    c.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Writer {
@@ -164,6 +188,13 @@ impl Writer {
         }
         c.args(coding).args(colours).args(["-movflags", "+faststart", "-f", "mp4"]).arg(path);
         c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        unsafe {
+            // Should the app die, it would otherwise make half a video look finished.
+            c.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
         let mut c = c.spawn().context("FFmpeg could not start.")?;
         let said = Some(listen(&mut c));
         let (mut sound, mut sounding) = (None, None);
@@ -179,14 +210,20 @@ impl Writer {
             }));
             sound = Some(tx);
         }
-        Ok(Writer { video: c.stdin.take(), c, sound, sounding, said })
+        Ok(Writer { video: c.stdin.take(), c: Arc::new(Mutex::new(c)), sound, sounding, said })
     }
 
     /// Lets the program end and says why it failed.
     fn end(&mut self) -> Result<()> {
         self.video = None;
         self.sound = None;
-        let ok = self.c.wait()?.success();
+        // Only looked at now and then, so that it can be stopped meanwhile.
+        let ok = loop {
+            if let Some(s) = held(&self.c).try_wait()? {
+                break s.success();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         if let Some(t) = self.sounding.take() {
             let _ = t.join();
         }
@@ -214,16 +251,28 @@ impl Encoder for Writer {
         }
         Ok(())
     }
+    fn sound_ends(&mut self) -> Result<()> {
+        // It would wait for more otherwise, and take no pictures.
+        self.sound = None;
+        Ok(())
+    }
     fn finish(mut self: Box<Self>) -> Result<()> {
         self.end()
+    }
+    fn breaker(&self) -> Option<Breaker> {
+        let c = self.c.clone();
+        Some(Box::new(move || {
+            let _ = held(&c).kill();
+        }))
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
         // After `finish` it has ended, and this does nothing.
-        let _ = self.c.kill();
-        let _ = self.c.wait();
+        let mut c = held(&self.c);
+        let _ = c.kill();
+        let _ = c.wait();
     }
 }
 
@@ -492,6 +541,32 @@ mod tests {
         // A second from its middle is still 440 Hz.
         let ups = heard.pcm[RATE as usize * 4..RATE as usize * 6].as_chunks::<2>().0.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
         assert!((438..=442).contains(&ups), "{ups}");
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_ended() {
+        let t = Instant::now();
+        assert!(!ends_well(Command::new("sleep").arg("30"), Duration::from_millis(200)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(ends_well(&mut Command::new("true"), Duration::from_secs(20)) && !ends_well(&mut Command::new("false"), Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn an_ffmpeg_that_hangs_can_be_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Spec { w: 1280, h: 720, fps: 30, codec: Codec::H264, bitrate: 1_000_000, sound: false };
+        let mut w = Writer::open(&s, &d.path().join("v.mp4")).unwrap();
+        let (stop, id) = (w.breaker().unwrap(), held(&w.c).id());
+        // Asleep it takes no more pictures.
+        unsafe { libc::kill(id as i32, libc::SIGSTOP) };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let r = (0..200).try_for_each(|n| w.picture(&vec![128u8; 1280 * 720 * 3 / 2], n));
+            let _ = tx.send(r);
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_err(), "it waits");
+        stop();
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
     }
 
     #[test]
