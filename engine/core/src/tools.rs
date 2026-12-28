@@ -384,10 +384,14 @@ fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
         .collect();
     // A kick is over soon, however far away the next beat is. A burst does not drag on in a pause.
     let fall = |i: usize| if b.mode == BeatMode::Pulse { 0.25 * b.burst / 0.7 } else { gap(i).min(1.5) * b.burst };
+    // Where beats come close, each is shorter, so that they stay apart, unless they are to run together.
+    let apart = |v: f32, gap: f32| if b.burst > 1.0 { v } else { v.min(gap * 0.35) };
+    let rise = |i: usize| if i == 0 { b.rise } else { apart(b.rise, gap(i - 1)) };
+    let hold = |i: usize| apart(b.hold, gap(i));
     // How fast the beat `i` alone makes it at `t`.
     let burst = |i: usize, t: f32| {
         let x = t - beats[i];
-        high[i] * if x < 0.0 { smooth(1.0 + x / b.rise.max(1e-3)) } else { 1.0 - smooth(bent((x - b.hold) / fall(i).max(1e-3), -b.bend)) }
+        high[i] * if x < 0.0 { smooth(1.0 + x / rise(i).max(1e-3)) } else { 1.0 - smooth(bent((x - hold(i)) / fall(i).max(1e-3), -b.bend)) }
     };
     // Bursts that reach into each other add nothing, the faster one counts.
     let bursts = |t: f32| {
@@ -437,7 +441,8 @@ fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
     // Corners are looked at exactly, or a short burst would fall between two looks.
     let corners = (0..beats.len()).flat_map(|i| {
         let t = beats[i];
-        [t - b.rise, t - b.rise * 0.5, t, t + b.hold, t + b.hold + fall(i) * 0.1, t + b.hold + fall(i)]
+        let (up, on, down) = (rise(i), hold(i), fall(i));
+        [t - up, t - up * 0.5, t, t + on, t + on + down * 0.1, t + on + down]
     });
     // The beat itself, and what is just before it where the speed is let go of at once.
     Ok(shape(corners.collect(), end, &want))
@@ -589,10 +594,8 @@ pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
         out
     };
     // Seconds all photos take at one photo a second, with the lane for this many a second.
-    let total = |rate: f32| {
-        let t = track(walk(rate));
-        tl.slots.iter().zip(&own).map(|(s, own)| 1.0 / speed(&t, *own, s.pos()).max(0.01)).sum::<f32>()
-    };
+    let all = |t: &SpeedTrack| tl.slots.iter().zip(&own).map(|(s, own)| 1.0 / speed(t, *own, s.pos()).max(0.01)).sum::<f32>();
+    let total = |rate: f32| all(&track(walk(rate)));
     let rate = match p.pace {
         Pace::Rate(r) => r,
         Pace::Length(l) => {
@@ -629,21 +632,33 @@ pub fn speed_to_music(p: &Project, tl: &Timeline) -> Result<SpeedTrack> {
                     k = k * 2 + if longer[k] { 2 } else { 1 };
                 }
             }
-            let best = (lo + hi) * 0.5;
-            // The speed changes from photo to photo, so with short bursts the length jumps a little
-            // here and there. Then the best number may lie beside the one found.
-            let off = |rate: f32| (lasts(rate) - l).abs();
-            if off(best) < 0.005 {
-                best
-            } else {
-                let near: Vec<(f32, f32)> = (-150..=150).into_par_iter().map(|k| best * (1.0 + k as f32 * 1e-4)).map(|r| (off(r), r)).collect();
-                near.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
-            }
+            (lo + hi) * 0.5
         }
     };
     // Never faster or slower than the video can go, which depends a little on the lane.
     let able = |rate: f32| if (0.5..=240.0).contains(&rate) { rate } else { crate::timeline::pace(Pace::Rate(rate), n, total(rate) as f64) };
-    Ok(track(walk((0..3).fold(rate, |r, _| able(r)))))
+    let rate = (0..3).fold(rate, |r, _| able(r));
+    let made = track(walk(rate));
+    let Pace::Length(l) = p.pace else { return Ok(made) };
+    // The speed changes from photo to photo, so with short bursts no number of photos a second may
+    // give the length exactly. The rest would shift every beat a little, so the last second takes it.
+    let left = l * rate - all(&made);
+    if left.abs() < 0.002 * rate || left.abs() > 0.4 * rate {
+        return Ok(made);
+    }
+    let (mut from, mut sum) = (n - 1, 0.0);
+    while from > 0 && sum < rate {
+        sum += 1.0 / speed(&made, own[from], tl.slots[from].pos());
+        from -= 1;
+    }
+    let from = place(from as f32);
+    let bent = |k: f32| SpeedTrack { points: made.points.iter().map(|q| if q.f > from { SpeedPoint { speed: q.speed * k, ..q.clone() } } else { q.clone() }).collect(), ..made.clone() };
+    let (mut lo, mut hi) = (0.3f32, 3.0f32);
+    for _ in 0..16 {
+        let mid = (lo * hi).sqrt();
+        if all(&bent(mid)) > l * rate { lo = mid } else { hi = mid }
+    }
+    Ok(bent((lo * hi).sqrt()))
 }
 
 /// How far apart two framings are, as a share of the picture's width. `fov` is how much it shows.
@@ -921,8 +936,10 @@ mod tests {
                     assert!(pts.len() > if mode == BeatMode::Tempo { 1 } else { 5 }, "{what}: {}", pts.len());
                     assert_eq!(p.speed.steps, matches!(mode, BeatMode::Steps | BeatMode::Stairs));
                     assert!(pts.windows(2).all(|w| w[1].f > w[0].f), "{what} goes forward");
-                    assert!(pts.iter().all(|q| (0.4..2.7).contains(&q.speed)), "{what} stays in its range");
                     let tl = Timeline::build(&p, &a).unwrap();
+                    // The last second may give way a little for the length.
+                    let end = tl.photo_at(tl.duration() - 1.2);
+                    assert!(pts.iter().all(|q| q.f > end || (0.4..2.7).contains(&q.speed)), "{what} stays in its range");
                     if let Pace::Length(l) = pace {
                         assert!((tl.duration() - l as f64).abs() < 0.05, "{what} lasts {}", tl.duration());
                     }
@@ -934,11 +951,10 @@ mod tests {
                     let begun = std::time::Instant::now();
                     let _ = speed_to_music(&p, &tl);
                     assert!(begun.elapsed().as_millis() < 5000, "{what} took {:?}", begun.elapsed());
-                    for q in pts.iter().filter(|q| q.speed > 2.59 && !(98.9..130.1).contains(&q.f) && q.f < 898.9) {
+                    for q in pts.iter().filter(|q| q.speed > 2.59 && !(98.9..130.1).contains(&q.f) && q.f < 898.9 && tl.time_of(q.f) < tl.duration() - 1.1) {
                         let t = tl.time_of(q.f) as f32 + early;
                         let off = p.music.beats.iter().skip(first as usize).step_by(every as usize).map(|b| (b - t).abs()).fold(9.0, f32::min);
-                        // Changes come with photos, and a slow one may be the nearest there is.
-                        assert!(off < 1.1 / (tl.rate * 0.44), "{what}: {off:.3} s off at {t:.2} s");
+                        assert!(off < 0.02, "{what}: {off:.3} s off at {t:.2} s");
                         seen += 1;
                     }
                     assert!(seen >= 3, "{what}: {seen}");
@@ -985,6 +1001,15 @@ mod tests {
         };
         let (soon, even, late) = (half(1.0, &mut p), half(0.0, &mut p), half(-1.0, &mut p));
         assert!(soon < even * 0.7 && late > even * 1.3, "{soon} {even} {late}");
+        // Quick beats stay apart too.
+        p.music.beat = b.clone();
+        let far = std::mem::replace(&mut p.music.beats, (0..200).map(|i| 0.5 + i as f32 * 0.25).collect());
+        let tl = go(&mut p);
+        for k in 4..16 {
+            let t = 0.5 + k as f64 * 0.25;
+            assert!(seen(&tl, t + 0.04) > 15.0 && seen(&tl, t + 0.18) < 4.0, "at {t} s: {} {}", seen(&tl, t + 0.04), seen(&tl, t + 0.18));
+        }
+        p.music.beats = far;
         // Longer than to the next beat, it never calms down.
         p.music.beat = Beat { burst: 2.5, ..b.clone() };
         let tl = go(&mut p);
