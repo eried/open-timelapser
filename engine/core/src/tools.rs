@@ -373,12 +373,17 @@ fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
         let i = i.min(beats.len() - 2);
         (beats[i + 1] - beats[i]).max(0.01)
     };
+    let top = |l: &[f32], t: f32| {
+        let k = ((t + from) * crate::audio::DRAWN as f32) as usize;
+        l[k.saturating_sub(1).min(l.len())..(k + 3).min(l.len())].iter().copied().reduce(f32::max)
+    };
+    let loudest = beats.iter().filter_map(|t| top(&m.wave, *t)).fold(1e-3, f32::max);
     let high: Vec<f32> = beats
         .iter()
         .map(|t| {
-            let k = ((t + from) * crate::audio::DRAWN as f32) as usize;
-            let near = &m.rise[k.saturating_sub(1).min(m.rise.len())..(k + 2).min(m.rise.len())];
-            let hit = if near.is_empty() { 1.0 } else { near.iter().fold(0.0f32, |a, v| a.max(*v)).sqrt() };
+            // A soft hit in a quiet part stands out as much as a strong one in a loud part, so how
+            // loud it really is counts too.
+            let hit = top(&m.rise, *t).map_or(1.0, f32::sqrt).min(top(&m.wave, *t).map_or(1.0, |v| v / loudest));
             1.0 - if b.mode == BeatMode::Strong { 1.0 } else { b.strength } * (1.0 - hit)
         })
         .collect();
@@ -969,6 +974,11 @@ mod tests {
         p.pace = Pace::Rate(30.0);
         p.music.beat = Beat { mode: BeatMode::Strong, every: 2, ..sharp() };
         p.music.rise = (0..2000).map(|i| if i / 20 % 2 == 0 { 1.0 } else { 0.1 }).collect();
+        let speeds: Vec<f32> = speed_to_music(&p, &Timeline::build(&p, &a).unwrap()).unwrap().points.iter().map(|q| q.speed).filter(|v| *v > 0.5).collect();
+        assert!(speeds.iter().any(|v| *v > 2.5) && speeds.iter().any(|v| *v < 1.0), "{speeds:?}");
+        // Both stand out as much from what is around them, but one is louder.
+        p.music.rise = vec![1.0; 2000];
+        p.music.wave = (0..2000).map(|i| if i / 20 % 2 == 0 { 0.8 } else { 0.1 }).collect();
         let speeds: Vec<f32> = speed_to_music(&p, &Timeline::build(&p, &a).unwrap()).unwrap().points.iter().map(|q| q.speed).filter(|v| *v > 0.5).collect();
         assert!(speeds.iter().any(|v| *v > 2.5) && speeds.iter().any(|v| *v < 1.0), "{speeds:?}");
         p.music.beats.clear();
