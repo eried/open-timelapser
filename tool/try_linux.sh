@@ -8,8 +8,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q > /dev/null
 apt-get install -y -q ./out/linux/*.deb > /dev/null
 at=/usr/lib/opentimelapser
-# Before anything else is installed: all it was built with came along.
-ldd "$at/opentimelapser" "$at"/lib/*.so "$at/rife/rife-ncnn-vulkan" > needs.txt
+# Before anything else is installed: all it was built with came along. The app finds its own parts in lib.
+LD_LIBRARY_PATH="$at/lib" ldd "$at/opentimelapser" "$at"/lib/*.so "$at/rife/rife-ncnn-vulkan" > needs.txt
 if grep "not found" needs.txt; then exit 1; fi
 apt-get install -y -q xvfb > /dev/null
 

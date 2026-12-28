@@ -236,13 +236,47 @@ void otl_mac_awake_end(void *p) {
 
 @interface OtlReader : NSObject {
  @public
+  AVAsset *all;
+  AVAssetTrack *track;
+  OSType kind;
   AVAssetReader *r;
   AVAssetReaderTrackOutput *from;
   CMSampleBufferRef held;
+  // When the last picture was, and how often it was begun again after a damaged one.
+  CMTime last;
+  int again;
   NSURL *link;
 }
 @end
 @implementation OtlReader
+// Begins to read, from this moment on.
+- (bool)begin:(CMTime)start why:(char *)why {
+  NSError *e = nil;
+  r = [AVAssetReader assetReaderWithAsset:all error:&e];
+  if (!r) return say(why, e, @"no reader"), false;
+  from = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kind)}];
+  from.alwaysCopiesSampleData = NO;
+  if (![r canAddOutput:from]) return say(why, nil, @"It can't be decoded."), false;
+  [r addOutput:from];
+  if (CMTIME_IS_VALID(start)) r.timeRange = CMTimeRangeMake(start, kCMTimePositiveInfinity);
+  if (![r startReading]) return say(why, r.error, @"It can't be decoded."), false;
+  return true;
+}
+
+// macOS stops at a damaged picture. The next one that needs no other is where it can go on.
+- (bool)goOn:(char *)why {
+  if (!track.canProvideSampleCursors || again++ > 200) return false;
+  AVSampleCursor *c = CMTIME_IS_VALID(last) ? [track makeSampleCursorWithPresentationTimeStamp:last] : [track makeSampleCursorAtFirstSampleInDecodeOrder];
+  while (c && [c stepInDecodeOrderByCount:1] == 1) {
+    CMTime at = c.presentationTimeStamp;
+    if (!c.currentSampleSyncInfo.sampleIsFullSync || (CMTIME_IS_VALID(last) && CMTimeCompare(at, last) <= 0)) continue;
+    // Should this one be damaged too, the search goes on after it.
+    last = at;
+    return [self begin:at why:why];
+  }
+  return false;
+}
+
 - (void)dealloc {
   if (held) CFRelease(held);
   if (link) [NSFileManager.defaultManager removeItemAtURL:link error:nil];
@@ -307,14 +341,8 @@ void *otl_mac_reader(const char *path, int at, bool lenses, OtlVideo *out, char 
     // HDR comes as it is stored, and the engine turns it into ordinary colours.
     out->curve = curve_of(t);
     OSType kind = out->curve ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
-    NSError *e = nil;
-    me->r = [AVAssetReader assetReaderWithAsset:a error:&e];
-    if (!me->r) return say(why, e, @"no reader"), NULL;
-    me->from = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kind)}];
-    me->from.alwaysCopiesSampleData = NO;
-    if (![me->r canAddOutput:me->from]) return say(why, nil, @"It can't be decoded."), NULL;
-    [me->r addOutput:me->from];
-    if (![me->r startReading]) return say(why, me->r.error, @"It can't be decoded."), NULL;
+    me->all = a, me->track = t, me->kind = kind, me->last = kCMTimeInvalid;
+    if (![me begin:kCMTimeInvalid why:why]) return NULL;
     return (void *)CFBridgingRetain(me);
   }
 }
@@ -328,10 +356,14 @@ int otl_mac_next(void *p, double *at, char *why) {
       me->held = [me->from copyNextSampleBuffer];
       if (!me->held) {
         if (me->r.status == AVAssetReaderStatusCompleted) return 0;
-        return say(why, me->r.error, @"it stopped"), -1;
+        // A disk that was pulled out is no damaged picture.
+        NSError *e = me->r.error;
+        if (e.code == AVErrorDecodeFailed && [me goOn:why]) continue;
+        return say(why, e, @"it stopped"), -1;
       }
       if (!CMSampleBufferGetImageBuffer(me->held)) continue;
-      *at = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(me->held));
+      me->last = CMSampleBufferGetPresentationTimeStamp(me->held);
+      *at = CMTimeGetSeconds(me->last);
       return 1;
     }
   }
