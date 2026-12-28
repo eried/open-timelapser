@@ -930,7 +930,12 @@ pub(crate) mod tests {
         let f = fixture(6);
         let r = f.go(Preset::Full360, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         let s = probe(&r.path, "stream=codec_name,width,height:stream_side_data");
-        assert!(s.contains("codec_name=hevc") && s.contains("width=1280") && s.contains("projection=equirectangular"), "{s}");
+        // Not every Windows has a part that makes HEVC. H.264 stands in there.
+        let hevc = s.contains("codec_name=hevc") || cfg!(windows) && {
+            let hevc = Spec { w: 1280, h: 640, fps: 30, codec: Codec::Hevc, bitrate: 1_000_000, sound: false };
+            crate::encode::open(&hevc, &f.dir.path().join("none.mp4")).is_err()
+        };
+        assert!(hevc && s.contains("width=1280") && s.contains("projection=equirectangular"), "{s}");
         let b = std::fs::read(&r.path).unwrap();
         assert!(b.windows(26).any(|w| w == b"<GSpherical:Spherical>true"));
         // The first video frame looks like the steady scene.

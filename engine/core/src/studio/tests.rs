@@ -693,8 +693,10 @@ fn preview_plays_records_and_replays_the_move() {
     r.forget();
     r.go(json!({"op": "record", "on": true}));
     let begun = Instant::now();
-    for k in 0..60 {
-        r.studio.viewer().look(Some(Camera { yaw: 170.0 + k as f32 * 0.5, pitch: 5.0, roll: 0.0, fov: 80.0, warmth: 0.0 }));
+    // About a second. A slow machine plays past the end of the video in 60 rounds.
+    let t = || r.studio.viewer().status().t;
+    while t() < 2.0 && begun.elapsed().as_secs() < 60 {
+        r.studio.viewer().look(Some(Camera { yaw: 170.0 + t() as f32 * 15.0, pitch: 5.0, roll: 0.0, fov: 80.0, warmth: 0.0 }));
         r.run(0.0167);
     }
     let s = r.studio.viewer().status();
@@ -1072,8 +1074,9 @@ fn a_phone_records_a_move() {
     say(json!({"rate": 0.25}));
     say(json!({"record": true}));
     // Upright, turning right by 40 degrees.
-    for k in 0..=40 {
-        let (s, c) = (-(k as f32).to_radians() / 2.0).sin_cos();
+    // Held still for a while before and after, as a slow machine draws only a few pictures a second.
+    for k in -40..=80i32 {
+        let (s, c) = (-(k.clamp(0, 40) as f32).to_radians() / 2.0).sin_cos();
         let h = std::f32::consts::FRAC_1_SQRT_2;
         say(json!({"q": [c * h, s * h, s * h, c * h]}));
         r.run(0.02);
