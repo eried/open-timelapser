@@ -3,7 +3,7 @@
 use super::{pass, pipeline, Gpu};
 use crate::jpeg::Rgb;
 use crate::stitch::Rig;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 
@@ -56,7 +56,12 @@ impl Stitcher {
         let out = gpu.texture(out.0, out.1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let smp = d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Ok(Stitcher { fish: [lens(), lens()], gpu, pipe, layout, out, params, smp })
+        let fish = [lens(), lens()];
+        // Going on without the room for these would give black photos.
+        if let Some(why) = gpu.trouble() {
+            bail!(why);
+        }
+        Ok(Stitcher { fish, gpu, pipe, layout, out, params, smp })
     }
 
     /// One 360 picture from the two lens pictures (4 bytes a pixel, rows packed).
@@ -97,6 +102,9 @@ impl Stitcher {
         }
         g.queue.submit([e.finish()]);
         let b = g.read(&self.out, 4)?;
+        if let Some(why) = g.trouble() {
+            bail!(why);
+        }
         Ok(Rgb { w: self.out.width() as usize, h: self.out.height() as usize, px: b.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect() })
     }
 }
@@ -107,6 +115,17 @@ mod tests {
 
     fn rgba(p: &Rgb) -> Vec<u8> {
         p.px.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect()
+    }
+
+    #[test]
+    fn a_graphics_card_without_the_room_says_so_instead_of_giving_black_photos() {
+        let gpu = Gpu::new().unwrap();
+        gpu.stay_calm();
+        let most = gpu.device.limits().max_texture_dimension_2d;
+        let e = Stitcher::new(gpu.clone(), (64, 64), (most + 1, 64), false).err().unwrap().to_string();
+        assert!(e.contains("graphics card"), "{e}");
+        // And it can go on with something smaller.
+        assert!(Stitcher::new(gpu, (64, 64), (128, 64), false).is_ok());
     }
 
     #[test]

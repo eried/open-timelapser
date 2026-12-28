@@ -126,7 +126,7 @@ fn even(v: &[(f64, Sample)]) -> Vec<Sample> {
     (0..(long * 60.0).ceil() as usize).map(|k| at(k as f64 / 60.0)).chain([last]).collect()
 }
 
-impl State {
+/// A small copy of the picture for a phone, made only when asked for.
 #[derive(Default)]
 pub struct Tap {
     pub want: bool,

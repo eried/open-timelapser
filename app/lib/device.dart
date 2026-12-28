@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -35,13 +36,24 @@ Future<void> findPlaces() async {
   phonePictures = (await _files.invokeMethod<String>('pictures'))!;
 }
 
+/// A phone copies a file picked in another app, which takes minutes for a long video.
+final copying = ValueNotifier(false);
+
 Timer? _looking;
 AppLifecycleListener? _coming;
 
 /// Calls [f] when a card may have come or gone. A phone says when. A computer is looked at again
 /// every few seconds, and from scratch when the app comes back into sight.
 void onDrives(void Function({bool anew})? f) {
-  if (Platform.isAndroid) return _files.setMethodCallHandler(f == null ? null : (_) async => f());
+  if (Platform.isAndroid) {
+    return _files.setMethodCallHandler(f == null ? null : (c) async {
+      if (c.method == 'copying') {
+        copying.value = true;
+      } else {
+        f();
+      }
+    });
+  }
   _looking?.cancel();
   _coming?.dispose();
   _looking = f == null
@@ -155,7 +167,7 @@ List<String> endingsFor(List<String> endings, {bool? linux}) => linux ?? Platfor
 
 /// Asks for one file. Phones know kinds of files, such as `video/*`, rather than endings.
 Future<String?> pickFile(String label, List<String> endings, List<String> kinds, {String? button}) async => Platform.isAndroid
-    ? _files.invokeMethod<String>('file', kinds)
+    ? _files.invokeMethod<String>('file', kinds).whenComplete(() => copying.value = false)
     : (await openFile(
         acceptedTypeGroups: [XTypeGroup(label: label, extensions: endingsFor(endings))],
         confirmButtonText: button,

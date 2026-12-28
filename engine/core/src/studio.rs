@@ -259,6 +259,8 @@ impl Studio {
         *late.lock().unwrap() = Arc::downgrade(&i);
         let w = Arc::downgrade(&i);
         std::thread::Builder::new().name("controller".into()).spawn(move || pad_loop(w)).ok();
+        let me = i.clone();
+        std::thread::spawn(move || me.tidy_imports());
         let w = Arc::downgrade(&i);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(700));
@@ -356,15 +358,21 @@ impl Inner {
                 self.work(nothing, move |me| {
                     let (s, others) = catalog::look(&dirs);
                     let list: Vec<Value> = s.iter().map(|s| me.set_model(s)).collect();
-                    let clips: Vec<Value> = catalog::clips(&dirs).iter().filter_map(|p| me.clip_model(p)).collect();
+                    let made = me.import_folders(None);
+                    let clips: Vec<Result<Value>> = catalog::clips(&dirs).iter().map(|p| me.clip_model(p, &made)).collect();
+                    // Recordings that broke off, as with an empty battery. They can't be read, but are told of.
+                    let cut_off = clips.iter().filter(|c| c.as_ref().is_err_and(|e| e.is::<crate::osv::CutOff>())).count();
+                    let clips: Vec<Value> = clips.into_iter().flatten().collect();
                     me.find_again(&s);
                     *me.sets.lock().unwrap() = s;
-                    me.emit(json!({"event": "sets", "sets": list, "clips": clips, "others": others}));
+                    me.emit(json!({"event": "sets", "sets": list, "clips": clips, "others": others, "cut_off": cut_off}));
                 });
             }
             "import_video" => {
                 let (path, every): (PathBuf, u32) = (arg(v, "path")?, arg(v, "every")?);
                 let photos = v.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| self.root.join("photos"), PathBuf::from);
+                let interval = v.get("interval_s").and_then(Value::as_f64);
+                self.imports_go_to(&photos);
                 let stop = Arc::new(AtomicBool::new(false));
                 {
                     let mut g = self.importing.lock().unwrap();
@@ -387,21 +395,26 @@ impl Inner {
                         }
                     };
                     let r = if crate::osv::is_clip(&path) {
-                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu()?, &stop, &mut progress))
+                        crate::osv::MfSource::open(&path, interval).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu()?, &stop, &mut progress))
                     } else {
                         crate::video_in::to_photos(&path, every, &photos, &stop, &mut progress)
                     };
                     *me.importing.lock().unwrap() = None;
                     match r {
-                        Ok(dir) => {
+                        Ok(i) => {
                             // A project at once, so the photos are found again whenever that is.
-                            for set in catalog::scan(std::slice::from_ref(&dir)) {
+                            for set in catalog::scan(std::slice::from_ref(&i.dir)) {
                                 if let Err(e) = me.keep(set) {
                                     me.emit(json!({"event": "trouble", "message": format!("{e:#}")}));
                                 }
                             }
+                            // A phone's own copy of a video from another app has served.
+                            if path.starts_with(me.root.join("picked")) {
+                                let _ = std::fs::remove_file(&path);
+                                let _ = path.parent().map(std::fs::remove_dir);
+                            }
                             me.emit(json!({"event": "projects"}));
-                            me.emit(json!({"event": "import_video", "state": "done", "folder": dir}));
+                            me.emit(json!({"event": "import_video", "state": "done", "folder": i.dir, "made": i.made, "wanted": i.wanted, "dim": i.dim}));
                         }
                         Err(_) if stop.load(Ordering::Relaxed) => me.emit(json!({"event": "import_video", "state": "cancelled"})),
                         Err(e) => me.emit(json!({"event": "import_video", "state": "failed", "message": format!("{e:#}")})),
@@ -416,15 +429,18 @@ impl Inner {
                     let c = crate::osv::read(&path)?;
                     crate::osv::check(&c)?;
                     let (w, h) = crate::osv::OUT;
-                    return Ok(json!({
+                    let i = json!({
                         "kind": "osv", "frames": c.frames, "fps": 1.0 / c.interval_s.max(1e-6), "w": w, "h": h, "interval_s": c.interval_s, "guessed": c.guessed,
                         "start": crate::osv::start_text(&c), "bytes_per_photo": crate::osv::BYTES_PER_PHOTO, "free": free,
-                    }));
+                    });
+                    return Ok(with_imported(i, &path, crate::osv::stamp(&c), &self.import_folders(Some(to))));
                 }
-                let mut i = json!(crate::video_in::info(&path)?);
+                let i = crate::video_in::info(&path)?;
+                let stamp = crate::video_in::stamp(&path, &i);
+                let mut i = json!(i);
                 i["kind"] = json!("video");
                 i["free"] = json!(free);
-                return Ok(i);
+                return Ok(with_imported(i, &path, stamp, &self.import_folders(Some(to))));
             }
             "media" => {
                 #[cfg(target_os = "linux")]
@@ -2204,18 +2220,85 @@ impl Desk for Link {
 }
 
 impl Inner {
+    /// Where imports have put photos so far: in the library, and in folders chosen for that.
+    fn import_places(&self) -> Vec<PathBuf> {
+        let more = std::fs::read(self.root.join("imports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok());
+        std::iter::once(self.root.join("photos")).chain(more.unwrap_or_default()).collect()
+    }
+    fn imports_go_to(&self, photos: &Path) {
+        let mut all = self.import_places();
+        if !all.iter().any(|p| p == photos) {
+            all.push(photos.into());
+            let _ = std::fs::create_dir_all(&self.root);
+            let _ = serde_json::to_vec(&all[1..]).map(|b| std::fs::write(self.root.join("imports.json"), b));
+        }
+    }
+
+    /// The folders in all those places. A drive that is asleep or gone may take long to say so, and
+    /// is not waited for.
+    fn import_folders(&self, to: Option<PathBuf>) -> Vec<PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for p in self.import_places().into_iter().chain(to) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let all = std::fs::read_dir(p).into_iter().flatten().flatten().map(|d| d.path());
+                let _ = tx.send(all.collect::<Vec<_>>());
+            });
+        }
+        drop(tx);
+        let (mut all, end) = (vec![], Instant::now() + Duration::from_millis(700));
+        while let Ok(more) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            all.extend(more);
+        }
+        all
+    }
+
+    /// Clears what imports left behind when the app ended in the middle of them.
+    fn tidy_imports(&self) {
+        self.import_places().iter().for_each(|p| crate::video_in::tidy(p));
+        // Videos a phone copied from other apps. Songs and pictures stay: projects use them.
+        let Ok(picked) = std::fs::read_dir(self.root.join("picked")) else { return };
+        for p in picked.flatten().map(|p| p.path()) {
+            let old = p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > Duration::from_secs(86_400)));
+            // Each in a folder of its own, but for those of earlier versions.
+            let f = if p.is_dir() { std::fs::read_dir(&p).ok().and_then(|mut d| d.next()?.ok()).map_or(p.clone(), |f| f.path()) } else { p.clone() };
+            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if !old || !crate::video_in::is_video(&f) || self.project_uses(&name) {
+                continue;
+            }
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
+    /// Whether any project names this file.
+    fn project_uses(&self, name: &str) -> bool {
+        let all = std::fs::read_dir(self.root.join("projects")).into_iter().flatten().flatten();
+        all.filter_map(|d| std::fs::read(d.path().join("project.json")).ok()).any(|b| String::from_utf8_lossy(&b).contains(name))
+    }
+
     /// A camera clip for the start screen, with a small picture of it kept in the library.
-    fn clip_model(&self, p: &Path) -> Option<Value> {
-        let c = crate::osv::read(p).ok()?;
+    fn clip_model(&self, p: &Path, made: &[PathBuf]) -> Result<Value> {
+        let c = crate::osv::read(p)?;
         let dir = self.root.join("strips").join("osv");
         let _ = std::fs::create_dir_all(&dir);
         let thumb = dir.join(format!("{}-{}.jpg", p.file_stem().unwrap_or_default().to_string_lossy(), c.bytes));
         let thumb = (thumb.is_file() || crate::osv::thumb(p, &thumb).is_ok()).then_some(thumb);
-        Some(json!({
+        let m = json!({
             "path": p, "name": p.file_name().unwrap_or_default().to_string_lossy(), "frames": c.frames, "interval_s": c.interval_s, "guessed": c.guessed,
             "start": crate::osv::start_text(&c), "thumb": thumb,
-        }))
+        });
+        Ok(with_imported(m, p, crate::osv::stamp(&c), made))
     }
+}
+
+/// Adds how many photos were made from a clip or video before, and where they are.
+fn with_imported(mut m: Value, video: &Path, stamp: String, made: &[PathBuf]) -> Value {
+    if let Some((dir, n)) = crate::video_in::made_before(made, &video.file_stem().unwrap_or_default().to_string_lossy(), &stamp) {
+        m["imported"] = n.into();
+        m["folder"] = json!(dir);
+    }
+    // As the set made from it has it.
+    m["stamp"] = stamp.into();
+    m
 }
 
 fn set_facts(s: &SetInfo) -> Value {

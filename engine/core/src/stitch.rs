@@ -139,10 +139,12 @@ pub fn find_circle(fish: &Rgb) -> (f32, f32, f32) {
         let i = (y * w + x) * 3;
         fish.px[i] as u32 + fish.px[i + 1] as u32 + fish.px[i + 2] as u32
     };
-    // Lit is a little above the black outside, scaled to how bright the middle is.
+    // Lit is a little above the black outside, scaled to how bright the middle is. In the flat
+    // colours meant for grading, that black is a grey.
     let mut middle: Vec<u32> = (h / 4..h * 3 / 4).step_by(4).flat_map(|y| (w / 4..w * 3 / 4).step_by(4).map(move |x| (x, y))).map(|(x, y)| lum(x, y)).collect();
     middle.sort_unstable();
-    let t = (middle.get(middle.len() / 2).copied().unwrap_or(0) / 6).max(18);
+    let black = [(2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)].map(|(x, y)| lum(x, y)).into_iter().min().unwrap_or(0);
+    let t = black + (middle.get(middle.len() / 2).copied().unwrap_or(0).saturating_sub(black) / 6).max(18);
     let mut pts = Vec::new();
     for y in 0..h {
         if let (Some(a), Some(b)) = ((0..w).find(|&x| lum(x, y) > t), (0..w).rev().find(|&x| lum(x, y) > t)) {
@@ -227,16 +229,22 @@ pub fn seed(fish: [&Rgb; 2]) -> Rig {
     Rig { lenses: [lens(fish[0], 0.0), lens(fish[1], 180.0)], band: 3.0 }
 }
 
-/// Damped Gauss-Newton over the values `nudge` changes (centres excluded), on picture `level`.
-fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, nudge: &dyn Fn(&mut Rig, usize, f32), stop: &AtomicBool) -> Rig {
-    let which: Vec<usize> = (0..16).filter(|i| i % 8 > 1).collect();
+/// The values of a rig that are looked for. The centres stay where the lit circles are: moving one
+/// looks almost the same as turning the lens a little, so fitting both only drifts. Where the whole
+/// is evened to the cover, the brightness of the first lens makes no difference.
+fn sought(even: bool) -> impl Iterator<Item = usize> {
+    (0..16).filter(move |i| i % 8 > 1 && !(even && *i == 7))
+}
+
+/// Damped Gauss-Newton over the values `nudge` changes, on picture `level`.
+fn refine(mut best: Rig, work: &[([Rgb; 2], [Rgb; 3])], level: usize, even: bool, nudge: &dyn Fn(&mut Rig, usize, f32), stop: &AtomicBool) -> Rig {
+    let which: Vec<usize> = sought(even).collect();
     let probe = [0.0, 0.0, 0.002, 0.002, 0.05, 0.05, 0.05, 0.01];
     let residual = |r: &Rig| -> Vec<f32> {
         work.iter()
             .flat_map(|(f, p)| {
                 let want = &p[level];
-                let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
-                got.px.iter().zip(&want.px).map(|(a, b)| *a as f32 - *b as f32).collect::<Vec<_>>()
+                unlike(&stitch_cpu(r, [&f[0], &f[1]], want.w, want.h), want, even)
             })
             .collect()
     };
@@ -334,15 +342,52 @@ fn scaled(r: &Rig, by: f32) -> Rig {
     r
 }
 
-/// How far our stitch is from the camera's pictures, on average per value.
-fn score(work: &Work, r: &Rig, level: usize) -> f64 {
-    work.iter()
-        .map(|(f, p)| {
-            let want = &p[level];
-            let got = stitch_cpu(r, [&f[0], &f[1]], want.w, want.h);
-            got.px.iter().zip(&want.px).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum::<u64>() as f64 / got.px.len() as f64
-        })
-        .sum()
+/// What is left between two pictures. With `even`, once each colour of the first has been given the
+/// brightness and contrast it has in the second: a clip may be in the flat colours meant for
+/// grading, and its cover not. Then only the shapes in them can be compared.
+fn unlike(got: &Rgb, want: &Rgb, even: bool) -> Vec<f32> {
+    if !even {
+        return got.px.iter().zip(&want.px).map(|(a, b)| *a as f32 - *b as f32).collect();
+    }
+    let n = (got.px.len() / 3).max(1) as f64;
+    let to: [(f32, f32); 3] = std::array::from_fn(|c| {
+        let (mut g, mut w, mut gg, mut gw) = (0u64, 0u64, 0u64, 0u64);
+        for (a, b) in got.px.iter().skip(c).step_by(3).zip(want.px.iter().skip(c).step_by(3)) {
+            let (a, b) = (*a as u64, *b as u64);
+            (g, w, gg, gw) = (g + a, w + b, gg + a * a, gw + a * b);
+        }
+        let (g, w, gg, gw) = (g as f64 / n, w as f64 / n, gg as f64 / n, gw as f64 / n);
+        let k = if gg - g * g > 1e-3 { ((gw - g * w) / (gg - g * g)).clamp(0.25, 4.0) } else { 1.0 };
+        (k as f32, (w - k * g) as f32)
+    });
+    got.px.iter().zip(&want.px).enumerate().map(|(i, (a, b))| *a as f32 * to[i % 3].0 + to[i % 3].1 - *b as f32).collect()
+}
+
+/// How far our stitch is from the camera's pictures, on average per value: as they are, or evened.
+fn scores<const N: usize>(work: &Work, r: &Rig, level: usize, even: [bool; N]) -> [f64; N] {
+    let mut sum = [0.0; N];
+    for (f, p) in work {
+        let got = stitch_cpu(r, [&f[0], &f[1]], p[level].w, p[level].h);
+        for (s, even) in sum.iter_mut().zip(even) {
+            *s += unlike(&got, &p[level], even).iter().map(|v| v.abs() as f64).sum::<f64>() / got.px.len() as f64;
+        }
+    }
+    sum
+}
+
+/// How far the stitch with these lens values is from the camera's own pictures.
+pub fn off(r: &Rig, frames: &[([Rgb; 2], Rgb)]) -> f64 {
+    let (k, work) = prepare(frames);
+    scores(&work, &scaled(r, k), 1, [true])[0]
+}
+
+/// Whether the lit circles lie where these lens values have them, as with the same camera. Each
+/// one's lenses sit a little differently.
+pub fn same_lenses(r: &Rig, fish: [&Rgb; 2]) -> bool {
+    r.lenses.iter().zip(fish).all(|(l, p)| {
+        let (x, y, _) = find_circle(p);
+        (x - l.cx).hypot(y - l.cy) < p.w as f32 * 0.003
+    })
 }
 
 /// The rig turned as a whole by `w` (view to world), as the camera standing differently.
@@ -411,7 +456,7 @@ pub fn level(borrowed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Ri
         return borrowed;
     }
     let (k, work) = prepare(frames);
-    let score = |work: &Work, r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(work, r, level) };
+    let score = |work: &Work, r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(work, r, level, [false])[0] };
     let base = scaled(&borrowed, k);
     let at = |w: &crate::rot::M3| turned(&base, w);
     // Every way round, 45 degrees apart; another stance only when it is clearly better.
@@ -445,11 +490,10 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
     }
     // Fisheyes about 960 px across; lens values are scaled to match and back at the end.
     let (k, work) = prepare(frames);
-    let score = |r: &Rig, level: usize| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { score(&work, r, level) };
-    let mut best = scaled(&seed, k);
+    let score = |r: &Rig, even: bool| if stop.load(Ordering::Relaxed) { f64::INFINITY } else { scores(&work, r, 1, [even])[0] };
+    let start = scaled(&seed, k);
     // Which way lens 1's picture is turned against lens 0's, and how the camera stood: upright
     // first, then lying down or facing up or down.
-    let start = best;
     let mut rough = Vec::new();
     for pitch in [0.0, 45.0, -45.0, 90.0, -90.0] {
         for (yaw, roll) in (0..64).map(|i| ((i / 8) as f32 * 45.0, (i % 8) as f32 * 45.0)) {
@@ -458,20 +502,30 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
                 r.lenses[0].turn = [0.0; 3];
                 r.lenses[1].turn = [180.0, 0.0, apart];
                 let r = turned(&r, &view(yaw, pitch, roll));
-                rough.push((score(&r, 0), r));
+                rough.push((if stop.load(Ordering::Relaxed) { [f64::INFINITY; 2] } else { scores(&work, &r, 0, [false, true]) }, r));
             }
         }
     }
     // The likeliest few, each with the whole camera turned to where it matches best and
     // its focal length with it.
-    rough.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut low = f64::INFINITY;
-    for (_, r) in rough.into_iter().take(6) {
-        let (r, _) = settle(&r, view(0.0, 0.0, 0.0), true, &|r| score(r, 1));
-        let s = score(&r, 1);
-        if s < low {
-            (low, best) = (s, r);
+    let settled = |even: bool, few: usize| {
+        let mut all: Vec<(f64, Rig)> = rough.iter().map(|(s, r)| (s[even as usize], *r)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut low, mut best) = (f64::INFINITY, start);
+        for (_, r) in all.into_iter().take(few) {
+            let (r, _) = settle(&r, view(0.0, 0.0, 0.0), true, &|r| score(r, even));
+            let s = score(&r, even);
+            if s < low {
+                (low, best) = (s, r);
+            }
         }
+        (low, best)
+    };
+    let (low, mut best) = settled(false, 6);
+    // So much closer once evened, it is in flat colours.
+    let even = settled(true, 2).0 < low * 0.5;
+    if even {
+        best = settled(true, 6).1;
     }
     // Then each value in turn, in ever smaller steps.
     let first_steps = [8.0, 8.0, 0.02, 0.02, 1.0, 1.0, 1.0, 0.1];
@@ -491,19 +545,17 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
             _ => l.gain *= 1.0 + by,
         }
     };
-    let mut now = score(&best, 1);
+    let mut now = score(&best, even);
     for halving in 0..7 {
         let scale = 0.5f32.powi(halving);
         for _ in 0..8 {
             let mut better = false;
-            // The centres stay where the lit circles are: moving one looks almost the same as
-            // turning the lens a little, so fitting both only drifts.
-            for i in (0..16).filter(|i| i % 8 > 1) {
+            for i in sought(even) {
                 let step = first_steps[i % 8] * scale;
                 for by in [step, -step] {
                     let mut r = best;
                     nudge(&mut r, i, by);
-                    let s = score(&r, 1);
+                    let s = score(&r, even);
                     if s < now {
                         (now, best, better) = (s, r, true);
                         break;
@@ -516,7 +568,7 @@ pub fn fit(seed: Rig, frames: &[([Rgb; 2], Rgb)], stop: &AtomicBool) -> Rig {
         }
     }
     // Last, all values together by least squares on the sharper pictures.
-    best = refine(best, &work, 2, &nudge, stop);
+    best = refine(best, &work, 2, even, &nudge, stop);
     // Lens 0 keeps its brightness; lens 1 is evened to it.
     let g = best.lenses[0].gain;
     best.lenses[0].gain = 1.0;
@@ -602,6 +654,31 @@ pub(crate) mod tests {
             l.turn = crate::rot::angles(&crate::rot::mul(&w, &turn(l)));
         }
         r
+    }
+
+    #[test]
+    fn a_clip_in_flat_colours_is_lined_up_on_a_cover_in_ordinary_ones() {
+        let _lock = crate::test_lock::heavy();
+        let t = true_rig();
+        let (mut fish, preview) = crate::synth::fisheye_pair(&t, 1024);
+        // Dark parts lifted and bright ones held back, as a log profile does.
+        for v in fish.iter_mut().flat_map(|p| p.px.iter_mut()) {
+            *v = (40.0 + 170.0 * (1.0 + *v as f32 / 255.0 * 30.0).ln() / 31f32.ln()) as u8;
+        }
+        let got = fit(seed([&fish[0], &fish[1]]), &[(fish, preview)], &AtomicBool::new(false));
+        for (g, t) in got.lenses.iter().zip(t.lenses) {
+            assert!(apart(g, &t) < 0.3, "turn {:?} vs {:?}: {} deg", g.turn, t.turn, apart(g, &t));
+        }
+    }
+
+    #[test]
+    fn another_camera_is_told_by_where_its_lenses_sit() {
+        let r = true_rig();
+        let (fish, _) = crate::synth::fisheye_pair(&r, 1024);
+        assert!(same_lenses(&r, [&fish[0], &fish[1]]));
+        let mut other = r;
+        other.lenses[1].cx += 8.0;
+        assert!(!same_lenses(&other, [&fish[0], &fish[1]]));
     }
 
     #[test]

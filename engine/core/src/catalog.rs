@@ -455,7 +455,7 @@ fn slow(v: Vec<Found>) -> Vec<Vec<Found>> {
     runs.into_iter().map(|r| v[r.0..=r.1].iter_mut().filter_map(Option::take).collect()).collect()
 }
 
-/// Non-empty Osmo `.OSV` clips in these folders.
+/// Osmo `.OSV` clips in these folders, also those the camera left empty.
 pub fn clips(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for r in roots {
@@ -463,7 +463,6 @@ pub fn clips(roots: &[PathBuf]) -> Vec<PathBuf> {
     }
     out.sort();
     out.dedup();
-    out.retain(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0));
     out
 }
 

@@ -49,7 +49,7 @@ jobs:
       - name: Engine tests
         working-directory: engine
         run: |
-          cargo test --release --locked -p otl-core -- mac:: video_in opus
+          cargo test --release --locked -p otl-core -- mac:: video_in opus osv::reading
 
       # Only to know, because GitHub's Macs have no real graphics card.
       - name: The AI program makes a picture

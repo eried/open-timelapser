@@ -157,10 +157,12 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
         if (at != null && at.canRead()) {
             r.success(at.path)
         } else {
-            // From another app: a copy of our own.
+            // From another app: a copy of our own. For a long video that takes minutes.
+            channel.invokeMethod("copying", null)
             thread {
-                val copy = runCatching { copy(uri) }.getOrNull()
-                window.runOnUiThread { if (copy == null) r.error("copy", "This file could not be read.", null) else r.success(copy.path) }
+                val copy = runCatching { copy(uri) }
+                val why = if (copy.exceptionOrNull() is NoRoom) "There is not enough room on the phone to copy this file." else "This file could not be read."
+                window.runOnUiThread { copy.fold({ r.success(it.path) }, { r.error("copy", why, null) }) }
             }
         }
         return true
@@ -193,13 +195,36 @@ class Files(private val window: Activity, private val channel: MethodChannel) : 
         }.getOrNull()
     }
 
+    private class NoRoom : Exception()
+
+    /** With the name and date it had there: a camera's clip says with them when it was recorded and how long. */
     private fun copy(uri: Uri): File {
-        val name = window.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
-        // Kept with the project's other files, because the project goes on using it.
-        val dir = File(window.filesDir, "picked").apply { mkdirs() }
-        val to = File(dir, "${System.currentTimeMillis()}-${name.replace(Regex("[/\\\\:]"), " ")}")
-        window.contentResolver.openInputStream(uri)!!.use { i -> to.outputStream().use { i.copyTo(it) } }
-        return to
+        var name = "file"
+        var size = 0L
+        var changed = 0L
+        window.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            fun number(column: String): Long = c.getColumnIndex(column).let { if (it < 0 || c.isNull(it)) 0L else c.getLong(it) }
+            if (c.moveToFirst()) {
+                val at = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (at >= 0) name = c.getString(at) ?: name
+                size = number(OpenableColumns.SIZE)
+                // Files say it in thousandths, the gallery in seconds.
+                changed = number(DocumentsContract.Document.COLUMN_LAST_MODIFIED).takeIf { it > 0 } ?: (number(MediaStore.MediaColumns.DATE_MODIFIED) * 1000)
+            }
+        }
+        // Kept with the project's other files, because the project goes on using it. The engine removes videos once
+        // they are imported. Each has a folder of its own, so two of one name don't meet.
+        val dir = File(window.filesDir, "picked/${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            if (size > dir.usableSpace) throw NoRoom()
+            val to = File(dir, name.replace(Regex("[/\\\\:]"), " "))
+            window.contentResolver.openInputStream(uri)!!.use { i -> to.outputStream().use { i.copyTo(it) } }
+            if (changed > 0) to.setLastModified(changed)
+            return to
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
     }
 
     /** Hands a finished video, known to the gallery as `uri`, to another app. */

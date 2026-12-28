@@ -2,7 +2,9 @@
 
 use crate::audio::RATE;
 use crate::encode::{Codec, Encoder, Spec};
-use crate::video_in::Info;
+use crate::jpeg::Rgb;
+use crate::video_in::{upright, Info};
+use crate::yuv::{colours, Hdr, Layout};
 use anyhow::{bail, Result};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -19,6 +21,8 @@ mod c {
         pub w: c_int,
         pub h: c_int,
         pub tracks: c_int,
+        pub turn: c_int,
+        pub curve: c_int,
     }
     extern "C" {
         pub fn otl_mac_writer(path: *const c_char, w: c_int, h: c_int, fps: c_int, hevc: bool, bitrate: c_int, rate: c_int, why: *mut c_char) -> *mut c_void;
@@ -104,11 +108,15 @@ impl Drop for Writer {
     }
 }
 
-/// The pictures of one video in a file, as BGRA.
+/// The pictures of one video in a file.
 pub struct Reader {
     p: *mut c_void,
+    /// Of the pictures as they are stored.
     pub info: Info,
-    pub tracks: usize,
+    /// How far they have to be turned to be upright, clockwise in degrees.
+    turn: i32,
+    hdr: Option<Hdr>,
+    tracks: usize,
 }
 
 impl Reader {
@@ -119,7 +127,8 @@ impl Reader {
         if p.is_null() {
             bail!("{} could not be opened as a video. ({})", path.display(), why(&w));
         }
-        Ok(Reader { p, info: Info { frames: v.frames.max(0) as u64, fps: v.fps, w: v.w as u32, h: v.h as u32 }, tracks: v.tracks as usize })
+        let info = Info { frames: v.frames.max(0) as u64, fps: v.fps, w: v.w as u32, h: v.h as u32 };
+        Ok(Reader { p, info, turn: v.turn, hdr: Hdr::of(v.curve as u32), tracks: v.tracks as usize })
     }
 
     /// Goes to the next picture and says its time.
@@ -132,12 +141,18 @@ impl Reader {
         }
     }
 
-    pub fn copy(&self) -> Result<Vec<u8>> {
-        let mut px = vec![0u8; self.info.w as usize * self.info.h as usize * 4];
-        if !unsafe { c::otl_mac_copy(self.p, px.as_mut_ptr(), self.info.w as c_int, self.info.h as c_int) } {
+    /// The picture in 4 bytes a point, and whether blue comes first.
+    pub fn pixels(&self) -> Result<(Vec<u8>, bool)> {
+        let (w, h) = (self.info.w as usize, self.info.h as usize);
+        let hdr = self.hdr.map(|kind| Layout::packed(w, h, false, kind));
+        let mut px = vec![0u8; hdr.map_or(w * h * 4, |l| l.bytes())];
+        if !unsafe { c::otl_mac_copy(self.p, px.as_mut_ptr(), w as c_int, h as c_int) } {
             bail!("A picture of this video could not be read.");
         }
-        Ok(px)
+        match hdr {
+            Some(l) => Ok((colours::<4>(&px, &l)?, false)),
+            None => Ok((px, true)),
+        }
     }
 }
 
@@ -148,40 +163,34 @@ impl Drop for Reader {
 }
 
 pub fn info(video: &Path) -> Result<Info> {
-    Ok(Reader::open(video, 0, false)?.info)
+    let r = Reader::open(video, 0, false)?;
+    Ok(r.info.turned(r.turn))
 }
 
-pub fn frames(video: &Path, f: &mut dyn FnMut(u64, u64, Duration, &crate::jpeg::Rgb) -> Result<()>) -> Result<()> {
+pub fn frames(video: &Path, every: u64, f: &mut dyn FnMut(u64, u64, Duration, Rgb) -> Result<()>) -> Result<()> {
     let mut r = Reader::open(video, 0, false)?;
     let mut n = 0u64;
     while let Some(at) = r.next()? {
-        let px = r.copy()?.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect();
-        f(n, r.info.frames.max(n + 1), at, &crate::jpeg::Rgb { w: r.info.w as usize, h: r.info.h as usize, px })?;
-        n += 1;
-    }
-    Ok(())
-}
-
-/// Both lens videos of a clip in step: `f` gets the number, the size and the two pictures as BGRA.
-pub fn pairs(path: &Path, every: u64, f: &mut dyn FnMut(u64, (u32, u32), [Vec<u8>; 2]) -> Result<bool>) -> Result<()> {
-    let every = every.max(1);
-    let mut a = Reader::open(path, 0, true)?;
-    if a.tracks < 2 {
-        bail!("This clip's lens videos could not be found.");
-    }
-    let mut b = Reader::open(path, 1, true)?;
-    let size = (a.info.w, a.info.h);
-    if size != (b.info.w, b.info.h) {
-        bail!("This clip's lens videos differ in size.");
-    }
-    let mut n = 0;
-    while let (Some(_), Some(_)) = (a.next()?, b.next()?) {
-        if n % every == 0 && !f(n, size, [a.copy()?, b.copy()?])? {
-            break;
+        if n % every == 0 {
+            let (px, bgra) = r.pixels()?;
+            f(n, r.info.frames.max(n + 1), at, upright(r.info.w as usize, r.info.h as usize, &px, bgra, r.turn))?;
         }
         n += 1;
     }
     Ok(())
+}
+
+/// Readers for both lens videos of a clip.
+pub fn lenses(path: &Path) -> Result<[Reader; 2]> {
+    let a = Reader::open(path, 0, true)?;
+    if a.tracks < 2 {
+        bail!("This clip's lens videos could not be found.");
+    }
+    let b = Reader::open(path, 1, true)?;
+    if (a.info.w, a.info.h) != (b.info.w, b.info.h) {
+        bail!("This clip's lens videos differ in size.");
+    }
+    Ok([a, b])
 }
 
 pub struct Opus {
@@ -272,31 +281,5 @@ impl Out {
 impl Drop for Out {
     fn drop(&mut self) {
         unsafe { c::otl_mac_out_free(self.0) }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The clip is made up: one video gets brighter, the other darker.
-    #[test]
-    fn both_lens_videos_are_read_in_step() {
-        let d = tempfile::tempdir().unwrap();
-        // macOS does not know this ending by itself.
-        let p = d.path().join("two.OSV");
-        std::fs::write(&p, include_bytes!("../testdata/two_lenses.mp4")).unwrap();
-        let mut seen = vec![];
-        pairs(&p, 3, &mut |n, size, [a, b]| {
-            assert_eq!((size, a.len(), b.len()), ((256, 256), 256 * 256 * 4, 256 * 256 * 4));
-            seen.push((n, a[0] as i32, b[0] as i32));
-            Ok(true)
-        })
-        .unwrap();
-        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 3, 6, 9]);
-        assert!(seen.windows(2).all(|w| w[1].1 > w[0].1 + 15 && w[1].2 < w[0].2 - 15), "{seen:?}");
-        let mut n = 0;
-        pairs(&p, 1, &mut |_, _, _| { n += 1; Ok(n < 2) }).unwrap();
-        assert_eq!(n, 2);
     }
 }

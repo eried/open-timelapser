@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:opentimelapser/device.dart' show copying;
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/export_sheet.dart';
@@ -197,6 +198,48 @@ void main() {
     e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[]});
     await t.pump();
     expect(find.textContaining('1,674 photos, one every 5 s'), findsOneWidget);
+  });
+
+  testWidgets('recordings the camera could not finish are told of', (t) async {
+    await start(t, open: false);
+    void found(int n) => e.emit({'event': 'sets', 'sets': <Map<String, dynamic>>[], 'clips': <Map<String, dynamic>>[], 'cut_off': n});
+    found(1);
+    await t.pump();
+    expect(find.text('1 clip can\'t be read: the recording was cut short.'), findsOneWidget);
+    found(3);
+    await t.pump();
+    expect(find.text('3 clips can\'t be read: the recordings were cut short.'), findsOneWidget);
+    found(0);
+    await t.pump();
+    expect(find.text('Camera clips'), findsNothing);
+  });
+
+  testWidgets('a video Windows lacks the part for leads to the Store', (t) async {
+    await start(t, open: false);
+    final s = t.widget<Home>(find.byType(Home)).session;
+    e.noVideo = 'Windows needs the HEVC Video Extensions from the Microsoft Store to read this video.';
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
+    await t.pumpAndSettle();
+    expect(find.text(e.noVideo!), findsOneWidget);
+    expect(find.text('Open the Store'), findsOneWidget);
+    expect(find.text('Import and convert'), findsNothing);
+    Navigator.of(t.element(find.byType(VideoImport))).pop();
+    await t.pumpAndSettle();
+    e.noVideo = 'nowhere.mp4 could not be opened as a video.';
+    unawaited(VideoImport.show(t.element(find.byType(Home)), s, r'C:\v\clip.mp4'));
+    await t.pumpAndSettle();
+    expect(find.text('Open the Store'), findsNothing);
+  });
+
+  testWidgets('the wait for a phone\'s own copy of a video is told of', (t) async {
+    await start(t, open: false);
+    expect(find.text('Copying the video'), findsNothing);
+    copying.value = true;
+    await t.pump();
+    expect(find.text('Copying the video'), findsOneWidget);
+    copying.value = false;
+    await t.pump();
+    expect(find.text('Copying the video'), findsNothing);
   });
 
   testWidgets('a clip of one photo says so', (t) async {
