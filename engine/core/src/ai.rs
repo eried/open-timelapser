@@ -6,8 +6,9 @@
 use crate::catalog::SetInfo;
 use crate::jpeg;
 use anyhow::{bail, Context, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,22 @@ pub fn file(cache: &Path, i: usize, full: bool) -> PathBuf {
     let (a, b, t) = made_of(i).expect("a made picture");
     let t4 = (t * STEPS).round() as u32;
     cache.join("ai").join(format!("{a}-{b}-{t4:04}{}.jpg", if full { ".full" } else { "" }))
+}
+
+/// Every made picture that is ready in this cache, found with one look at its folder.
+pub fn there(cache: &Path) -> HashSet<usize> {
+    let id = |name: &str| {
+        let mut n = name.strip_suffix(".jpg")?.split('-').map(|n| n.parse::<usize>());
+        let (a, b, t) = (n.next()?.ok()?, n.next()?.ok()?, n.next()?.ok()?);
+        (n.next().is_none() && a < b && b - a < 1 << 14 && a < 1 << 32 && t <= STEPS as usize).then_some(MADE | a << 30 | (b - a) << 16 | t)
+    };
+    std::fs::read_dir(cache.join("ai")).map_or(HashSet::new(), |d| d.flatten().filter_map(|e| id(&e.file_name().to_string_lossy())).collect())
+}
+
+static COUNT: AtomicU64 = AtomicU64::new(0);
+/// How many pictures were made since the app began. While it stays the same, `there` does too.
+pub fn so_far() -> u64 {
+    COUNT.load(Ordering::Relaxed)
 }
 
 /// Whether a made picture is ready, looked up in this cache.
@@ -181,6 +198,7 @@ pub fn make(maker: &Maker, cache: &Path, set: &SetInfo, i: usize, stop: &AtomicB
     std::fs::write(prev.with_extension("part"), jpeg::encode(&p.px, p.w, p.h, 92)?)?;
     std::fs::rename(&part, &full)?;
     std::fs::rename(prev.with_extension("part"), &prev)?;
+    COUNT.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -243,8 +261,12 @@ pub(crate) mod tests {
         let s = set(vec![photo(d.path(), "a.jpg", 20), photo(d.path(), "b.jpg", 220)]);
         let cache = d.path().join("cache");
         let i = made_id(0, 1, 0.5);
+        assert!(there(&cache).is_empty());
         make(&mixer(), &cache, &s, i, &AtomicBool::new(false)).unwrap();
         assert!(file(&cache, i, true).is_file());
+        // Other files beside it are no pictures to show.
+        std::fs::write(cache.join("ai").join("0-1-2500.part"), b"").unwrap();
+        assert_eq!(there(&cache), HashSet::from([i]));
         let p = jpeg::decode(&std::fs::read(file(&cache, i, false)).unwrap()).unwrap();
         assert_eq!((p.w, p.h), (64, 32));
         assert!((p.px[0] as i32 - 120).abs() < 6, "{}", p.px[0]);

@@ -110,6 +110,8 @@ pub enum Ease {
     Block,
     /// Stays, then jumps.
     Hold,
+    /// Goes on through both points without stopping, where the ways beside it do too.
+    Through,
 }
 
 impl Ease {
@@ -121,7 +123,7 @@ impl Ease {
             Ease::In => x * x * x,
             Ease::Out => 1.0 - (1.0 - x).powi(3),
             Ease::Hold | Ease::Block => 0.0,
-            Ease::Smooth => x * x * (3.0 - 2.0 * x),
+            Ease::Smooth | Ease::Through => x * x * (3.0 - 2.0 * x),
         }
     }
 }
@@ -245,7 +247,7 @@ impl Take {
 }
 
 /// A correction on top of the takes, or the framing itself when there is no take.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub f: f32,
     #[serde(default)]
@@ -260,9 +262,16 @@ pub struct Key {
     /// Colour temperature shift, -1 cold to 1 warm.
     #[serde(default)]
     pub warmth: f32,
+    /// Whole turns more on the way to the next keyframe, to the right when above 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turns: i32,
     /// How the camera gets to the next keyframe. Unset is a smooth curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ease: Option<Ease>,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -638,7 +647,7 @@ impl Default for Beat {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
     pub name: String,
@@ -817,6 +826,37 @@ impl Project {
         Ok(p)
     }
 
+    /// Puts a recorded move on top of the others.
+    pub fn add_take(&mut self, samples: Vec<Sample>, name: Option<String>) {
+        let id = self.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let name = name.unwrap_or_else(|| format!("Take {id}"));
+        self.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
+    }
+
+    /// The light recipe as it counts for these photos. Where the sky of plain photos ends further
+    /// down than in the middle, what measures the ground measures from there to their lower side.
+    pub fn light_recipe(&self) -> crate::analyze::LightRecipe {
+        let mut r = self.light.recipe();
+        let ends = (0.5 - self.view.horizon) * 180.0;
+        if !self.set.is_360 && self.light.preset != LightPreset::Custom && r.to <= 0.0 && ends < r.to {
+            (r.from, r.to) = (-90.0, ends);
+        }
+        r
+    }
+
+    /// Whether nothing at all differs. Steps of one edit share photos and recordings, so of those
+    /// it is enough to see that they are the very same.
+    pub fn same(&self, o: &Project) -> bool {
+        let shared = Arc::ptr_eq(&self.set, &o.set) && self.takes.len() == o.takes.len() && self.takes.iter().zip(&o.takes).all(|(a, b)| Arc::ptr_eq(&a.samples, &b.samples));
+        let none = Arc::new(SetInfo { id: String::new(), camera: String::new(), stamp: String::new(), files: vec![], ..*self.set });
+        let rest = |p: &Project| {
+            let mut p = Project { set: none.clone(), ..p.clone() };
+            p.takes.iter_mut().for_each(|t| t.samples = Default::default());
+            p
+        };
+        shared && rest(self) == rest(o)
+    }
+
     /// Takes out what is long and not changed by the screens: photos, recordings and, if asked
     /// to, what was heard in the song. [`Project::restore`] puts it back.
     pub fn lighten(&mut self, song: bool) -> Project {
@@ -856,7 +896,8 @@ impl Project {
         }
         self.smooth.retain(|r| r.to > r.from);
         self.pace = match self.pace {
-            Pace::Rate(v) => Pace::Rate(fix(v, 0.5, 240.0, 30.0)),
+            // Fast enough for any night in a few seconds.
+            Pace::Rate(v) => Pace::Rate(fix(v, 0.5, (n as f32 / 5.0).max(240.0), 30.0)),
             Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
         };
         let u = &mut self.music;
@@ -927,6 +968,7 @@ impl Project {
         self.speed.points.iter_mut().for_each(|p| p.speed = p.speed.clamp(0.05, 20.0));
         self.speed.points.sort_by(|a, b| a.f.total_cmp(&b.f));
         self.keys.retain(|k| k.f.is_finite());
+        self.keys.iter_mut().for_each(|k| k.turns = k.turns.clamp(-100, 100));
         self.keys.sort_by(|a, b| a.f.total_cmp(&b.f));
     }
 }
@@ -946,6 +988,10 @@ impl History {
     }
     pub fn edit(&mut self, label: &str, mut p: Project) {
         p.tidy();
+        // Choosing what is chosen already is no step, and what was undone can still be done again.
+        if p.same(&self.now) {
+            return;
+        }
         if label.is_empty() || label != self.label {
             self.past.push(std::mem::replace(&mut self.now, p));
             if self.past.len() > 200 {
@@ -957,8 +1003,11 @@ impl History {
         self.label = label.to_string();
         self.future.clear();
     }
-    /// Ends a run of same-label edits.
+    /// Ends a run of same-label edits. One that ends where it began leaves no step.
     pub fn settle(&mut self) {
+        if !self.label.is_empty() && self.past.last().is_some_and(|p| p.same(&self.now)) {
+            self.past.pop();
+        }
         self.label.clear();
     }
     pub fn undo(&mut self) -> bool {
@@ -999,5 +1048,17 @@ impl History {
     }
     pub fn can(&self) -> (bool, bool) {
         (!self.past.is_empty(), !self.future.is_empty())
+    }
+    /// A song was listened to. Every step that has it gets what was heard, as its own settings find it.
+    pub fn heard(&mut self, path: &str, r: &crate::audio::Rises) {
+        let mut known: Vec<Music> = vec![];
+        for m in self.steps().map(|p| &mut p.music).filter(|m| m.path.as_deref() == Some(path)) {
+            if let Some(k) = known.iter().find(|k| k.find == m.find) {
+                (m.beats, m.loud, m.wave, m.rise) = (k.beats.clone(), k.loud.clone(), k.wave.clone(), k.rise.clone());
+                continue;
+            }
+            m.hear(r);
+            known.push(m.clone());
+        }
     }
 }

@@ -301,6 +301,7 @@ class _PhotoManagerState extends State<PhotoManager> {
                 SmallButton('Leave out', () => _decide(chosen, false), icon: Icons.close),
                 SmallButton('As the app decided', () => _decide(chosen, null), icon: Icons.restart_alt),
                 if (m.ai) _smoothMenu(m, chosen),
+                if (_tooFast(m, chosen)) const Quiet('The video is too fast here to show AI pictures.'),
                 SmallButton('Pick none', () => setState(_none)),
                 if (_show == _Show.review) all,
               ],
@@ -309,6 +310,13 @@ class _PhotoManagerState extends State<PhotoManager> {
   }
 
   List<Json> _ranges(Model m) => [for (final r in (m.edit['smooth'] as List?) ?? const []) Json.from(r as Map)];
+
+  /// Whether these photos are smoothed, but go by so quickly that nothing between them is seen.
+  bool _tooFast(Model m, List<int> chosen) {
+    final shown = (m.raw['smooth_shown'] as List?) ?? const [];
+    final i = _ranges(m).lastIndexWhere((r) => chosen.first >= (r['from'] as int) && chosen.last <= (r['to'] as int));
+    return m.ai && i >= 0 && i < shown.length && shown[i] == 0;
+  }
 
   /// AI pictures between the picked photos, or none.
   Widget _smoothMenu(Model m, List<int> chosen) {

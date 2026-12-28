@@ -126,7 +126,7 @@ pub fn source(set: &crate::catalog::SetInfo, cache: &Path, i: usize, full: bool)
 pub fn motion(cache: &Path, tl: &Timeline, a: usize, b: usize) -> Result<Flow> {
     let g = |i: usize| Ok::<_, anyhow::Error>(ingest::upright(&ingest::load_cached(cache, i)?, &tl.poses[i], tl.span, flow::FLOW_W, flow::FLOW_H));
     let (a, b) = rayon::join(|| g(a), || g(b));
-    Ok(flow::estimate(&a?, &b?))
+    Ok(flow::estimate_in(tl.span, &a?, &b?))
 }
 
 /// One framed picture at photo position `f`, from the previews, without clock or trails.

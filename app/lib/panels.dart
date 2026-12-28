@@ -550,6 +550,18 @@ class _AreaPickerState extends State<AreaPicker> {
   }
 }
 
+/// How far down a flat photo its sky ends.
+Widget _skyEnds(Session s, Model m) => Dial(
+  label: 'The sky ends',
+  value: num_(m.view['horizon'], 0.5),
+  reset: 0.5,
+  show: (v) => '${(v * 100).round()}% down',
+  onChanged: (v) => s.edit({
+    'view': {'horizon': v},
+  }, label: 'horizon'),
+  onEnd: s.settle,
+);
+
 class _Light extends StatelessWidget {
   const _Light(this.s, this.m);
   final Session s;
@@ -594,6 +606,8 @@ class _Light extends StatelessWidget {
               }, label: 'light'),
               onEnd: s.settle,
             ),
+          // Where the ground of a flat photo begins can't be known.
+          if (!m.is360 && p == 'starlight') _skyEnds(s, m),
         ]),
         const Divider(),
         if (s.frames case final f?) ...[
@@ -1708,16 +1722,7 @@ class _Effects extends StatelessWidget {
         ] else if (fx['remove_passing'] == true || num_(fx['star_trails']) > 0 && fx['trail_sky'] != false) ...[
           const Divider(),
           Part('Horizon', [
-            Dial(
-              label: 'The sky ends',
-              value: num_(m.view['horizon'], 0.5),
-              reset: 0.5,
-              show: (v) => '${(v * 100).round()}% down',
-              onChanged: (v) => s.edit({
-                'view': {'horizon': v},
-              }, label: 'horizon'),
-              onEnd: s.settle,
-            ),
+            _skyEnds(s, m),
             const Quiet('Star trails stay above it, and people and cars are removed below it.'),
           ]),
         ],

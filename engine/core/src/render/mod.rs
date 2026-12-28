@@ -529,7 +529,9 @@ impl Renderer {
             let t = match path {
                 None => lut_texture(&self.gpu, 2, &[0.0; 32]),
                 Some(p) => {
-                    let (n, v) = crate::lut::parse(&std::fs::read_to_string(p).with_context(|| format!("The colour file {p} could not be read."))?)?;
+                    let b = std::fs::read(p).with_context(|| format!("The colour file {p} could not be read."))?;
+                    // Names in it may have letters from before UTF-8. The numbers don't.
+                    let (n, v) = crate::lut::parse(&String::from_utf8_lossy(&b))?;
                     lut_texture(&self.gpu, n, &v)
                 }
             };
