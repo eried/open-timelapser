@@ -557,6 +557,15 @@ impl Inner {
                     Ok(())
                 })?;
             }
+            // Once, for somebody who then goes on by hand.
+            "apply_song" => {
+                let a = self.with(|o| Ok(o.analysis.clone()))?;
+                self.edit("", |p| {
+                    p.speed = tools::song_lane(p, &a)?;
+                    p.music.follow = false;
+                    Ok(())
+                })?;
+            }
             "key_here" => self.key_here()?,
             "take_to_keys" => self.take_to_keys(arg(v, "id")?)?,
             "key_delete" => {

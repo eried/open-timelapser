@@ -566,7 +566,7 @@ Widget _skyEnds(Session s, Model m) => Dial(
   label: 'The sky ends',
   value: num_(m.view['horizon'], 0.5),
   reset: 0.5,
-  show: (v) => '${(v * 100).round()}% down',
+  unit: const Unit('% down', of: 100),
   onChanged: (v) => s.edit({
     'view': {'horizon': v},
   }, label: 'horizon'),
@@ -1174,14 +1174,14 @@ class _Music extends StatefulWidget {
 /// How the song drives the speed.
 const musicModes = {
   'rush': ('Rush', 'A short burst on each beat, calm in between.'),
-  'strong': ('Rush by strength', 'A burst on each beat, as fast as the hit is strong.'),
-  'pulse': ('Pulse', 'Steady, with a small kick on each beat.'),
+  'pulse': ('Pulse', 'A short kick on each beat, however far away the next one is.'),
   'steps': ('Switch', 'Fast and slow taking turns, in blocks.'),
-  'stairs': ('Stairs', 'A step faster on each of four beats, then from the start.'),
+  'stairs': ('Stairs', 'A step faster on each beat, then from the start.'),
   'build': ('Build up', 'Faster and faster up to the beat, then it lets go.'),
   'wave': ('Wave', 'Glides up to each beat and down between them.'),
-  'stop': ('Stop', 'Nearly stands still on the beat, and rushes on.'),
+  'stop': ('Stop', 'Slow on the beat, and rushes on.'),
   'loud': ('Loudness', 'Faster where the song is loud.'),
+  'tempo': ('Pace of the beats', 'The closer the beats come, the faster.'),
 };
 
 class _MusicState extends State<_Music> {
@@ -1294,47 +1294,86 @@ class _MusicState extends State<_Music> {
 
   /// How the beats become speed.
   List<Widget> _speed() {
-    final on = _follows;
+    final auto = _follows;
+    final lane = m.speed['enabled'] == true && (m.speed['points'] as List).isNotEmpty;
     final b = m.music['beat'] as Json;
-    final mode = b['mode'] as String;
+    final mode = musicModes.containsKey(b['mode']) ? b['mode'] as String : 'rush';
     final every = (b['every'] as num).toInt(), first = (b['first'] as num).toInt();
-    final slow = num_(b['slow'], 0.44), fast = num_(b['fast'], 2.6);
+    final slow = num_(b['slow'], 0.5), fast = num_(b['fast'], 5);
+    double log2(double v) => math.log(math.max(0.02, v)) / math.ln2;
+    double exp2(double v) => math.pow(2, v).toDouble();
+    const secs = Unit(' s', digits: 2);
+    Widget dial(String label, String key, double normal, {double min = 0, double max = 1, Unit unit = Unit.percent, String Function(double)? show}) =>
+        Dial(label: label, value: num_(b[key], normal), min: min, max: max, reset: normal, unit: unit, show: show, onChanged: (v) => _beat({key: v}), onEnd: s.settle);
+    final bursts = const ['rush', 'pulse', 'stop'].contains(mode), blocks = const ['steps', 'stairs'].contains(mode);
     return [
-      Toggle('Cut the speed to the song', on, (v) => s.edit({
+      const Text('Speed from the song', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+      Toggle('Keep it up to date', auto, (v) => s.edit({
         'music': {'follow': v},
-        if (!v) ..._letGo,
-      })),
-      if (!on)
-        const Quiet('Makes the Timing lane from the song, and keeps it up to date.')
-      else ...[
+      }), note: 'Every change to the song or here goes to the Timing lane'),
+      if (!auto) ...[
         _line([
-          _one('What happens on the beat', mode, {for (final e in musicModes.entries) e.key: e.value.$1}, (v) => _beat({'mode': v}, end: true)),
-          if (mode != 'loud') ...[
-            Combo<int>(
-              tip: 'Which beats count',
-              label: Text(_nth(every), style: digitsAt13),
-              lines: [for (final v in const [1, 2, 3, 4, 6, 8, 16]) (value: v, child: Text(_nth(v)), on: v == every)],
-              onPicked: (v) => _beat({'every': v, 'first': 0}, end: true),
-            ),
-            if (every > 1)
-              Combo<int>(
-                tip: 'The beat it begins on',
-                label: Text('From beat ${first + 1}', style: digitsAt13),
-                lines: [for (var v = 0; v < every; v++) (value: v, child: Text('From beat ${v + 1}'), on: v == first)],
-                onPicked: (v) => _beat({'first': v}, end: true),
-              ),
-          ],
-          if (mode != 'pulse')
-            _number('The slowest speed', slow, const [0.13, 0.25, 0.33, 0.44, 0.5, 0.75, 1], (v) => 'Slow ${times(v)}', (v) => _beat({'slow': v, if (v > fast) 'fast': v}, end: true), ask: 'Another speed', digits: 2, suffix: 'x'),
-          _number('The fastest speed', fast, const [1, 1.5, 2, 2.6, 3, 4, 6, 8], (v) => 'Fast ${times(v)}', (v) => _beat({'fast': v, if (v < slow) 'slow': v}, end: true), ask: 'Another speed', digits: 2, suffix: 'x'),
-          if (const ['rush', 'strong', 'stop'].contains(mode))
-            _number('How long it lasts, of the way to the next beat', num_(b['burst'], 0.7), const [0.2, 0.3, 0.5, 0.7, 0.9], (v) => 'Lasts ${(v * 100).round()}%', (v) => _beat({'burst': v}, end: true), ask: 'Another length', suffix: '%', times: 100),
-          _number('Early or late', num_(b['early']), const [0.5, 0.3, 0.2, 0.1, 0.05, 0, -0.05, -0.1, -0.2, -0.3, -0.5], _early, (v) => _beat({'early': v}, end: true)),
+          SmallButton(lane ? 'Apply again' : 'Apply to the speed', () => s.run('apply_song'), icon: Icons.graphic_eq),
+          if (lane) SmallButton('No speed changes', () => s.edit(_letGo)),
         ]),
-        Quiet('${musicModes[mode]!.$2} The Timing lane follows by itself. Change it by hand, and it is yours again.'),
+        if (lane) const Quiet('The Timing lane is yours to change. Applying again replaces its points.'),
       ],
+      const SizedBox(height: 6),
+      _line([
+        Combo<String>(
+          tip: 'Settings to start from',
+          label: Text('Start from', style: digitsAt13),
+          lines: [for (final r in _recipes.entries) (value: r.key, child: Text(r.key), on: false)],
+          onPicked: (v) => _beat({..._plainBeat, ..._recipes[v]!}, end: true),
+        ),
+        _one('What happens on the beat', mode, {for (final e in musicModes.entries) e.key: e.value.$1}, (v) => _beat({'mode': v}, end: true)),
+        if (mode != 'loud') ...[
+          Combo<int>(
+            tip: 'Which beats count',
+            label: Text(_nth(every), style: digitsAt13),
+            lines: [for (final v in const [1, 2, 3, 4, 6, 8, 16, 32]) (value: v, child: Text(_nth(v)), on: v == every)],
+            onPicked: (v) => _beat({'every': v, 'first': 0}, end: true),
+          ),
+          if (every > 1)
+            Combo<int>(
+              tip: 'The beat it begins on',
+              label: Text('From beat ${first + 1}', style: digitsAt13),
+              lines: [for (var v = 0; v < every; v++) (value: v, child: Text('From beat ${v + 1}'), on: v == first)],
+              onPicked: (v) => _beat({'first': v}, end: true),
+            ),
+        ],
+      ]),
+      Quiet(musicModes[mode]!.$2),
+      // Each step of the slider is as large to the eye.
+      Dial(label: 'Slowest', value: log2(slow), min: log2(0.05), max: log2(50), reset: -1, unit: const Unit('x', digits: 2, power: true), onChanged: (v) => _beat({'slow': exp2(v), if (exp2(v) > fast) 'fast': exp2(v)}), onEnd: s.settle),
+      Dial(label: 'Fastest', value: log2(fast), min: log2(0.05), max: log2(50), reset: log2(5), unit: const Unit('x', digits: 2, power: true), onChanged: (v) => _beat({'fast': exp2(v), if (exp2(v) < slow) 'slow': exp2(v)}), onEnd: s.settle),
+      if (mode == 'stairs') ...[
+        Dial(label: 'Steps', value: num_(b['count'], 4), min: 2, max: 16, divisions: 14, reset: 4, unit: const Unit(''), onChanged: (v) => _beat({'count': v.round()}), onEnd: s.settle),
+      ],
+      if (mode == 'stairs') Toggle('Down again step by step', b['back'] == true, (v) => _beat({'back': v}, end: true)),
+      if (bursts) dial(mode == 'stop' ? 'Slows down in' : 'Speeds up in', 'rise', 0.08, unit: secs),
+      if (bursts) dial(mode == 'stop' ? 'Stays slow' : 'Stays fast', 'hold', 0.1, max: 2, unit: secs),
+      if (mode == 'build') dial('Lets go in', 'hold', 0.1, max: 2, unit: secs),
+      if (bursts) dial(mode == 'pulse' ? 'Length of the kick' : 'Way back, of the time to the next beat', 'burst', 0.7, max: 3),
+      if (!blocks) dial('Curve', 'bend', 0, min: -1, show: (v) => v.abs() < 0.01 ? 'Even' : '${v > 0 ? 'Sharp' : 'Round'} ${(v.abs() * 100).round()}%'),
+      if (!blocks && mode != 'loud' && mode != 'tempo') dial('Soft hits do less', 'strength', 0),
+      if (!blocks && mode != 'loud' && mode != 'stop') dial('Goes up with the loudness', 'lift', 0),
+      if (mode != 'loud' || num_(b['early']) != 0) dial('Early or late', 'early', 0, min: -1, unit: secs, show: _early),
     ];
   }
+
+  static const _plainBeat = {'mode': 'rush', 'every': 1, 'first': 0, 'slow': 0.5, 'fast': 5.0, 'rise': 0.08, 'hold': 0.1, 'burst': 0.7, 'bend': 0.0, 'strength': 0.0, 'lift': 0.0, 'count': 4, 'back': false, 'early': 0.0};
+
+  /// Settings that go well together.
+  static const _recipes = <String, Json>{
+    'Gentle': {'mode': 'wave', 'slow': 0.6, 'fast': 2.0, 'every': 2},
+    'Punchy': {'slow': 0.5, 'fast': 8.0, 'rise': 0.05, 'hold': 0.12, 'burst': 0.6, 'bend': 0.4},
+    'Spikes': {'slow': 1.0, 'fast': 20.0, 'rise': 0.03, 'hold': 0.13, 'burst': 0.3, 'bend': 0.5},
+    'Drums': {'slow': 1.0, 'fast': 14.0, 'rise': 0.03, 'hold': 0.1, 'burst': 0.6, 'strength': 0.8},
+    'Rise and drop': {'mode': 'loud', 'slow': 0.5, 'fast': 16.0, 'bend': -0.4},
+    'Growing beat': {'mode': 'tempo', 'slow': 0.5, 'fast': 12.0, 'lift': 0.3},
+    'Freeze and go': {'mode': 'stop', 'slow': 0.05, 'fast': 6.0, 'rise': 0.05, 'hold': 0.25, 'burst': 0.4},
+  };
 
   static String _nth(int n) => switch (n) {
     1 => 'Every beat',
@@ -1597,7 +1636,7 @@ class _Look extends StatelessWidget {
           ColourHistogram(s, l),
           const SizedBox(height: 8),
           // Auto is worked out from the photos; the others are fixed looks.
-          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}, label: 'look'), again: const {'Auto'}),
+          Choice<String>({'Auto': 'Auto', for (final k in looks.keys) k: k}, _current(l), (v) => v == 'Auto' ? _auto() : s.edit({'look': looks[v]}), again: const {'Auto'}),
           const SizedBox(height: 4),
           dial('Exposure', 'exposure', 3),
           dial('Contrast', 'contrast', 1),

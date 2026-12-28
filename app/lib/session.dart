@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -429,11 +430,24 @@ class Session extends ChangeNotifier {
     if (SchedulerBinding.instance.lifecycleState case final now? when now != AppLifecycleState.resumed) tellOutside(text);
   }
 
+  /// Changed by hand, the speed is no longer made from the song, and that is said once.
+  void _letGo(Model? was, Model now) {
+    final hand = was != null && was.music['follow'] == true && now.music['follow'] != true && was.music['path'] == now.music['path'];
+    // Undo and the switch itself do the same on purpose.
+    if (!hand || now.raw['redo'] == true || jsonEncode(was.speed['points']) == jsonEncode(now.speed['points'])) return;
+    noticeAction = ('Follow again', () => edit({
+      'music': {'follow': true},
+    }));
+    notice.value = 'The speed is yours now and no longer follows the song.';
+  }
+
   void _read({bool all = false}) {
     all |= _staleFrames;
     _stale = _staleFrames = false;
     try {
+      final before = model;
       model = Model(engine.call('project') as Json);
+      _letGo(before, model!);
       if (all || frames == null || model!.problem != null) {
         // With every photo left out there is a problem, and these are how one comes back.
         final f = Frames(engine.call('frames') as Json);

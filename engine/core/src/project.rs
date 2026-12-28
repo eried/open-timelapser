@@ -621,8 +621,10 @@ pub enum BeatMode {
     Build,
     /// Glides up to each beat and down between them.
     Wave,
-    /// A step faster on each of four beats, then from the start.
+    /// A step faster on each of `count` beats, then from the start.
     Stairs,
+    /// The closer the beats come, the faster.
+    Tempo,
 }
 
 impl Music {
@@ -645,14 +647,27 @@ pub struct Beat {
     pub first: u32,
     pub slow: f32,
     pub fast: f32,
-    /// How much of the way to the next beat a burst takes to calm down.
+    /// Seconds from slow to fast, up to the beat.
+    pub rise: f32,
+    /// Seconds it stays fast.
+    pub hold: f32,
+    /// How much of the way to the next beat it takes to calm down. Over 1, the next one comes before that.
     pub burst: f32,
+    /// How it calms down: above 0 most of it at first, below 0 most of it at the end.
+    pub bend: f32,
+    /// How much a soft hit falls short of a strong one.
+    pub strength: f32,
+    /// How far the calm between the beats goes along with how loud the song is.
+    pub lift: f32,
+    /// How many steps the stairs have, and whether they go down again the same way.
+    pub count: u32,
+    pub back: bool,
     /// Seconds the speed comes before the beat. Below zero, after it.
     pub early: f32,
 }
 impl Default for Beat {
     fn default() -> Self {
-        Beat { mode: BeatMode::Rush, every: 1, first: 0, slow: 0.44, fast: 2.6, burst: 0.7, early: 0.0 }
+        Beat { mode: BeatMode::Rush, every: 1, first: 0, slow: 0.5, fast: 5.0, rise: 0.08, hold: 0.1, burst: 0.7, bend: 0.0, strength: 0.0, lift: 0.0, count: 4, back: false, early: 0.0 }
     }
 }
 
@@ -919,12 +934,23 @@ impl Project {
         u.find.apart = fix(u.find.apart, 0.05, 10.0, 0.25);
         u.find.range[0] = fix(u.find.range[0], 30.0, 12_000.0, 30.0);
         u.find.range[1] = fix(u.find.range[1], u.find.range[0] * 1.2, 16_000.0, 16_000.0);
-        u.beat.every = u.beat.every.clamp(1, 16);
-        u.beat.first = u.beat.first.min(u.beat.every - 1);
-        u.beat.slow = fix(u.beat.slow, 0.125, 8.0, 0.44);
-        u.beat.fast = fix(u.beat.fast, u.beat.slow, 8.0, 2.6);
-        u.beat.burst = fix(u.beat.burst, 0.1, 0.95, 0.7);
-        u.beat.early = fix(u.beat.early, -1.0, 1.0, 0.0);
+        let b = &mut u.beat;
+        // Once a kind of its own.
+        if b.mode == BeatMode::Strong {
+            (b.mode, b.strength) = (BeatMode::Rush, 1.0);
+        }
+        b.every = b.every.clamp(1, 64);
+        b.first = b.first.min(b.every - 1);
+        b.slow = fix(b.slow, 0.02, 50.0, 0.5);
+        b.fast = fix(b.fast, b.slow, 50.0, 5.0);
+        b.rise = fix(b.rise, 0.0, 5.0, 0.08);
+        b.hold = fix(b.hold, 0.0, 5.0, 0.1);
+        b.burst = fix(b.burst, 0.0, 4.0, 0.7);
+        b.bend = fix(b.bend, -1.0, 1.0, 0.0);
+        b.strength = fix(b.strength, 0.0, 1.0, 0.0);
+        b.lift = fix(b.lift, 0.0, 1.0, 0.0);
+        b.count = b.count.clamp(2, 32);
+        b.early = fix(b.early, -2.0, 2.0, 0.0);
         let soft = |v: &mut f32, lo: f32, hi: f32| *v = fix(*v, lo, hi, 0.0);
         let l = &mut self.look;
         soft(&mut l.exposure, -4.0, 4.0);
@@ -976,7 +1002,7 @@ impl Project {
         self.view.aspect = fix(self.view.aspect, 0.2, 5.0, 1.0);
         self.view.fov = fix(self.view.fov, 2.0, 170.0, 80.0);
         self.speed.points.retain(|p| p.f.is_finite() && p.speed.is_finite());
-        self.speed.points.iter_mut().for_each(|p| p.speed = p.speed.clamp(0.05, 20.0));
+        self.speed.points.iter_mut().for_each(|p| p.speed = p.speed.clamp(0.02, 50.0));
         self.speed.points.sort_by(|a, b| a.f.total_cmp(&b.f));
         self.keys.retain(|k| k.f.is_finite());
         self.keys.iter_mut().for_each(|k| k.turns = k.turns.clamp(-100, 100));

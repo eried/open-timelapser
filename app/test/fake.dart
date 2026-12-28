@@ -152,7 +152,7 @@ class FakeEngine extends Engine {
         'tempo': [60.0, 180.0],
         'own': 0.0,
       },
-      'beat': <String, dynamic>{'mode': 'rush', 'every': 1, 'first': 0, 'slow': 0.44, 'fast': 2.6, 'burst': 0.7, 'early': 0.0},
+      'beat': <String, dynamic>{'mode': 'rush', 'every': 1, 'first': 0, 'slow': 0.5, 'fast': 5.0, 'rise': 0.08, 'hold': 0.1, 'burst': 0.7, 'bend': 0.0, 'strength': 0.0, 'lift': 0.0, 'count': 4, 'back': false, 'early': 0.0},
     },
   };
   List<int> review = [20, 40];

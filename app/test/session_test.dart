@@ -105,7 +105,7 @@ void main() {
     ];
     await begin(t, e);
     await panel(t, PanelKind.look);
-    for (final look in looks.keys.take(2)) {
+    for (final look in looks.keys.skip(1).take(2)) {
       await t.tap(find.text(look));
       await t.pump();
     }

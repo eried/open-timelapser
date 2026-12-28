@@ -114,6 +114,12 @@ fn export(a: &[String]) -> anyhow::Result<()> {
         merge(&mut v, serde_json::from_slice(&std::fs::read(f)?)?);
         p = serde_json::from_value(v)?;
         p.tidy();
+        // The speed is made from the song, as the app does it.
+        if let Some(song) = p.music.path.clone().filter(|_| p.music.follow) {
+            p.music.hear(&otl_core::audio::listen(song.as_ref())?);
+            p.speed = otl_core::tools::song_lane(&p, &analysis)?;
+            println!("{} beats, {} points in the Timing lane", p.music.beats.len(), p.speed.points.len());
+        }
     }
     let gpu = Gpu::new()?;
     let job = Job { project: &p, analysis: &analysis, cache: &cache, preset, size: None, fps: FPS, out: &|_, _| PathBuf::from(&a[4]), ai: false, open: otl_core::encode::open, notes: None, make_room: &|| () };

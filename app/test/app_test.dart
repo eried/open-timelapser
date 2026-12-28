@@ -546,8 +546,9 @@ void main() {
     expect(find.text('song.oga'), findsOneWidget);
     // Only those under the video, which is 3.3 seconds long.
     expect(find.text('7 hits in this part of the song'), findsOneWidget);
-    expect(find.byTooltip('What happens on the beat'), findsNothing);
-    await press(find.text('Cut the speed to the song'));
+    await press(find.text('Apply to the speed'));
+    expect(e.made('apply_song'), hasLength(1));
+    await press(find.text('Keep it up to date'));
     expect(music()['follow'], true);
     Future<void> pick(String combo, String item) async {
       await press(find.byTooltip(combo));
@@ -563,20 +564,29 @@ void main() {
     await pick('Which beats count', 'Every 4th');
     await pick('The beat it begins on', 'From beat 3');
     expect((beat()['every'], beat()['first']), (4, 2));
-    for (final name in const ['Rush by strength', 'Pulse', 'Switch', 'Stairs', 'Build up', 'Wave', 'Stop', 'Loudness', 'Rush']) {
+    for (final name in const ['Pulse', 'Switch', 'Stairs', 'Build up', 'Wave', 'Stop', 'Loudness', 'Pace of the beats', 'Rush']) {
       await pick('What happens on the beat', name);
-      expect(find.byTooltip('The fastest speed'), findsOneWidget, reason: name);
+      expect(find.text('Fastest'), findsOneWidget, reason: name);
       expect(t.takeException(), isNull, reason: name);
     }
     expect(beat()['mode'], 'rush');
-    await pick('The slowest speed', 'Another speed');
-    await t.enterText(find.byType(EditableText).last, '3');
-    await t.tap(find.text('Set'));
-    await t.pumpAndSettle();
-    expect((beat()['slow'], beat()['fast']), (3.0, 3.0), reason: 'the fastest is never slower');
-    await pick('How long it lasts, of the way to the next beat', 'Lasts 30%');
-    await pick('Early or late', '0.10 s early');
-    expect((beat()['burst'], beat()['early']), (0.3, 0.1));
+    Future<void> type(String dial, String shown, String n) async {
+      await press(find.descendant(of: find.widgetWithText(Dial, dial), matching: find.text(shown)));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(EditableText).last, n);
+      await t.tap(find.text('Set'));
+      await t.pumpAndSettle();
+    }
+
+    await type('Slowest', '0.50x', '8');
+    expect(num_(beat()['slow']), closeTo(8, 0.01));
+    expect(num_(beat()['fast']), closeTo(8, 0.01), reason: 'the fastest is never slower');
+    await type('Fastest', '8.00x', '35');
+    expect(num_(beat()['fast']), closeTo(35, 0.05));
+    await type('Way back, of the time to the next beat', '70%', '150');
+    expect(beat()['burst'], 1.5);
+    await pick('Settings to start from', 'Spikes');
+    expect((beat()['slow'], beat()['fast'], beat()['hold'], beat()['strength']), (1.0, 20.0, 0.13, 0.0));
 
     Json find_() => music()['find'] as Json;
     await pick('Which sounds are listened to', 'Kick drum, 30 Hz to 100 Hz');

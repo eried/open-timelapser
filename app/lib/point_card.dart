@@ -16,7 +16,7 @@ import 'timing_editor.dart' show atPlayhead, laneSpeed;
 class PointCard extends StatelessWidget {
   const PointCard(this.s, {super.key});
   final Session s;
-  static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0];
+  static const _speeds = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0, 12.0, 20.0];
 
   @override
   Widget build(BuildContext context) {
@@ -58,7 +58,7 @@ class PointCard extends StatelessWidget {
           onPicked: (v) async {
             if (v > 0) return set(v);
             final typed = await askNumber(context, 'Speed', now, digits: 2, suffix: 'x');
-            if (typed != null) set(typed.clamp(0.05, 20.0));
+            if (typed != null) set(typed.clamp(0.05, 50.0));
           },
         );
       },

@@ -175,7 +175,7 @@ void main() {
       expect(points(), [(20.0, 3.0), (40.0, 2.0)]);
     });
 
-    testWidgets('switched off, the song lets go of the speed and the points stay', (t) async {
+    testWidgets('the speed made from a song stays until it is taken off, and goes with the song', (t) async {
       Json song() => {...e.edit['music'] as Json, 'path': '/music/song.oga', 'follow': true, 'wave': [0.5, 0.5]};
       const points = [
         {'f': 20.0, 'speed': 3.0},
@@ -184,11 +184,14 @@ void main() {
       e.edit['music'] = song();
       e.edit['speed'] = <String, dynamic>{'enabled': true, 'steps': false, 'points': points};
       await start(t, PanelKind.speed);
-      await press(t, find.text('Cut the speed to the song'));
+      await press(t, find.text('Keep it up to date'));
       expect((e.edit['music'] as Map)['follow'], false);
+      expect((e.edit['speed'] as Map)['enabled'], true);
+      expect(find.text('Apply again'), findsOneWidget);
+      await press(t, find.text('No speed changes'));
       expect((e.edit['speed'] as Map)['enabled'], false);
       expect((e.edit['speed'] as Map)['points'], points);
-      expect(e.made('edit'), hasLength(1), reason: 'one step to undo');
+      expect(find.text('Apply to the speed'), findsOneWidget);
       // The same when the song goes.
       e.edit['music'] = song();
       e.edit['speed'] = <String, dynamic>{'enabled': true, 'steps': false, 'points': points};
@@ -197,6 +200,20 @@ void main() {
       expect((e.edit['music'] as Map)['path'], isNull);
       expect((e.edit['speed'] as Map)['enabled'], false);
       expect((e.edit['speed'] as Map)['points'], points);
+    });
+
+    testWidgets('changed by hand, the speed can follow the song again', (t) async {
+      e.edit['music'] = {...e.edit['music'] as Json, 'path': '/music/song.oga', 'follow': true, 'wave': [0.5]};
+      e.edit['speed'] = <String, dynamic>{'enabled': true, 'steps': false, 'points': <Json>[{'f': 20.0, 'speed': 3.0}]};
+      await start(t, PanelKind.speed);
+      e.edit['music'] = {...e.edit['music'] as Json, 'follow': false};
+      e.edit['speed'] = <String, dynamic>{'enabled': true, 'steps': false, 'points': <Json>[]};
+      await changed(t);
+      await t.pumpAndSettle();
+      expect(find.text('The speed is yours now and no longer follows the song.'), findsOneWidget);
+      await t.tap(find.text('Follow again'));
+      await t.pumpAndSettle();
+      expect((e.edit['music'] as Map)['follow'], true);
     });
 
     testWidgets('a song that is gone says so, and can be chosen again', (t) async {

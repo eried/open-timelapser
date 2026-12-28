@@ -60,6 +60,27 @@ fn apart(a: f32, b: f32) -> f32 {
 }
 
 #[test]
+fn a_song_can_be_applied_again_after_changes_by_hand() {
+    let r = Rig::new(40);
+    r.open(false);
+    r.studio.0.with(|o| Ok(o.history.now.music.beats = (0..20).map(|i| 0.1 + i as f32 * 0.2).collect())).unwrap();
+    let speed = || r.go(json!({"op": "project"}))["edit"]["speed"].clone();
+    r.go(json!({"op": "apply_song"}));
+    let made = speed();
+    assert!(made["points"].as_array().unwrap().len() > 5);
+    // Some points are taken away, and with a new setting nothing comes back by itself.
+    r.go(json!({"op": "edit", "patch": {"speed": {"points": []}}}));
+    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"mode": "wave"}}}}));
+    assert_eq!(speed()["points"], json!([]));
+    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"mode": "rush"}}}}));
+    r.go(json!({"op": "apply_song"}));
+    assert_eq!(speed(), made);
+    // One press of Undo brings the hand's work back.
+    r.go(json!({"op": "undo"}));
+    assert_eq!(speed()["points"], json!([]));
+}
+
+#[test]
 fn a_move_made_keyframes_changes_nothing_in_the_picture() {
     use crate::project::Join;
     use crate::timeline::tests::take;

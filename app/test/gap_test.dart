@@ -50,9 +50,9 @@ void main() {
   testWidgets('it marks the way in use, also when that is left to the app', (t) async {
     for (final (ai, project, gap, marked) in const [
       (true, null, null, 'AI'),
-      (false, null, null, 'Fade'),
+      (false, null, null, 'Blend'),
       (true, 'motion', null, 'Motion'),
-      (true, 'motion', 'blend', 'Fade'),
+      (true, 'motion', 'blend', 'Blend'),
     ]) {
       e = FakeEngine()..ai = ai;
       e.edit['gap'] = project;

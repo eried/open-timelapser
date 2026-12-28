@@ -7,7 +7,6 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 

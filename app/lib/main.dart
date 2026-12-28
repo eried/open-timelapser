@@ -303,6 +303,8 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       if (_session.status.value.playing) _session.run('play', {'on': false});
     });
     _session.status.addListener(_tellSound);
+    // A song may also be chosen while it plays.
+    _session.addListener(_tellSound);
     for (final l in _work) {
       l.addListener(_tellWork);
     }
@@ -337,6 +339,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
         l.removeListener(_tellWork);
       }
       _session.status.removeListener(_tellSound);
+      _session.removeListener(_tellSound);
     }
     _session.dispose();
     super.dispose();

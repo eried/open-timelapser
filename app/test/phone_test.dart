@@ -154,6 +154,8 @@ void main() {
     Future<void> pick(String combo, String item) async {
       await press(find.byTooltip(combo));
       await t.pumpAndSettle();
+      await t.ensureVisible(find.text(item).last);
+      await t.pumpAndSettle();
       await t.tap(find.text(item).last);
       await t.pumpAndSettle();
     }
