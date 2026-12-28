@@ -177,7 +177,8 @@ impl Gpu {
     #[cfg(test)]
     pub fn lose(&self) {
         self.stay_calm();
-        self.device.destroy();
+        // It is refused while another thread writes into a buffer.
+        while std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.device.destroy())).is_err() {}
         self.trouble.lost.store(true, Ordering::Relaxed);
     }
 
