@@ -991,7 +991,8 @@ mod reading {
         for every in [1, 5] {
             let Some(seen) = lens_values_of(include_bytes!("../testdata/one_lens_damaged.mp4"), every) else { return };
             // Counted by hand from the brightness each was made with.
-            let sure = |n: u64| !(13..20).contains(&n);
+            // A Mac may also lose those it was still working on when it met the damage.
+            let sure = |n: u64| !(if cfg!(target_os = "macos") { 10..20 } else { 13..20 }).contains(&n);
             for (n, up, down) in seen.iter().filter(|s| sure(s.0)) {
                 assert!((up - (28 + *n as i32 * 7)).abs() <= 2 && (down - (238 - *n as i32 * 7)).abs() <= 2, "{n}: {up} {down}");
             }
