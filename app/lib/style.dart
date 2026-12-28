@@ -121,6 +121,19 @@ String clock(double seconds) {
 
 String times(double v) => '${v.toStringAsFixed(v < 1 ? 2 : 1)}x';
 
+/// `40 s`, `12 min` or `2 h 5 min`.
+String roughly(double seconds) {
+  final m = (seconds / 60).ceil();
+  return seconds < 60 ? '${seconds.round()} s' : (m < 90 ? '$m min' : '${m ~/ 60} h ${m % 60} min');
+}
+
+String thousands(int n) => '$n'.replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => ',');
+
+const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/// `2 April 2026, 22:31`, the one way dates are written.
+String dateText(DateTime t) => '${t.day} ${_months[t.month - 1]} ${t.year}, ${'${t.hour}'.padLeft(2, '0')}:${'${t.minute}'.padLeft(2, '0')}';
+
 /// A titled part of a side panel.
 class Part extends StatelessWidget {
   const Part(this.title, this.children, {super.key, this.trailing});
@@ -149,52 +162,154 @@ class Part extends StatelessWidget {
   );
 }
 
-/// A labelled slider. Double-click on the label goes back to [reset].
+/// What the number beside a slider means: the value, or two to its power, times [of] and [from] more.
+class Unit {
+  const Unit(this.suffix, {this.of = 1, this.from = 0, this.digits = 0, this.power = false});
+  final String suffix;
+  final double of, from;
+  final int digits;
+  final bool power;
+
+  static const percent = Unit('%', of: 100), degrees = Unit('°'), photos = Unit(' photos');
+
+  double shown(double v) => (power ? math.pow(2, v).toDouble() : v) * of + from;
+  double back(double n) => power ? math.log(math.max(1e-6, (n - from) / of)) / math.ln2 : (n - from) / of;
+  String text(double v) {
+    final t = shown(v).toStringAsFixed(digits);
+    // Never "-0".
+    return '${double.parse(t) == 0 ? t.replaceFirst('-', '') : t}$suffix';
+  }
+}
+
+/// A labelled slider. Its number can be pressed to type one, in its [unit], and a small arrow or a
+/// double-click on the label goes back to [reset].
 class Dial extends StatelessWidget {
-  const Dial({super.key, required this.label, required this.value, required this.onChanged, this.onEnd, this.min = 0, this.max = 1, this.reset, this.show, this.divisions});
+  const Dial({super.key, required this.label, required this.value, required this.onChanged, this.onEnd, this.min = 0, this.max = 1, this.reset, this.unit = Unit.percent, this.show, this.divisions});
   final String label;
   final double value, min, max;
   final double? reset;
   final int? divisions;
+  final Unit unit;
+
+  /// The words for a value, where the number alone does not say it.
   final String Function(double)? show;
   final ValueChanged<double>? onChanged;
   final VoidCallback? onEnd;
 
+  void _set(double v) {
+    onChanged!(v.clamp(min, max));
+    onEnd?.call();
+  }
+
+  Future<void> _type(BuildContext context) async {
+    final n = await askNumber(context, label, unit.shown(value), digits: unit.digits, suffix: unit.suffix.trim(), signed: unit.shown(min) < 0);
+    if (n != null) _set(unit.back(n));
+  }
+
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      GestureDetector(
-        onDoubleTap: reset == null || onChanged == null
-            ? null
-            : () {
-                onChanged!(reset!);
-                onEnd?.call();
-              },
-        child: Padding(
-          padding: const EdgeInsets.only(top: 6),
+  Widget build(BuildContext context) {
+    final on = onChanged != null;
+    final back = !on || reset == null ? null : () => _set(reset!);
+    final text = (show ?? unit.text)(value);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 4),
+        Material(
+          type: MaterialType.transparency,
           child: Row(
             children: [
-              Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
-              Text(show?.call(value) ?? '${(value * 100).round()}%', style: quiet.merge(digits)),
+              Expanded(
+                child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: back, child: Text(label, style: const TextStyle(fontSize: 13))),
+              ),
+              if (back != null && (value - reset!).abs() > (max - min) * 1e-4)
+                Semantics(
+                  container: true,
+                  button: true,
+                  label: 'Back to normal: $label',
+                  child: InkResponse(
+                    radius: 14,
+                    canRequestFocus: false,
+                    onTap: back,
+                    child: SizedBox(width: 28, height: 22, child: Icon(Icons.restart_alt, size: 15, color: Tone.fog)),
+                  ),
+                ),
+              Semantics(
+                button: on,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  // The slider below has the focus, and Enter there does the same.
+                  canRequestFocus: false,
+                  onTap: on ? () => _type(context) : null,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 22),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Text(text, style: quiet.merge(digits)),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
-      ),
-      SizedBox(
-        height: 26,
-        child: SpokenSlider(
-          label: label,
-          value: value.clamp(min, max),
-          min: min,
-          max: max,
-          divisions: divisions,
-          onChanged: onChanged,
-          onEnd: onEnd,
-          show: show ?? (v) => '${(v * 100).round()}%',
+        SizedBox(
+          height: 26,
+          child: SpokenSlider(
+            label: label,
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+            onEnd: onEnd,
+            onType: () => _type(context),
+            show: show ?? unit.text,
+          ),
         ),
-      ),
-    ],
+      ],
+    );
+  }
+}
+
+/// Asks for a number in a small window. Null when it is left, or left as it was.
+Future<double?> askNumber(BuildContext context, String title, double now, {int digits = 0, String? suffix, bool signed = false}) async {
+  final text = now.toStringAsFixed(digits);
+  final t = await askText(
+    context,
+    title,
+    text,
+    button: 'Set',
+    suffix: suffix,
+    keyboard: TextInputType.numberWithOptions(decimal: true, signed: signed),
+    only: signed ? RegExp(r'[-−0-9.,]') : RegExp(r'[0-9.,]'),
+  );
+  return t == null || t == text ? null : double.tryParse(t.replaceAll(',', '.').replaceAll('−', '-'));
+}
+
+/// Asks for a few words in a small window. Null when it is left. The button waits until what is
+/// typed [fits].
+Future<String?> askText(BuildContext context, String title, String now, {required String button, String? suffix, TextInputType? keyboard, RegExp? only, String? note, bool Function(String)? fits}) {
+  final c = TextEditingController(text: now)..selection = TextSelection(baseOffset: 0, extentOffset: now.length);
+  bool ok() => fits?.call(c.text) ?? c.text.trim().isNotEmpty;
+  return showDialog<String>(
+    context: context,
+    builder: (d) {
+      void done() => ok() ? Navigator.pop(d, c.text.trim()) : null;
+      return AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          keyboardType: keyboard,
+          inputFormatters: [if (only != null) FilteringTextInputFormatter.allow(only)],
+          decoration: InputDecoration(suffixText: suffix, helperText: note, helperMaxLines: 2),
+          onSubmitted: (_) => done(),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+          ListenableBuilder(listenable: c, builder: (_, _) => FilledButton(onPressed: ok() ? done : null, child: Text(button))),
+        ],
+      );
+    },
   );
 }
 
@@ -202,13 +317,16 @@ class Dial extends StatelessWidget {
 /// readers. Flutter's own keeps an overlay open that breaks the accessibility tree on
 /// Windows.
 class SpokenSlider extends StatefulWidget {
-  const SpokenSlider({super.key, required this.label, required this.value, required this.min, required this.max, required this.show, this.onChanged, this.onEnd, this.divisions});
+  const SpokenSlider({super.key, required this.label, required this.value, required this.min, required this.max, required this.show, this.onChanged, this.onEnd, this.onType, this.divisions});
   final String label;
   final double value, min, max;
   final int? divisions;
   final String Function(double) show;
   final ValueChanged<double>? onChanged;
   final VoidCallback? onEnd;
+
+  /// What Enter does.
+  final VoidCallback? onType;
   @override
   State<SpokenSlider> createState() => _SpokenSliderState();
 }
@@ -216,6 +334,9 @@ class SpokenSlider extends StatefulWidget {
 class _SpokenSliderState extends State<SpokenSlider> {
   static final _inset = 10.0;
   bool _focused = false;
+
+  /// An arrow key moved it and is still down. All its steps are one change.
+  bool _held = false;
 
   double _snap(double v) {
     final w = widget;
@@ -228,6 +349,33 @@ class _SpokenSliderState extends State<SpokenSlider> {
   void _step(int by) {
     widget.onChanged!(_next(by));
     widget.onEnd?.call();
+  }
+
+  void _release() {
+    if (_held) widget.onEnd?.call();
+    _held = false;
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent e) {
+    final by = switch (e.logicalKey) {
+      LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowUp => 1,
+      LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowDown => -1,
+      _ => 0,
+    };
+    if (widget.onChanged == null) return KeyEventResult.ignored;
+    if (by == 0) {
+      final enter = e.logicalKey == LogicalKeyboardKey.enter || e.logicalKey == LogicalKeyboardKey.numpadEnter;
+      if (!enter || widget.onType == null) return KeyEventResult.ignored;
+      if (e is KeyDownEvent) widget.onType!();
+      return KeyEventResult.handled;
+    }
+    if (e is KeyUpEvent) {
+      _release();
+    } else if (_next(by) != widget.value) {
+      _held = true;
+      widget.onChanged!(_next(by));
+    }
+    return KeyEventResult.handled;
   }
 
   double _next(int by) => _snap(widget.value + by * (widget.max - widget.min) / (widget.divisions ?? 50));
@@ -247,17 +395,11 @@ class _SpokenSliderState extends State<SpokenSlider> {
       onDecrease: on ? () => _step(-1) : null,
       child: Focus(
         canRequestFocus: on,
-        onFocusChange: (v) => setState(() => _focused = v),
-        onKeyEvent: (_, e) {
-          final by = switch (e.logicalKey) {
-            LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowUp => 1,
-            LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowDown => -1,
-            _ => 0,
-          };
-          if (by == 0 || e is KeyUpEvent || !on) return KeyEventResult.ignored;
-          _step(by);
-          return KeyEventResult.handled;
+        onFocusChange: (v) {
+          if (!v) _release();
+          setState(() => _focused = v);
         },
+        onKeyEvent: _key,
         child: LayoutBuilder(
           builder: (context, c) => GestureDetector(
             excludeFromSemantics: true,
@@ -343,15 +485,20 @@ class Toggle extends StatelessWidget {
   );
 }
 
-/// One choice out of a few.
+/// One choice out of a few. Pressing the one that is on changes nothing.
 class Choice<T> extends StatelessWidget {
-  const Choice(this.options, this.value, this.onChanged, {super.key});
+  const Choice(this.options, this.value, this.onChanged, {super.key, this.again = const {}});
   final Map<T, String> options;
   final T value;
   final ValueChanged<T> onChanged;
 
+  /// Those that do something each time they are pressed.
+  final Set<T> again;
+
   @override
-  Widget build(BuildContext context) => _chips(options, (k) => k == value, onChanged);
+  Widget build(BuildContext context) => _chips(options, (k) => k == value, (k) {
+    if (k != value || again.contains(k)) onChanged(k);
+  });
 }
 
 Widget _chips<T>(Map<T, String> options, bool Function(T) isOn, ValueChanged<T> tap) => Wrap(
@@ -431,6 +578,8 @@ class GoButton extends StatelessWidget {
   final VoidCallback onPressed;
   @override
   Widget build(BuildContext context) => Semantics(
+    // Told apart from the words beside it.
+    container: true,
     button: true,
     label: label,
     child: InkResponse(
@@ -451,6 +600,8 @@ class ListIcon extends StatelessWidget {
   final VoidCallback onPressed;
   @override
   Widget build(BuildContext context) => Semantics(
+    // Told apart from the words beside it.
+    container: true,
     button: true,
     label: label,
     child: Tooltip(
@@ -599,9 +750,9 @@ class _AtButton extends SingleChildLayoutDelegate {
 /// The text of a combo.
 final digitsAt13 = digits.copyWith(fontSize: 13);
 
-/// A value, or an icon, that opens a list of others.
+/// A value, or an icon, that opens a list of others. Picking the one that is on changes nothing.
 class Combo<T> extends StatelessWidget {
-  const Combo({super.key, required this.tip, required this.label, required this.lines, required this.onPicked, this.arrow = true, this.plain = false});
+  const Combo({super.key, required this.tip, required this.label, required this.lines, required this.onPicked, this.arrow = true, this.plain = false, this.again = false});
   final String tip;
   final Widget label;
   final List<Line<T>> lines;
@@ -611,6 +762,9 @@ class Combo<T> extends StatelessWidget {
 
   /// With the little arrow, and without a background.
   final bool arrow, plain;
+
+  /// Also hands on the one that is on.
+  final bool again;
 
   @override
   Widget build(BuildContext context) => Tooltip(
@@ -624,7 +778,7 @@ class Combo<T> extends StatelessWidget {
             ? null
             : () async {
                 final v = await pickLine(context, lines);
-                if (v != null) onPicked!(v);
+                if (v != null && (again || !lines.any((l) => l.on && l.value == v))) onPicked!(v);
               },
         child: Container(
           height: 38,

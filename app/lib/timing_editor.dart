@@ -1,6 +1,7 @@
 /// Exact values for the Timing lane: every point, its speed, and how it gets to the next.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -10,6 +11,23 @@ import 'ease.dart';
 import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
+
+/// The speed the Timing lane has at a photo, so a point added there changes nothing yet.
+double laneSpeed(Session s, double f) {
+  final c = s.curves?.track;
+  final n = s.model?.count ?? 0;
+  return c == null || c.isEmpty || n < 2 ? 1 : c[(f / (n - 1) * (c.length - 1)).round().clamp(0, c.length - 1)].clamp(0.05, 20.0);
+}
+
+/// Where in [list] the playhead stands, the nearest within half a photo, or -1.
+int atPlayhead(List<Json> list, double photo) {
+  var (best, far) = (-1, 0.5);
+  for (final (i, p) in list.indexed) {
+    final d = (num_(p['f']) - photo).abs();
+    if (d <= far) (best, far) = (i, d);
+  }
+  return best;
+}
 
 class TimingEditor extends StatefulWidget {
   const TimingEditor(this.s, {super.key, this.at});
@@ -46,12 +64,10 @@ class _TimingEditorState extends State<TimingEditor> {
     _save(pts);
   }
 
-  void _add() {
-    final m = s.model!;
-    final f = s.status.value.photo.roundToDouble().clamp(m.from.toDouble(), (m.to - 1).toDouble());
-    final pts = points..removeWhere((p) => (num_(p['f']) - f).abs() < 0.5);
-    _save(pts..add({'f': f, 'speed': 1.0}));
-  }
+  /// The photo a new point would go to.
+  double get _here => s.status.value.photo.roundToDouble().clamp(s.model!.from.toDouble(), s.model!.to - 1.0);
+
+  void _add() => _save(points..add({'f': _here, 'speed': laneSpeed(s, _here)}));
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -79,7 +95,7 @@ class _TimingEditorState extends State<TimingEditor> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     const Text('Between points, unless set', style: TextStyle(fontSize: 13)),
-                    Choice<bool>(const {false: 'Smooth curve', true: 'Block'}, steps, (v) {
+                    Choice<bool>({false: eases['smooth']!, true: eases['block']!}, steps, (v) {
                       s.edit({
                         'speed': {'steps': v},
                       });
@@ -146,7 +162,11 @@ class _TimingEditorState extends State<TimingEditor> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        SmallButton('Add a point at the playhead', _add, icon: Icons.add),
+                        // One that is there already keeps its speed.
+                        ValueListenableBuilder(
+                          valueListenable: s.status,
+                          builder: (context, _, _) => SmallButton('Add at the playhead', atPlayhead(pts, _here) < 0 ? _add : null, icon: Icons.add),
+                        ),
                         if (pts.length > 1) SmallButton('Remove all', () => _save([]), icon: Icons.delete_outline),
                       ],
                     ),
@@ -243,16 +263,15 @@ class NumberField extends StatefulWidget {
   final bool signed;
   final ValueChanged<double> onDone;
 
-  /// What can be typed where nothing is below zero.
-  static final only = [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'))];
-
   @override
   State<NumberField> createState() => _NumberFieldState();
 }
 
 class _NumberFieldState extends State<NumberField> {
-  late final _c = TextEditingController(text: widget.value.toStringAsFixed(widget.digits));
+  late final _c = TextEditingController(text: _now);
   final _focus = FocusNode();
+  Timer? _after;
+  String get _now => widget.value.toStringAsFixed(widget.digits);
 
   /// Something was typed and not used yet.
   bool _typed = false;
@@ -269,7 +288,7 @@ class _NumberFieldState extends State<NumberField> {
   void didUpdateWidget(NumberField old) {
     super.didUpdateWidget(old);
     // Changed from elsewhere, such as a preset: show it, unless it is being typed.
-    if (old.value != widget.value && !_typed) _c.text = widget.value.toStringAsFixed(widget.digits);
+    if (old.value != widget.value && !_typed) _c.text = _now;
   }
 
   void _apply() {
@@ -277,13 +296,19 @@ class _NumberFieldState extends State<NumberField> {
     _typed = false;
     if (v != null && v.isFinite && (v - widget.value).abs() > 1e-6) {
       widget.onDone(v);
-    } else {
-      _c.text = widget.value.toStringAsFixed(widget.digits);
+      // What can't be had changes nothing, and then the field says what counts.
+      _after?.cancel();
+      _after = Timer(const Duration(milliseconds: 400), () {
+        if (!_typed && _c.text != _now) _c.text = _now;
+      });
+    } else if (!(_after?.isActive ?? false)) {
+      _c.text = _now;
     }
   }
 
   @override
   void dispose() {
+    _after?.cancel();
     _c.dispose();
     _focus.dispose();
     super.dispose();
@@ -309,6 +334,7 @@ class _NumberFieldState extends State<NumberField> {
               icon: const Icon(Icons.arrow_drop_down),
               // What is chosen wins over what was typed before.
               onSelected: (v) {
+                _after?.cancel();
                 _typed = false;
                 _c.text = v.toStringAsFixed(widget.digits);
                 _focus.unfocus();
@@ -319,6 +345,8 @@ class _NumberFieldState extends State<NumberField> {
     ),
     onChanged: (_) => _typed = true,
     onSubmitted: (_) => _apply(),
+    // On a phone a touch elsewhere would leave it open, and what was typed unused.
+    onTapOutside: (_) => _focus.unfocus(),
   );
 }
 
@@ -351,6 +379,44 @@ class _KeysEditorState extends State<KeysEditor> {
     _save(ks);
   }
 
+  /// How it gets to the next one, and how often around on the way.
+  Widget _way(int i, Json k) {
+    final now = num_(k['turns']).round();
+    final more = turnsBeside(now);
+    Widget line(Widget icon, String text, [Widget? more]) => Row(
+      children: [
+        icon,
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(text, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
+        ),
+        ?more,
+      ],
+    );
+    final way = now == 0 ? null : Icon(turnIcon(now), size: 16, color: Tone.lamp);
+    final around = switch (now.abs()) {
+      0 => '',
+      1 => ', once around',
+      final n => ', $n times around',
+    };
+    return DropdownButton<String?>(
+      isExpanded: true,
+      value: keyEases.containsKey(k['ease']) ? k['ease'] as String? : null,
+      items: [
+        for (final e in keyEases.entries) DropdownMenuItem(value: e.key, child: line(EaseIcon(e.key), e.value)),
+        for (final e in more.entries) DropdownMenuItem(value: '${e.key}', child: line(Icon(turnIcon(e.key), size: 17, color: Tone.fog), e.value)),
+      ],
+      selectedItemBuilder: (_) => [
+        for (final e in keyEases.entries) line(EaseIcon(e.key), '${e.value}$around', way),
+        for (final _ in more.keys) const SizedBox(),
+      ],
+      onChanged: (v) {
+        final turns = int.tryParse(v ?? '');
+        turns == null ? _change(i, 'ease', v) : _change(i, 'turns', turns == 0 ? null : turns);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: s,
@@ -364,7 +430,7 @@ class _KeysEditorState extends State<KeysEditor> {
       );
       return Dialog(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760, maxHeight: 640),
+          constraints: const BoxConstraints(maxWidth: 880, maxHeight: 640),
           child: Padding(
             padding: const EdgeInsets.all(22),
             child: Column(
@@ -372,12 +438,12 @@ class _KeysEditorState extends State<KeysEditor> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text('Framing keyframes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-                const Quiet('Each keyframe turns the view from where the move or the framing would look. Degrees are added to it, zoom multiplies it.'),
+                const Quiet('Each keyframe adds to the move, or to the view where there is none. Zoom multiplies it.'),
                 const SizedBox(height: 12),
                 if (ks.isEmpty) const Quiet('No keyframes yet. Turn the picture and press Add keyframe in the Framing panel.'),
                 Flexible(
                   child: _Wide(
-                    min: 700,
+                    min: 800,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -392,6 +458,7 @@ class _KeysEditorState extends State<KeysEditor> {
                                 head('Up, down', 86),
                                 head('Tilt', 78),
                                 head('Zoom', 78),
+                                head('Warmth', 78),
                                 Expanded(child: Text('To the next keyframe', style: quiet)),
                                 const SizedBox(width: 72),
                               ],
@@ -407,17 +474,19 @@ class _KeysEditorState extends State<KeysEditor> {
                                   key: ValueKey('${k['f']}-$i'),
                                   child: Row(
                                     children: [
-                                      for (final (field, w, digits, suffix, get, put) in <(String, double, int, String?, double Function(), double Function(double))>[
-                                        ('f', 70, 0, null, () => num_(k['f']) + 1, (v) => (v - 1).clamp(m.from.toDouble(), (m.to - 1).toDouble())),
-                                        ('yaw', 78, 1, '°', () => num_(k['yaw']), (v) => (v + 180) % 360 - 180),
-                                        ('pitch', 78, 1, '°', () => num_(k['pitch']), (v) => v.clamp(-720, 720)),
-                                        ('roll', 70, 1, '°', () => num_(k['roll']), (v) => v.clamp(-180, 180)),
-                                        ('zoom', 70, 2, 'x', () => math.pow(2, num_(k['zoom'])).toDouble(), (v) => math.log(v.clamp(0.1, 64)) / math.ln2),
+                                      for (final (field, name, w, digits, suffix, get, put) in <(String, String, double, int, String?, double Function(), double Function(double))>[
+                                        ('f', 'Photo', 70, 0, null, () => num_(k['f']) + 1, (v) => (v - 1).clamp(m.from.toDouble(), (m.to - 1).toDouble())),
+                                        ('yaw', 'Sideways', 78, 1, '°', () => num_(k['yaw']), (v) => (v + 180) % 360 - 180),
+                                        ('pitch', 'Up, down', 78, 1, '°', () => num_(k['pitch']), (v) => v.clamp(-720, 720)),
+                                        ('roll', 'Tilt', 70, 1, '°', () => num_(k['roll']), (v) => v.clamp(-180, 180)),
+                                        ('zoom', 'Zoom', 70, 2, 'x', () => math.pow(2, num_(k['zoom'])).toDouble(), (v) => math.log(v.clamp(0.1, 64)) / math.ln2),
+                                        // As in the Colour panel.
+                                        ('warmth', 'Warmth', 70, 0, null, () => num_(k['warmth']) * 100, (v) => v.clamp(-100, 100) / 100),
                                       ]) ...[
                                         SizedBox(
                                           width: w,
                                           child: NumberField(
-                                            label: const {'f': 'Photo', 'yaw': 'Sideways', 'pitch': 'Up, down', 'roll': 'Tilt', 'zoom': 'Zoom'}[field] ?? field,
+                                            label: name,
                                             value: get(),
                                             digits: digits,
                                             suffix: suffix,
@@ -430,26 +499,7 @@ class _KeysEditorState extends State<KeysEditor> {
                                       Expanded(
                                         child: i == ks.length - 1
                                             ? Text('Last keyframe', style: quiet)
-                                            : DropdownButton<String?>(
-                                                isExpanded: true,
-                                                value: k['ease'] as String?,
-                                                items: [
-                                                  for (final e in keyEases.entries)
-                                                    DropdownMenuItem(
-                                                      value: e.key,
-                                                      child: Row(
-                                                        children: [
-                                                          EaseIcon(e.key),
-                                                          const SizedBox(width: 8),
-                                                          Flexible(
-                                                            child: Text(e.value, style: const TextStyle(fontSize: 13), overflow: TextOverflow.ellipsis),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                ],
-                                                onChanged: (v) => _change(i, 'ease', v),
-                                              ),
+                                            : _way(i, k),
                                       ),
                                       GoButton('Go to this keyframe', () => s.seekPhoto(num_(k['f']))),
                                       ListIcon(Icons.close, 'Remove this keyframe', () => _save(keys..removeAt(i))),

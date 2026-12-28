@@ -63,7 +63,7 @@ class _PhoneSheetState extends State<PhoneSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: linked
-                ? const [Text('Press Record on the phone and move it like a camera. The move appears here as a take.')]
+                ? const [Text('Press Record on the phone and move it like a camera. The move appears here.')]
                 : _why != null
                 ? [Text(_why!)]
                 : [

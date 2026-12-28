@@ -12,6 +12,7 @@ import 'package:flutter/scheduler.dart';
 import 'controller.dart' show Phone;
 import 'device.dart';
 import 'engine.dart';
+import 'imports.dart';
 
 double num_(dynamic v, [double or = 0]) => v is num ? v.toDouble() : or;
 double log2(double v) => math.log(v) / math.ln2;
@@ -147,8 +148,15 @@ class Frames {
 }
 
 class Curves {
-  Curves(Json j) : yaw = Frames._col(j['yaw']), pitch = Frames._col(j['pitch']), fov = Frames._col(j['fov']), speed = Frames._col(j['speed']);
-  final Float32List yaw, pitch, fov, speed;
+  Curves(Json j)
+    : yaw = Frames._col(j['yaw']),
+      pitch = Frames._col(j['pitch']),
+      fov = Frames._col(j['fov']),
+      speed = Frames._col(j['speed']),
+      track = Frames._col(j['track'] ?? j['speed']);
+
+  /// The whole speed, and what the Timing lane alone makes of it.
+  final Float32List yaw, pitch, fov, speed, track;
 }
 
 /// AI pictures being made in the background.
@@ -200,6 +208,9 @@ class Session extends ChangeNotifier {
   List<Json> projects = [];
   List<Json>? sets;
 
+  /// Files the last look found that make no timelapse, by their endings.
+  Map<String, int> others = const {};
+
   /// Osmo camera clips found by the last look, each turned into photos on request.
   List<Json> clips = const [];
 
@@ -232,6 +243,7 @@ class Session extends ChangeNotifier {
 
   /// The last news about a video being turned into photos.
   final video = ValueNotifier<Json>(const {});
+  late final imports = Imports(this);
 
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
@@ -281,6 +293,7 @@ class Session extends ChangeNotifier {
       case 'sets':
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
+        others = (e['others'] as Map?)?.cast<String, int>() ?? const {};
         // A look at folders lists clips; the sets made by an import come without them.
         if (e.containsKey('clips')) {
           clips = List<Json>.from(e['clips'] as List);
@@ -338,6 +351,7 @@ class Session extends ChangeNotifier {
           selectedTake = model?.takes.lastOrNull?.id;
         }
       case 'tool':
+        helping.remove(e['name']);
         working = null;
         if (e['message'] != null) notice.value = e['message'] as String;
       case 'trouble':
@@ -349,9 +363,7 @@ class Session extends ChangeNotifier {
       case 'export':
         _exportEvent(e);
       case 'import_video':
-        video.value = e;
-        if (e['state'] == 'failed') notice.value = e['message'] as String;
-        if (e['state'] == 'done') notice.value = 'The photos are ready, under Recent.';
+        imports.heard(e);
       case 'ai':
         switch (e['state']) {
           case 'running':
@@ -602,6 +614,7 @@ class Session extends ChangeNotifier {
       return;
     }
     unsaved.value = null;
+    helping.clear();
     outlining.value = false;
     peek.value = null;
     model = null;
@@ -810,12 +823,18 @@ class Session extends ChangeNotifier {
     return f == null || i >= f.used.length || f.used[i];
   }
 
+  /// Helpers at work now. Each does one thing at a time.
+  final helping = <String>{};
+
   void tool(String name, String doing, [Json args = const {}]) {
+    // Another song may be chosen while one is read.
+    if (!helping.add(name) && args.isEmpty) return;
     working = doing;
     notifyListeners();
     if (run('tool', {'name': name, ...args}) == null) {
       // Started, or refused with a notice already shown.
       if (notice.value != null) {
+        helping.remove(name);
         working = null;
         notifyListeners();
       }

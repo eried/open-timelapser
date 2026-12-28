@@ -435,7 +435,7 @@ class _PreviewState extends State<Preview> {
                 children: [
                   Tooltip(
                     message: 'You turned away from the camera move. This makes the new view part of it${shortcut('K')}.',
-                    child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Keep as keyframe')),
+                    child: FilledButton(style: _small, onPressed: () => s.run('key_here'), child: Text(keyHere(s) ? 'Update keyframe' : 'Add keyframe')),
                   ),
                   Tooltip(
                     message: 'Drops the new view${shortcut('Esc')}. The camera goes on as it was.',
@@ -573,7 +573,7 @@ class _ArrangerState extends State<_Arranger> {
   List<Widget> _frame(String what, Rect b) {
     final r = Rect.fromLTWH(b.left * box.width, b.top * box.height, b.width * box.width, b.height * box.height).inflate(4);
     final (name, words) = switch (what) {
-      'clock' => ('Clock', 'clock'),
+      'clock' => s.model?.fx['clock'] == true ? ('Clock', 'clock') : ('Place', 'place'),
       'moon' => ('Moon', 'moon'),
       _ => ('Information', 'information'),
     };

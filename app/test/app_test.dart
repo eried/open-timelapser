@@ -167,7 +167,7 @@ void main() {
     await t.tap(find.widgetWithText(OutlinedButton, 'Import and convert'));
     await t.pumpAndSettle();
     expect(find.text('Osmo clip to 360 photos'), findsOneWidget);
-    expect(find.textContaining('1,674 photos, one every 5 s, from 2026-09-24 22:06'), findsOneWidget);
+    expect(find.textContaining('1,674 photos, one every 5 s, from 24 September 2026, 22:06'), findsOneWidget);
     // Every photo of a camera clip is a timelapse photo, so all are kept unless asked.
     expect(find.text('Makes 1,674 photos.'), findsOneWidget);
     await t.tap(find.widgetWithText(FilledButton, 'Import and convert'));
@@ -426,7 +426,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 50));
     expect((e.edit['view'] as Map)['yaw'], 0.0);
     expect(find.text('Cancel'), findsOneWidget);
-    await t.tap(find.text('Keep as keyframe'));
+    await t.tap(find.text('Add keyframe'));
     expect(e.made('key_here'), hasLength(1));
   });
 
@@ -616,7 +616,7 @@ void main() {
     await t.tap(find.text('Custom'));
     await t.pump();
     expect((e.edit['light'] as Map)['preset'], 'custom');
-    expect(t.getTopLeft(find.textContaining('1. Measure')).dy, lessThan(t.getTopLeft(find.text('Strength')).dy));
+    expect(t.getTopLeft(find.text('Measured band')).dy, lessThan(t.getTopLeft(find.text('Strength')).dy));
     await t.ensureVisible(find.text('One level'));
     await t.pump();
     await t.tap(find.text('One level'));
@@ -668,7 +668,7 @@ void main() {
     expect(((e.edit['speed'] as Map)['points'] as List)[1]['speed'], 2.5);
     await t.tap(find.text('Lane default'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Jump').last);
+    await t.tap(find.text('Stay, then jump').last);
     await t.pumpAndSettle();
     expect(((e.edit['speed'] as Map)['points'] as List)[0]['ease'], 'hold');
     await t.tap(find.text('Done'));
@@ -694,7 +694,7 @@ void main() {
     expect((e.edit['keys'] as List)[1]['yaw'], -35);
     await t.tap(find.text('Smooth curve'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Stay, then cut').last);
+    await t.tap(find.text('Stay, then jump').last);
     await t.pumpAndSettle();
     expect((e.edit['keys'] as List)[0]['ease'], 'hold');
   });
@@ -917,7 +917,7 @@ void main() {
     // In the shape of the video: 9:16 here.
     expect(e.made('gap_look').single, allOf(containsPair('at', 50), containsPair('w', 270), containsPair('h', 480)));
     final x = find.byType(GapExplorer);
-    for (final n in ['Fade', 'Motion', 'AI  (in use)']) {
+    for (final n in ['Blend', 'Motion', 'AI  (in use)']) {
       expect(find.descendant(of: x, matching: find.text(n)), findsOneWidget);
     }
     expect(find.descendant(of: x, matching: find.text('Use this')), findsNWidgets(3));

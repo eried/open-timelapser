@@ -13,7 +13,6 @@ import 'device.dart';
 import 'ease.dart';
 import 'engine.dart';
 import 'panels.dart' show PanelKind;
-import 'point_card.dart' show atPlayhead;
 import 'session.dart';
 import 'style.dart';
 import 'timing_editor.dart';

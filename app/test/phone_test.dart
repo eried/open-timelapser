@@ -166,7 +166,7 @@ void main() {
     await t.tap(find.text('Set'));
     await t.pumpAndSettle();
     expect(second()['speed'], 0.65);
-    await pick('How it gets to the next one', 'Jump');
+    await pick('How it gets to the next one', 'Stay, then jump');
     expect(second()['ease'], 'hold');
     // The photos around it are there as numbers. The same one again changes nothing.
     await press(find.byTooltip('The photo it is on'));

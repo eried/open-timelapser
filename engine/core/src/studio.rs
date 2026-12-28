@@ -703,6 +703,7 @@ impl Inner {
                 // Several projects can share one set of photos.
                 m["set"] = m["id"].take();
                 m["id"] = id.into();
+                m["folder"] = p.set.files.first().and_then(|f| f.path.parent()).map(|d| d.to_string_lossy().into_owned()).into();
                 m["first"] = first_picture(&e.path()).filter(|f| f.exists()).map(|f| f.to_string_lossy().into_owned()).into();
                 let cache = e.path().join("cache");
                 let n = p.set.files.len();
@@ -1502,9 +1503,12 @@ impl Inner {
             // One line, also where the view goes past straight behind.
             (1..n).for_each(|i| c[i].yaw = c[i - 1].yaw + short(c[i].yaw - c[i - 1].yaw));
             let col = |f: &dyn Fn(&Camera) -> f32| c.iter().map(f).collect::<Vec<_>>();
+            // The Timing lane by itself, on or off, for points that are added to it.
+            let lane = crate::project::SpeedTrack { enabled: true, ..o.history.now.speed.clone() };
             Ok(json!({
                 "yaw": col(&|c| c.yaw), "pitch": col(&|c| c.pitch), "fov": col(&|c| c.fov),
                 "speed": at.iter().map(|f| speed_at(&o.history.now, *f)).collect::<Vec<_>>(),
+                "track": at.iter().map(|f| crate::timeline::track_at(&lane, *f)).collect::<Vec<_>>(),
             }))
         })
     }

@@ -15,6 +15,7 @@ import 'device.dart';
 import 'drop.dart';
 import 'editor.dart';
 import 'engine.dart';
+import 'export_sheet.dart';
 import 'home.dart';
 import 'licences.dart';
 import 'session.dart';
@@ -72,12 +73,29 @@ void bringOver(String from, String to) {
 /// Choices kept between runs, such as the colours.
 File settingsFile() => File(p.join(libraryFolder(), 'settings.json'));
 
+/// The choices as they are written down, and taken from there again.
+Json settingsNow() => {
+  'colours': palette.value.name,
+  'bring_how': bringHow,
+  'bring_to': bringTo,
+  'export_to': exportTo,
+  'export_short': exportShort,
+  'export_fps': exportFps,
+  'export_raw': exportRaw,
+};
+void useSettings(Map<Object?, Object?> j) {
+  palette.value = Palette.values.firstWhere((v) => v.name == j['colours'], orElse: () => Palette.night);
+  if (j['bring_how'] case final String v) bringHow = v;
+  if (j['bring_to'] case final String v) bringTo = v;
+  if (j['export_to'] case final String v) exportTo = v;
+  if (j['export_short'] case final int v) exportShort = v;
+  if (j['export_fps'] case final int v) exportFps = v;
+  if (j['export_raw'] case final bool v) exportRaw = v;
+}
+
 void loadSettings() {
   try {
-    final j = jsonDecode(settingsFile().readAsStringSync()) as Map;
-    palette.value = Palette.values.firstWhere((v) => v.name == j['colours'], orElse: () => Palette.night);
-    bringHow = j['bring_how'] as String? ?? bringHow;
-    bringTo = j['bring_to'] as String? ?? bringTo;
+    useSettings(jsonDecode(settingsFile().readAsStringSync()) as Map);
   } on Object {
     // None yet.
   }
@@ -89,7 +107,7 @@ void saveSettings() {
   try {
     settingsFile()
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(jsonEncode({'colours': palette.value.name, 'bring_how': bringHow, 'bring_to': bringTo}));
+      ..writeAsStringSync(jsonEncode(settingsNow()));
   } on Object {
     // Kept for this run only.
   }

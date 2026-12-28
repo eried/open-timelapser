@@ -137,6 +137,60 @@ Future<void> showVideo(String path) => switch (Platform.operatingSystem) {
   _ => Process.run('xdg-open', [File(path).parent.path]),
 };
 
+/// The folder this system keeps videos in, wherever it was moved and whatever it is called. Null
+/// when the system does not say, or it is not there.
+String? videosFolder(Map<String, String> env, [String? system]) {
+  final at = switch (system ?? Platform.operatingSystem) {
+    'windows' => _windowsVideos(),
+    'linux' => _linuxVideos(env),
+    _ => null,
+  };
+  return at != null && Directory(at).existsSync() ? at : null;
+}
+
+/// Linux names it in the user's language: `XDG_VIDEOS_DIR="$HOME/Vídeos"`.
+String? _linuxVideos(Map<String, String> env) {
+  final home = env['HOME'];
+  if (home == null) return null;
+  final config = env['XDG_CONFIG_HOME'] ?? '';
+  try {
+    final text = File('${config.isEmpty ? '$home/.config' : config}/user-dirs.dirs').readAsStringSync();
+    final at = RegExp(r'^\s*XDG_VIDEOS_DIR="(.*)"', multiLine: true).firstMatch(text)?[1]?.replaceFirst(r'$HOME', home);
+    // The home folder itself stands for none.
+    return at == null || at.replaceFirst(RegExp(r'/+$'), '') == home ? null : at;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+String? _windowsVideos() {
+  final shell = DynamicLibrary.open('shell32.dll').lookupFunction<Int32 Function(Pointer<Uint8>, Uint32, IntPtr, Pointer<Pointer<Utf16>>), int Function(Pointer<Uint8>, int, int, Pointer<Pointer<Utf16>>)>('SHGetKnownFolderPath');
+  final free = DynamicLibrary.open('ole32.dll').lookupFunction<Void Function(Pointer<Utf16>), void Function(Pointer<Utf16>)>('CoTaskMemFree');
+  final id = calloc<Uint8>(16), out = calloc<Pointer<Utf16>>();
+  try {
+    // FOLDERID_Videos, 18989B1D-99B5-455B-841C-AB7C74E4DDFC, as it lies in memory.
+    id.asTypedList(16).setAll(0, const [0x1D, 0x9B, 0x98, 0x18, 0xB5, 0x99, 0x5B, 0x45, 0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC]);
+    final path = shell(id, 0, 0, out) == 0 ? out.value.toDartString() : null;
+    free(out.value);
+    return path;
+  } finally {
+    calloc
+      ..free(id)
+      ..free(out);
+  }
+}
+
+/// Opens a folder in the system's file manager.
+Future<void> openFolder(String path) => openVideo(Platform.isWindows ? path.replaceAll('/', r'\') : path);
+
+/// Opens a page in the browser.
+Future<void> openPage(String address) => switch (Platform.operatingSystem) {
+  'android' => _files.invokeMethod('web', address),
+  'windows' => Process.run('rundll32.exe', ['url.dll,FileProtocolHandler', address]),
+  'macos' => Process.run('open', [address]),
+  _ => Process.run('xdg-open', [address]),
+};
+
 /// What Windows' file manager is told to show a file. In one piece the space in a name would be
 /// taken for the end of it, and slashes for options.
 List<String> selectIn(String path) => ['/select,', path.replaceAll('/', r'\')];

@@ -385,7 +385,7 @@ pub struct Effects {
     pub clock_size: f32,
     pub clock_date: bool,
     pub clock_12h: bool,
-    /// Minutes added, for a camera clock in the wrong time zone.
+    /// Minutes added, for a camera clock in the wrong time zone, or years off after its battery ran out.
     pub clock_shift: i32,
     pub moon_at: Corner,
     pub moon_size: f32,
@@ -838,7 +838,7 @@ impl Project {
     /// Puts a recorded move on top of the others.
     pub fn add_take(&mut self, samples: Vec<Sample>, name: Option<String>) {
         let id = self.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-        let name = name.unwrap_or_else(|| format!("Take {id}"));
+        let name = name.unwrap_or_else(|| format!("Move {id}"));
         self.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
     }
 
@@ -940,7 +940,8 @@ impl Project {
         for xy in [&mut self.fx.clock_xy, &mut self.fx.moon_xy].into_iter().flatten() {
             *xy = [fix(xy[0], 0.0, 1.0, 0.5), fix(xy[1], 0.0, 1.0, 0.5)];
         }
-        self.fx.clock_shift = self.fx.clock_shift.clamp(-24 * 60, 24 * 60);
+        // Some forty years: a clock may have started anew.
+        self.fx.clock_shift = self.fx.clock_shift.clamp(-21_000_000, 21_000_000);
         for t in &mut self.takes {
             let j = &mut t.adjust;
             j.trim.iter_mut().for_each(|v| soft(v, 0.0, 1e6));
