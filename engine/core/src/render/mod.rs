@@ -4,16 +4,19 @@ mod pool;
 pub mod shot;
 pub mod stitch;
 
-pub use pool::{Image, Pool, Upload, Uploads};
-pub use shot::{shot, Compare, Kind, Shot, Trail};
+pub use pool::{fitting, Image, Pool, Upload, Uploads};
+pub use shot::{layers, shot, Compare, Kind, Shot, Trail};
 
 use crate::jpeg::Rgb;
+use crate::overlay::Drawn;
 use crate::project::Projection;
 use crate::rot::{apply, Span, M3, V3};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -30,7 +33,11 @@ pub struct Gpu {
 /// What the graphics card refused. Left alone, the first refusal would end the thread it came to.
 #[derive(Default)]
 struct Trouble {
-    first: Mutex<Option<String>>,
+    /// By the thread it came to: preview and export share the card, and neither may take what
+    /// the other has to hear.
+    first: Mutex<HashMap<ThreadId, String>>,
+    /// The driver was stopped or started again.
+    lost: AtomicBool,
     /// Tests want to know at once, unless they provoke it.
     calm: AtomicBool,
 }
@@ -40,8 +47,57 @@ impl Trouble {
         if cfg!(test) && !self.calm.load(Ordering::Relaxed) {
             panic!("the graphics card refused: {why}");
         }
-        self.first.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        self.first.lock().unwrap_or_else(|e| e.into_inner()).entry(std::thread::current().id()).or_insert(why);
     }
+}
+
+/// The graphics card, opened again when it was lost.
+pub struct Graphics {
+    /// See [`Gpu::card`].
+    card: i64,
+    pub name: String,
+    pub backend: wgpu::Backend,
+    now: Mutex<Option<Arc<Gpu>>>,
+}
+
+impl Graphics {
+    pub fn of(g: Arc<Gpu>) -> Arc<Graphics> {
+        Arc::new(Graphics { card: g.card(), name: g.name.clone(), backend: g.backend, now: Mutex::new(Some(g)) })
+    }
+
+    /// One that works. A lost card can be opened again only when its driver runs and everybody
+    /// has let go of what was made on it, so this tries for some seconds, as long as `go_on`.
+    pub fn get(&self, go_on: &dyn Fn() -> bool) -> Result<Arc<Gpu>> {
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = now.as_ref().filter(|g| !g.lost()) {
+            return Ok(g.clone());
+        }
+        *now = None;
+        for k in 0..30 {
+            if !go_on() {
+                break;
+            }
+            // In the end another card is better than none.
+            let any = k > 25;
+            let g = Gpu::on((self.card != 0).then_some(self.card)).or_else(|e| if any { Gpu::new() } else { Err(e) });
+            if let Some(g) = g.ok().filter(|g| any || g.name == self.name) {
+                *now = Some(g.clone());
+                return Ok(g);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        bail!(STOPPED)
+    }
+}
+
+const STOPPED: &str = "The graphics card stopped. Try again.";
+
+/// What is asked of a graphics card: what everything here was made for, and never more than it has.
+fn limits(have: &wgpu::Limits) -> wgpu::Limits {
+    let mut l = wgpu::Limits::default();
+    l.max_texture_dimension_2d = have.max_texture_dimension_2d.min(16384);
+    l.max_buffer_size = have.max_buffer_size.min(1 << 30);
+    l.or_worse_values_from(have)
 }
 
 impl Gpu {
@@ -75,12 +131,7 @@ impl Gpu {
         }
         .context("No usable graphics processor was found.")?;
         let info = adapter.get_info();
-        let have = adapter.limits();
-        let mut limits = wgpu::Limits::default();
-        limits.max_texture_dimension_2d = have.max_texture_dimension_2d.min(16384);
-        limits.max_buffer_size = have.max_buffer_size.min(1 << 30);
-        limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size.min(limits.max_storage_buffer_binding_size);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits(&adapter.limits()), ..Default::default() }))?;
         let trouble: Arc<Trouble> = Default::default();
         let t = trouble.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
@@ -90,18 +141,45 @@ impl Gpu {
             })
         }));
         let t = trouble.clone();
-        device.set_device_lost_callback(move |why, _| {
-            // Let go of on purpose, as at the end.
-            if why != wgpu::DeviceLostReason::Destroyed {
-                t.tell("The graphics card stopped. Start the app again to go on.".into());
-            }
-        });
+        device.set_device_lost_callback(move |_, _| t.lost.store(true, Ordering::Relaxed));
         Ok(Arc::new(Gpu { instance, adapter, device, queue, name: info.name, backend: info.backend, pipes: OnceLock::new(), trouble }))
     }
 
-    /// The first thing the graphics card refused since this was last asked, in plain words.
+    /// The first thing the graphics card refused this thread since it last asked, in plain words.
     pub fn trouble(&self) -> Option<String> {
-        self.trouble.first.lock().unwrap_or_else(|e| e.into_inner()).take()
+        let first = self.trouble.first.lock().unwrap_or_else(|e| e.into_inner()).remove(&std::thread::current().id());
+        if self.trouble.lost.load(Ordering::Relaxed) { Some(STOPPED.into()) } else { first }
+    }
+
+    /// Whether its driver was stopped or started again. Everything made on it is gone then, and
+    /// [`Graphics::get`] opens it anew.
+    pub fn lost(&self) -> bool {
+        // A card that is gone is only noticed when something is asked of it.
+        if !self.trouble.lost.load(Ordering::Relaxed) {
+            let _ = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        self.trouble.lost.load(Ordering::Relaxed)
+    }
+
+    /// Does something long on the card. Should that be lost meanwhile, it breaks in many ways, and
+    /// this says why.
+    pub fn during<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        match r {
+            Ok(Ok(v)) => Ok(v),
+            _ if self.lost() => bail!(STOPPED),
+            Ok(e) => e,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    }
+
+    /// As if its driver had been stopped.
+    #[cfg(test)]
+    pub fn lose(&self) {
+        self.stay_calm();
+        // It is refused while another thread writes into a buffer.
+        while std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.device.destroy())).is_err() {}
+        self.trouble.lost.store(true, Ordering::Relaxed);
     }
 
     /// From now on refusals are only noted, as they are outside tests.
@@ -248,6 +326,8 @@ const NONE: u32 = u32::MAX;
 /// Photos joined into one star trail block.
 const BLOCK: usize = 16;
 const TRAIL_SIZE: (u32, u32) = (2560, 1280);
+/// Motions kept between photos: those of a second ahead, and some more.
+const FLOWS: u32 = 40;
 
 fn span_of(s: Span, slide: [f32; 2]) -> [f32; 4] {
     match s {
@@ -282,9 +362,17 @@ fn edge_spots(s: &Shot, angle: f32) -> [[f32; 2]; 24] {
     })
 }
 
+/// There is no edge that way.
+const FAR: f32 = 1e6;
+
+/// The 48 directions in which the shader knows how far an outline reaches.
+fn ways() -> impl Iterator<Item = [f32; 2]> {
+    (0..48).map(|i| i as f32 * std::f32::consts::TAU / 48.0).map(|th| [th.cos(), th.sin()])
+}
+
 /// How far from `o` along `dir` the outline `g` is first crossed.
 fn hit(g: &[[f32; 2]], o: [f32; 2], dir: [f32; 2]) -> f32 {
-    let mut best = 1e6f32;
+    let mut best = FAR;
     for i in 0..g.len() {
         let a = g[i];
         let b = g[(i + 1) % g.len()];
@@ -445,8 +533,10 @@ pub struct Renderer {
     pub plain: bool,
     /// Trails may be drawn smaller where speed matters more. Set before the first one.
     pub trail_size: (u32, u32),
-    lut: (Option<String>, wgpu::Texture),
-    overlay: (u64, wgpu::Texture),
+    /// Which colour file, its colours, and whether it could be read.
+    lut: (Option<String>, wgpu::Texture, bool),
+    /// What is on it, the picture, and the parts of it that are not clear: left, top, width and height.
+    overlay: (u64, wgpu::Texture, Vec<[u32; 4]>),
     /// The picture of a mount patch: which file, and its width over height (0: none).
     patch: (Option<std::path::PathBuf>, wgpu::Texture, f32),
     empty: wgpu::Texture,
@@ -469,7 +559,7 @@ fn extras_of(s: &Shot) -> usize {
     if s.cleanup > 0.0 {
         e |= CLEAN;
     }
-    if matches!(s.compare.mode(), 1 | 2) {
+    if s.compare.mode() != 0 {
         e |= COMPARE;
     }
     e
@@ -492,15 +582,15 @@ impl Renderer {
         use wgpu::TextureFormat as F;
         Renderer {
             photos: Pool::new(&gpu, size, room, F::Rgba8UnormSrgb, true),
-            flows: Pool::new(&gpu, (crate::flow::FLOW_W as u32, crate::flow::FLOW_H as u32), 24, F::Rg16Float, false),
+            flows: Pool::new(&gpu, (crate::flow::FLOW_W as u32, crate::flow::FLOW_H as u32), FLOWS, F::Rg16Float, false),
             blocks: Pool::new(&gpu, (1, 1), 1, F::Rgba8UnormSrgb, false),
             trail: target(1, 1, F::Rgba8UnormSrgb),
             trail_key: 0,
             trail_size: TRAIL_SIZE,
             eager: false,
             plain: false,
-            lut: (None, lut_texture(&gpu, 2, &[0.0; 32])),
-            overlay: (0, target(1, 1, F::Rgba8Unorm)),
+            lut: (None, lut_texture(&gpu, 2, &[0.0; 32]), false),
+            overlay: (0, target(1, 1, F::Rgba8Unorm), vec![]),
             patch: (None, target(1, 1, F::Rgba8UnormSrgb), 0.0),
             empty: target(1, 1, F::Rgba8UnormSrgb),
             gpu,
@@ -523,24 +613,45 @@ impl Renderer {
     pub fn clear_flows(&mut self) {
         self.flows.clear();
     }
-
-    pub fn set_lut(&mut self, path: Option<&str>) -> Result<()> {
-        if self.lut.0.as_deref() != path {
-            let t = match path {
-                None => lut_texture(&self.gpu, 2, &[0.0; 32]),
-                Some(p) => {
-                    let b = std::fs::read(p).with_context(|| format!("The colour file {p} could not be read."))?;
-                    // Names in it may have letters from before UTF-8. The numbers don't.
-                    let (n, v) = crate::lut::parse(&String::from_utf8_lossy(&b))?;
-                    lut_texture(&self.gpu, n, &v)
-                }
-            };
-            self.lut = (path.map(str::to_string), t);
-        }
-        Ok(())
+    /// Motions that are about to be used are the last to be replaced.
+    pub fn touch_flows(&mut self, keys: &[(usize, usize)]) {
+        self.flows.touch(keys.iter().map(|k| flow_key(*k)));
     }
 
-    /// Text and other drawings on top, with colour already multiplied by alpha.
+    /// Uses the star trail and the motions another one has worked out.
+    pub fn share(&mut self, from: &Renderer) {
+        (self.trail, self.trail_key, self.flows) = (from.trail.clone(), from.trail_key, from.flows.clone());
+    }
+
+    /// Lets go of the star trail and the parts kept of it. They belong to no other timelapse, and
+    /// take half a gigabyte.
+    pub fn forget_trail(&mut self) {
+        if self.trail.width() > 1 {
+            self.trail = self.empty.clone();
+            self.trail_key = 0;
+            self.blocks = Pool::new(&self.gpu, (1, 1), 1, wgpu::TextureFormat::Rgba8UnormSrgb, false);
+        }
+    }
+
+    /// Uses this colour file from now on. One that can't be read leaves the colours as they are.
+    pub fn set_lut(&mut self, path: Option<&str>) -> Result<()> {
+        if self.lut.0.as_deref() == path {
+            return Ok(());
+        }
+        let read = |p: &str| {
+            let b = std::fs::read(p).with_context(|| format!("The colour file {p} could not be read."))?;
+            // Names in it may have letters from before UTF-8. The numbers don't.
+            crate::lut::parse(&String::from_utf8_lossy(&b))
+        };
+        let (t, r) = match path.map(read) {
+            Some(Ok((n, v))) => (lut_texture(&self.gpu, n, &v), Ok(true)),
+            Some(Err(e)) => (lut_texture(&self.gpu, 2, &[0.0; 32]), Err(e)),
+            None => (lut_texture(&self.gpu, 2, &[0.0; 32]), Ok(false)),
+        };
+        self.lut = (path.map(str::to_string), t, matches!(r, Ok(true)));
+        r.map(|_| ())
+    }
+
     /// Width over height of the patch picture, loading it when it changed. 0 when there is none
     /// or it cannot be read.
     fn patch_aspect(&mut self, p: &shot::Patch) -> f32 {
@@ -556,16 +667,31 @@ impl Renderer {
         self.patch.2
     }
 
-    pub fn set_overlay(&mut self, key: u64, make: impl FnOnce() -> (u32, u32, Vec<u8>)) {
+    /// Text and other drawings on top. `key` names them, so they are made only when they change.
+    pub fn set_overlay<D: Into<Drawn>>(&mut self, key: u64, make: impl FnOnce() -> D) {
         if self.overlay.0 == key {
             return;
         }
-        let (w, h, px) = if key == 0 { (1, 1, vec![0; 4]) } else { make() };
-        if self.overlay.1.width() != w || self.overlay.1.height() != h {
-            self.overlay.1 = self.gpu.texture(w, h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let d: Drawn = if key == 0 { (1, 1, vec![0; 4]).into() } else { make().into() };
+        if self.overlay.1.width() != d.w || self.overlay.1.height() != d.h {
+            self.overlay.1 = self.gpu.texture(d.w, d.h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+            self.overlay.2.clear();
         }
-        self.gpu.queue.write_texture(self.overlay.1.as_image_copy(), &px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None }, self.overlay.1.size());
-        self.overlay.0 = key;
+        let write = |at: [u32; 4], px: &[u8]| {
+            let mut to = self.overlay.1.as_image_copy();
+            to.origin = wgpu::Origin3d { x: at[0], y: at[1], z: 0 };
+            let size = wgpu::Extent3d { width: at[2], height: at[3], depth_or_array_layers: 1 };
+            self.gpu.queue.write_texture(to, px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(at[2] * 4), rows_per_image: None }, size);
+        };
+        let parts: Vec<[u32; 4]> = d.pieces.iter().map(|p| [p.x, p.y, p.w, p.h]).collect();
+        // What was there before goes, unless the same place is drawn on anyway.
+        for old in self.overlay.2.iter().filter(|o| !parts.contains(o)) {
+            write(*old, &vec![0; (old[2] * old[3] * 4) as usize]);
+        }
+        for (at, p) in parts.iter().zip(&d.pieces) {
+            write(*at, &p.px);
+        }
+        (self.overlay.0, self.overlay.2) = (key, parts);
     }
 
     /// Photos this trail still has to be drawn from.
@@ -573,7 +699,7 @@ impl Renderer {
         if self.trail_key == t.key {
             return vec![];
         }
-        let done = |c: &[shot::TrailFrame]| c.len() >= t.block_len(c[0].index / BLOCK) && self.blocks.has(shot::hash(&c));
+        let done = |c: &[shot::TrailFrame]| c.len() >= t.block_len(c[0].index / BLOCK) && self.blocks.has(t.block_key(c));
         t.frames.chunk_by(|a, b| a.index / BLOCK == b.index / BLOCK).filter(|c| !done(c)).flatten().map(|f| f.index).collect()
     }
 
@@ -613,7 +739,7 @@ impl Renderer {
             // A block holds its photos faded as seen from its newest one, so it is kept while the
             // trail moves on; laying it fades it further by its age. Fading by powers lets this add up exactly.
             let newest = c.last().unwrap().index;
-            let key = shot::hash(&(&c, t.fade, t.filter));
+            let key = t.block_key(c);
             if !self.blocks.has(key) {
                 let ids: Vec<usize> = c.iter().map(|f| f.index).collect();
                 small.load(&self.gpu, &ids, get);
@@ -655,7 +781,9 @@ impl Renderer {
     fn lay_on(&self, to: &wgpu::TextureView, l: &[GpuLayer], from: &Pool, filter: Option<[f32; 3]>, span: Span, clear: bool) {
         let mut p = Params::zeroed();
         p.size = [self.trail_size.0 as f32, self.trail_size.1 as f32, 1.0, 1.0];
-        p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2], 1.0]);
+        // The ring is measured on a trail picture of the usual size.
+        let ring = self.trail_size.0 as f32 / TRAIL_SIZE.0 as f32;
+        p.fx0 = filter.map_or([0.0; 4], |f| [f[0], f[1], f[2] * ring, 1.0]);
         p.mode[1] = l.len() as u32;
         p.span = span_of(span, [0.0; 2]);
         // The trail picture is the target here, so a blank stands in for it.
@@ -742,7 +870,7 @@ impl Renderer {
             size: [w as f32, h as f32, ext[0], ext[1]],
             mode: [s.projection as u32, l.len() as u32, s.compare.mode(), 0],
             look0: [s.look.exposure, s.look.contrast, s.look.saturation, s.look.shadows],
-            look1: [s.look.warmth, s.look.tint, if self.lut.0.is_some() { s.look.lut_amount } else { 0.0 }, lut_size],
+            look1: [s.look.warmth, s.look.tint, if self.lut.2 { s.look.lut_amount } else { 0.0 }, lut_size],
             fx0: [s.cover.to_radians(), (s.trail.is_some() && self.trail_key != 0) as u32 as f32, s.cleanup, s.passing],
             fx1: { let mut v = s.compare.values(); v[3] = s.cover_shape[0]; v },
             fx2: [s.cover_shape[1].to_radians(), s.cover_shape[2], s.cover_shape[3].to_radians(), s.cover_shape[4].to_radians()],
@@ -755,9 +883,8 @@ impl Renderer {
         };
         let mut p = p;
         if let Some((g, mid, side)) = s.outline_ground() {
-            for i in 0..48 {
-                let th = i as f32 * std::f32::consts::TAU / 48.0;
-                p.rim[i / 4][i % 4] = hit(&g, mid, [th.cos(), th.sin()]);
+            for (i, d) in ways().enumerate() {
+                p.rim[i / 4][i % 4] = hit(&g, mid, d);
             }
             p.fx5 = [g.len() as f32, mid[0], mid[1], 0.0];
             // The settings' shape is set aside: round, as wide as fits, not tipped.

@@ -2,7 +2,20 @@
 
 use super::{pass, small_bind, Gpu};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+
+/// How to keep whole photos: how large, and how many. Pictures are made of `need` of them, and
+/// some more are kept, up to `most`, so going back a photo is quick. They are made smaller when
+/// one side is longer than the card takes (`longest`) or those needed don't fit into `bytes`.
+pub fn fitting(longest: u32, photo: (u32, u32), need: u32, most: u32, bytes: u64) -> ((u32, u32), u32) {
+    // Four bytes for each pixel, and a third more for the smaller copies.
+    let one = |s: (u32, u32)| s.0 as u64 * s.1 as u64 * 16 / 3;
+    let need = need.max(1);
+    let k = (longest as f64 / photo.0.max(photo.1) as f64).min((bytes as f64 / (need as u64 * one(photo)).max(1) as f64).sqrt());
+    let side = |v: u32| ((v as f64 * k) as u32).max(1);
+    let size = if k < 1.0 { (side(photo.0), side(photo.1)) } else { photo };
+    (size, ((bytes / one(size).max(1)) as u32).clamp(need, most.max(need)))
+}
 
 /// One picture as RGBA bytes.
 pub struct Image {
@@ -18,7 +31,7 @@ pub struct Upload {
     pub h: u32,
     buf: wgpu::Buffer,
     row: u32,
-    home: Arc<Uploads>,
+    home: Weak<Uploads>,
 }
 
 /// Buffers that go round between the decoders and the GPU. Making a new 70 MB buffer for
@@ -38,29 +51,37 @@ impl Uploads {
             g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE, mapped_at_creation: true })
         });
         {
-            let mut m = buf.get_mapped_range_mut(..)?;
+            let mut m = match buf.get_mapped_range_mut(..) {
+                Ok(m) => m,
+                Err(e) => anyhow::bail!(g.trouble().unwrap_or(e.to_string())),
+            };
             for (y, line) in i.px.chunks_exact(i.w as usize * 4).enumerate() {
                 let at = y * row as usize;
                 m.slice(at..at + line.len()).copy_from_slice(line);
             }
         }
         buf.unmap();
-        Ok(Upload { w: i.w, h: i.h, buf, row, home: self.clone() })
+        Ok(Upload { w: i.w, h: i.h, buf, row, home: Arc::downgrade(self) })
     }
 }
 
 impl Drop for Upload {
-    /// Goes back into the round as soon as the GPU is done reading.
+    /// Goes back into the round as soon as the GPU is done reading, if there is still one.
     fn drop(&mut self) {
+        if self.home.strong_count() == 0 {
+            return;
+        }
         let (b, home) = (self.buf.clone(), self.home.clone());
         self.buf.map_async(wgpu::MapMode::Write, .., move |r| {
-            if r.is_ok() {
+            if let (Ok(()), Some(home)) = (r, home.upgrade()) {
                 home.0.lock().unwrap().push(b);
             }
         });
     }
 }
 
+/// Copies share the pictures, and count on their own which are here.
+#[derive(Clone)]
 pub struct Pool {
     tex: wgpu::Texture,
     view: wgpu::TextureView,

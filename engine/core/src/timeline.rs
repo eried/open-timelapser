@@ -94,6 +94,8 @@ pub struct Timeline {
     /// distance 1. The view stays inside, so no edge comes into the picture.
     room: [f32; 4],
     aspect: f32,
+    /// For plain photos: how far they are turned to be straight, in degrees.
+    lean: f32,
 }
 
 struct Segment {
@@ -224,6 +226,7 @@ impl Timeline {
             span: p.set.span(),
             room: [0.0; 4],
             aspect: p.view.aspect,
+            lean: p.view.level_roll,
         };
         t.room = t.shared(from, to);
         t.decide_turns();
@@ -531,19 +534,24 @@ impl Timeline {
         }
         let [left, right, bottom, top] = self.room;
         let e = crate::render::extents(crate::project::Projection::Flat, c.fov, self.aspect);
-        let (s, k) = (c.roll.to_radians().sin().abs(), c.roll.to_radians().cos().abs());
+        let turned = (c.roll - self.lean).to_radians();
+        let (s, k) = (turned.sin().abs(), turned.cos().abs());
         let (w, h) = (e[0] * k + e[1] * s, e[0] * s + e[1] * k);
         let z = 1f32.min((right - left) * 0.5 / w).min((top - bottom) * 0.5 / h);
         if z < 1.0 {
             c.fov = (e[0].max(e[1]) * z).atan().to_degrees() * 2.0;
         }
-        let keep = |deg: f32, lo: f32, hi: f32, half: f32| {
-            let at = deg.clamp(-85.0, 85.0).to_radians().tan();
+        let keep = |at: f32, lo: f32, hi: f32, half: f32| {
             let (lo, hi) = (lo + half, hi - half);
-            (if lo > hi { (lo + hi) * 0.5 } else { at.clamp(lo, hi) }).atan().to_degrees()
+            if lo > hi { (lo + hi) * 0.5 } else { at.clamp(lo, hi) }
         };
-        c.yaw = keep((c.yaw + 180.0).rem_euclid(360.0) - 180.0, left, right, w * z);
-        c.pitch = keep(c.pitch, bottom, top, h * z);
+        // Directions follow the straightened horizon, the room the sides of the photo.
+        let (ls, lk) = self.lean.to_radians().sin_cos();
+        let at = |deg: f32| deg.clamp(-85.0, 85.0).to_radians().tan();
+        let (x, y) = (at((c.yaw + 180.0).rem_euclid(360.0) - 180.0), at(c.pitch));
+        let (x, y) = (keep(x * lk - y * ls, left, right, w * z), keep(x * ls + y * lk, bottom, top, h * z));
+        c.yaw = (x * lk + y * ls).atan().to_degrees();
+        c.pitch = (y * lk - x * ls).atan().to_degrees();
         c
     }
 
@@ -1212,6 +1220,29 @@ pub(crate) mod tests {
         (p.takes[0].join, p.takes[0].strength) = (Join::Mix, 0.25);
         let t = Timeline::build(&p, &a).unwrap();
         assert!((t.camera(50.0).yaw - 10.0).abs() < 0.01 && t.camera(5.0).yaw.abs() < 0.01);
+    }
+
+    #[test]
+    fn a_flat_photo_that_is_straightened_shows_none_of_its_corners() {
+        use crate::rot::{apply, view};
+        let (mut p, a) = project(5);
+        let set = Arc::make_mut(&mut p.set);
+        (set.is_360, set.fov) = (false, 60.0);
+        set.files.iter_mut().for_each(|f| (f.width, f.height) = (4000, 3000));
+        let Span::Window { x, y } = p.set.span() else { panic!("a flat photo") };
+        p.view = View { aspect: 4.0 / 3.0, pitch: 0.0, fov: 60.0, ..Default::default() };
+        assert!((Timeline::build(&p, &a).unwrap().camera(2.0).fov - 60.0).abs() < 1e-3);
+        for (lean, yaw, pitch, fov) in [(3.0, 0.0, 0.0, 60.0), (-3.0, 0.0, 0.0, 60.0), (8.0, 80.0, 0.0, 30.0), (8.0, -20.0, 60.0, 40.0), (-8.0, 20.0, -60.0, 20.0)] {
+            (p.view.level_roll, p.view.yaw, p.view.pitch, p.view.fov) = (lean, yaw, pitch, fov);
+            let c = Timeline::build(&p, &a).unwrap().camera(2.0);
+            assert!(fov < 60.0 || c.fov < 57.0 && c.fov > 45.0, "{lean}: {}", c.fov);
+            let e = crate::render::extents(Projection::Flat, c.fov, p.view.aspect);
+            for (sx, sy) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let q = apply(&view(0.0, 0.0, c.roll), [sx * e[0], sy * e[1], 1.0]);
+                let d = apply(&Pose::new(0.0, 0.0, lean).mat(), [q[0] + c.yaw.to_radians().tan(), q[1] + c.pitch.to_radians().tan(), 1.0]);
+                assert!(d[0].abs() < x + 1e-3 && d[1].abs() < y + 1e-3, "{lean} {yaw} {pitch}: a corner at {d:?} of {x} {y}");
+            }
+        }
     }
 
     #[test]

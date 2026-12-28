@@ -952,7 +952,7 @@ impl Project {
         self.fx.passing_sensitivity = fix(self.fx.passing_sensitivity, 0.0, 1.0, 0.5);
         self.fx.denoise = self.fx.denoise.min(6);
         self.fx.mount_colour = self.fx.mount_colour.map(|c| fix(c, 0.0, 1.0, 0.12));
-        self.fx.mount_outline.truncate(16);
+        self.fx.mount_outline.truncate(64);
         for p in &mut self.fx.mount_outline {
             *p = [fix(p[0], -360.0, 360.0, 0.0), fix(p[1], 0.0, 170.0, 20.0)];
         }

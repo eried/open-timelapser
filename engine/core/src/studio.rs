@@ -99,7 +99,7 @@ pub struct Studio(Arc<Inner>);
 
 struct Inner {
     root: PathBuf,
-    gpu: Arc<Gpu>,
+    graphics: Arc<crate::render::Graphics>,
     viewer: Viewer,
     emit: Emit,
     sets: Mutex<Vec<SetInfo>>,
@@ -177,6 +177,10 @@ impl Studio {
     pub fn new(root: PathBuf, near: Arc<Gpu>, gpu: Arc<Gpu>, out: Box<dyn Output>, photo: (u32, u32), room: u32, emit: Emit) -> Studio {
         let late: Arc<Mutex<std::sync::Weak<Inner>>> = Default::default();
         let (l, e) = (late.clone(), emit.clone());
+        // The same card is opened again together.
+        let one = Arc::ptr_eq(&near, &gpu);
+        let graphics = crate::render::Graphics::of(gpu);
+        let near = if one { graphics.clone() } else { crate::render::Graphics::of(near) };
         let viewer = Viewer::new(near, out, photo, room, move |n| match n {
             Note::Farewell => e(json!({"event": "projects"})),
             Note::Trouble(m) => e(json!({"event": "trouble", "message": m})),
@@ -194,7 +198,7 @@ impl Studio {
         let maker = crate::ai::tool().map(|t| crate::ai::rife(t, &root));
         let i = Arc::new(Inner {
             root,
-            gpu,
+            graphics,
             viewer,
             emit,
             sets: Default::default(),
@@ -234,6 +238,19 @@ impl Studio {
 
     pub fn viewer(&self) -> &Viewer {
         &self.0.viewer
+    }
+
+    /// Asks all that takes long to end, because the app is closing. Commands that wait for it come
+    /// back soon after.
+    pub fn hush(&self) {
+        let i = &self.0;
+        i.quit.store(true, Ordering::Relaxed);
+        i.ai.lock().unwrap_or_else(|e| e.into_inner()).stop.store(true, Ordering::Relaxed);
+        for work in [&i.export, &i.importing] {
+            if let Some(stop) = work.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Uses this in-betweener instead of the one found at start, or none.
@@ -294,7 +311,7 @@ impl Inner {
                 return Ok(json!({"clock": c, "moon": m, "info": i}));
             }
             "fonts" => return Ok(json!(crate::overlay::fonts().into_iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>())),
-            "info" => return Ok(json!({"gpu": self.gpu.name, "backend": format!("{:?}", self.gpu.backend), "root": self.root})),
+            "info" => return Ok(json!({"gpu": self.graphics.name, "backend": format!("{:?}", self.graphics.backend), "root": self.root})),
             "scan" => {
                 let dirs: Vec<PathBuf> = arg(v, "folders")?;
                 self.strips.lock().unwrap().0.clear();
@@ -332,7 +349,7 @@ impl Inner {
                         }
                     };
                     let r = if crate::osv::is_clip(&path) {
-                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu.clone(), &stop, &mut progress))
+                        crate::osv::MfSource::open(&path).and_then(|mut src| crate::osv::to_photos(&mut src, every, crate::osv::OUT, &photos, &me.root.join("lenses"), me.gpu()?, &stop, &mut progress))
                     } else {
                         crate::video_in::to_photos(&path, every, &photos, &stop, &mut progress)
                     };
@@ -562,6 +579,13 @@ impl Inner {
     }
     fn emit(&self, v: Value) {
         (self.emit)(v)
+    }
+    /// The graphics card for long work. After it was lost, the preview has to let go of it too.
+    fn gpu(&self) -> Result<Arc<Gpu>> {
+        self.graphics.get(&|| {
+            self.viewer.redraw();
+            !self.quit.load(Ordering::Relaxed)
+        })
     }
 
     /// Runs long work on a thread of its own. Should it crash, `crashed` tidies up after it, so
@@ -1426,12 +1450,13 @@ impl Inner {
                 let begun = Instant::now();
                 let mut told = begun;
                 let job = export::Job { project: &p, analysis: &a, cache: &cache, preset, size, out: &out, ai: me.maker.lock().unwrap().is_some() };
-                let r = export::run(&me.gpu, &job, &stop, &mut |n, total| {
+                let mut on = |n: u64, total: u64| {
                     if told.elapsed() > Duration::from_millis(100) || n == total {
                         told = Instant::now();
                         tell("running", json!({"done": n, "total": total, "left": begun.elapsed().as_secs_f64() / n as f64 * (total - n) as f64}));
                     }
-                });
+                };
+                let r = me.gpu().and_then(|g| g.during(|| export::run(&g, &job, &stop, &mut on)));
                 match r {
                     Ok(r) => tell("done", json!({"report": r})),
                     Err(_) if stop.load(Ordering::Relaxed) => {
@@ -1486,6 +1511,12 @@ impl Inner {
         }
     }
 
+    /// An error once the app is closing.
+    fn go_on(&self) -> Result<()> {
+        anyhow::ensure!(!self.quit.load(Ordering::Relaxed), "The app is closing.");
+        Ok(())
+    }
+
     /// One gap seen each way it can be filled, `k` of the way across it. Changes nothing.
     fn gap_look(&self, v: &Value) -> Result<Value> {
         let (at, k, w, h): (usize, f32, u32, u32) = (arg(v, "at")?, arg(v, "k")?, arg(v, "w")?, arg(v, "h")?);
@@ -1502,8 +1533,10 @@ impl Inner {
         let maker = self.maker.lock().unwrap().clone();
         let mut files = Map::new();
         let mut problem = None;
+        let gpu = self.gpu()?;
         use crate::project::GapChoice as G;
         for (name, how) in [("blend", G::Blend), ("motion", G::Motion), ("ai", G::Ai)] {
+            self.go_on()?;
             p.gaps.insert(at as u32, how);
             if how == G::Ai {
                 let Some(maker) = &maker else { continue };
@@ -1515,7 +1548,15 @@ impl Inner {
                     if self.ai.lock().unwrap().failed.contains(&id) {
                         bail!("It did not work before.");
                     }
-                    let _one = self.making.lock().unwrap();
+                    // Waits for a picture being made in the background, but not past the end of the app.
+                    let _one = loop {
+                        match self.making.try_lock() {
+                            Ok(g) => break g,
+                            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                            Err(_) => self.go_on()?,
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    };
                     if crate::ai::ready_in(&cache)(id) { Ok(()) } else { crate::ai::make(maker, &cache, &p.set, id, &self.quit) }
                 });
                 if let Err(e) = r {
@@ -1526,7 +1567,7 @@ impl Inner {
                 // If the gap already uses AI, the preview shows them too.
                 let _ = self.refresh(false);
             }
-            let pic = export::still(&self.gpu, &p, &a, &cache, f, size)?;
+            let pic = export::still(&gpu, &p, &a, &cache, f, size)?;
             let file = cache.join(format!("gap-{name}-{:x}.jpg", crate::render::shot::hash(&(at, k.to_bits(), size, name, std::time::SystemTime::now()))));
             if let Ok(d) = std::fs::read_dir(&cache) {
                 for e in d.flatten() {
@@ -1589,13 +1630,13 @@ impl Inner {
                 let key = crate::render::shot::hash(&(&cache, section, &tl.used, &tl.poses));
                 let mut g = self.dome.lock().unwrap();
                 if g.as_ref().is_none_or(|(k, _)| *k != key) {
-                    *g = Some((key, Arc::new(tools::sky_dome(&cache, &tl, section)?)));
+                    *g = Some((key, Arc::new(tools::sky_dome(&cache, &tl, section, &self.quit)?)));
                 }
                 let d = g.as_ref().unwrap().1.clone();
                 drop(g);
                 tools::sky_from(&d, at)
             }
-            "slice" => tools::time_slice(&cache, &tl, section, at)?,
+            "slice" => tools::time_slice(&cache, &tl, section, at, &self.quit)?,
             _ => bail!("unknown picture {kind}"),
         };
         let f = cache.join(format!("{kind}-{:x}.jpg", crate::render::shot::hash(&(at.to_bits(), section, &tl.used, &tl.poses))));

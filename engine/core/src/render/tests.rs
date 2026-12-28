@@ -367,6 +367,11 @@ fn lights(w: u32, h: u32, i: usize, ls: &[(usize, usize, usize, usize, u8)]) -> 
 
 /// The picture at photo `t` with these effects, from photos drawn by `photo`.
 fn trail_at(n: usize, fx: Effects, t: f64, photo: impl Fn(usize) -> Image + Sync + Send + Clone + 'static) -> Rgb {
+    trail_sized(TRAIL_SIZE, n, fx, t, photo)
+}
+
+/// The same with the trail picture made at another size, as on a phone.
+fn trail_sized(size: (u32, u32), n: usize, fx: Effects, t: f64, photo: impl Fn(usize) -> Image + Sync + Send + Clone + 'static) -> Rgb {
     let (w, h) = (2560u32, 1280u32);
     let get = move |ids: &[usize]| ids.iter().map(|&i| (i, photo(i))).collect::<Vec<_>>();
     let (mut p, a) = star_set(n);
@@ -377,6 +382,7 @@ fn trail_at(n: usize, fx: Effects, t: f64, photo: impl Fn(usize) -> Image + Sync
     let tl = Timeline::build(&p, &a).unwrap();
     let g = gpu();
     let mut r = Renderer::new(g.clone(), (w, h), 4);
+    r.trail_size = size;
     let mut small = Pool::new(&g, (w, h), 20, wgpu::TextureFormat::Rgba8UnormSrgb, true);
     let s = shot(&p, &tl, &a, t, None, Compare::Off);
     r.photos.load(&g, &s.frames(), &get);
@@ -598,6 +604,339 @@ fn a_drawn_outline_covers_what_is_inside_it_only() {
     s.outline = vec![[0.0, 20.0], [90.0, 20.0]];
     let o = draw(&mut r, &s, 1024, 512);
     assert!(at(&o, 512, 508)[0] > 200, "{:?}", at(&o, 512, 508));
+}
+
+#[test]
+fn before_shows_the_photo_as_the_camera_took_it() {
+    // Grey, with a bright line at the height of the camera and a white mount.
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    let mut px = flat(1024, 512, [90, 80, 70]);
+    px[1024 * 4 * 250..1024 * 4 * 262].fill(200);
+    px[1024 * 4 * 480..].fill(255);
+    r.photos.put(&gpu(), 0, &px, &[]);
+    let mut s = plain(vec![base(0, 1.0, Kind::Base), base(0, 1.0, Kind::Other)]);
+    s.look.exposure = 1.0;
+    s.level = Pose::new(0.0, 0.0, 20.0).mat();
+    s.cover = 14.0;
+    s.compare = Compare::Before { at: 0.5, down: false };
+    // Words lie over the finished picture only.
+    r.set_overlay(9, || (1024, 512, (0..1024 * 512).flat_map(|i| if i / 1024 < 20 { [255u8; 4] } else { [0; 4] }).collect::<Vec<u8>>()));
+    let o = draw(&mut r, &s, 1024, 512);
+    let photo = |x: usize, y: usize| [px[(y * 1024 + x) * 4], px[(y * 1024 + x) * 4 + 1], px[(y * 1024 + x) * 4 + 2]];
+    for (x, y) in [(600, 100), (900, 100), (600, 256), (768, 256), (1000, 256), (700, 508), (900, 500), (800, 8)] {
+        assert!(near(at(&o, x, y), photo(x, y), 2), "{x},{y}: {:?} and not {:?}", at(&o, x, y), photo(x, y));
+    }
+    // Shown whole, there is no line at its side.
+    s.compare = Compare::Before { at: 0.0, down: false };
+    let all = draw(&mut r, &s, 1024, 512);
+    assert!((0..1024).step_by(100).all(|x| near(at(&all, x, 100), [90, 80, 70], 2)), "{:?}", at(&all, 0, 100));
+    // After: brighter, level, the mount gone, words on it.
+    assert!(at(&o, 200, 100)[0] > 115 && at(&o, 256, 256)[0] < 200 && at(&o, 200, 508)[0] < 200 && at(&o, 300, 8)[1] > 250, "{:?} {:?} {:?}", at(&o, 200, 100), at(&o, 256, 256), at(&o, 200, 508));
+}
+
+#[test]
+fn finished_parts_of_a_star_trail_are_not_asked_for_again() {
+    let (mut p, a) = star_set(48);
+    p.blend = Blend::Hold;
+    p.pace = Pace::Rate(1.0);
+    p.fx = Effects { star_trails: 40, ..Default::default() };
+    let tl = Timeline::build(&p, &a).unwrap();
+    let g = gpu();
+    let (w, h) = (256, 128);
+    let get = move |ids: &[usize]| ids.iter().map(|&i| (i, Image { w, h, px: flat(w, h, [9; 3]) })).collect::<Vec<_>>();
+    let mut r = Renderer::new(g.clone(), (w, h), 4);
+    r.trail_size = (w, h);
+    let mut small = Pool::new(&g, (w, h), 20, wgpu::TextureFormat::Rgba8UnormSrgb, true);
+    let trail = |t: f64| shot(&p, &tl, &a, t, None, Compare::Off).trail.unwrap();
+    r.draw_trail(&trail(44.5), &mut small, &get);
+    assert!(r.trail_needs(&trail(44.5)).is_empty());
+    // Photos 16 to 31 are laid together already.
+    assert_eq!(r.trail_needs(&trail(45.5)), (6..16).chain(32..46).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_sky_straight_up_is_as_sharp_as_around_it() {
+    if gpu().name.contains("llvmpipe") {
+        return eprintln!("the processor draws all that is stretched more coarsely");
+    }
+    // Rings around straight up, two rows of the photo bright and two dark.
+    let (w, h) = (2048usize, 1024usize);
+    let mut r = Renderer::new(gpu(), (w as u32, h as u32), 1);
+    let px: Vec<u8> = (0..w * h).flat_map(|i| if i / w / 2 % 2 == 0 { [210, 210, 210, 255] } else { [30, 30, 30, 255] }).collect();
+    r.photos.put(&gpu(), 0, &px, &[]);
+    for (roll, projection) in [(0.0, Projection::Flat), (30.0, Projection::Flat), (0.0, Projection::Wide)] {
+        let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+        // About one photo row to one pixel in the middle.
+        (s.projection, s.fov, s.view) = (projection, 80.0, view(0.0, 90.0, roll));
+        let n = 640usize;
+        let o = draw(&mut r, &s, n as u32, n as u32);
+        let e = extents(projection, 80.0, 1.0)[0];
+        // How far apart light and dark are, between two distances from straight up.
+        let contrast = |from: f32, to: f32| {
+            let (mut sum, mut sq, mut k) = (0.0f32, 0.0f32, 0.0f32);
+            for y in 0..n {
+                for x in 0..n {
+                    let (a, b) = (((x as f32 + 0.5) / n as f32 * 2.0 - 1.0) * e, (1.0 - (y as f32 + 0.5) / n as f32 * 2.0) * e);
+                    let far = (a * a + b * b).sqrt();
+                    let deg = if projection == Projection::Flat { far.atan() } else { 2.0 * far.atan() }.to_degrees();
+                    if (from..to).contains(&deg) {
+                        let v = at(&o, x, y)[0] as f32;
+                        (sum, sq, k) = (sum + v, sq + v * v, k + 1.0);
+                    }
+                }
+            }
+            (sq / k - (sum / k).powi(2)).max(0.0).sqrt()
+        };
+        let (middle, around) = (contrast(0.7, 3.0), contrast(12.0, 16.0));
+        assert!(around > 30.0 && middle > around * 0.7, "{projection:?} {roll}: {middle:.1} straight up, {around:.1} around it");
+    }
+}
+
+#[test]
+fn an_outline_that_bends_inwards_leaves_the_sky_alone() {
+    let mut r = Renderer::new(gpu(), (1024, 512), 1);
+    r.photos.put(&gpu(), 0, &flat(1024, 512, [90, 80, 70]), &[]);
+    let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+    s.cover_shape = [1.0, 0.0, 2.0, 0.0, 0.0];
+    let corners: [&[[f32; 2]]; 2] = [
+        // The bonnet of a car and its mirror, as an L.
+        &[[-10.0, 45.0], [10.0, 45.0], [20.0, 12.0], [80.0, 40.0], [100.0, 40.0], [180.0, 8.0]],
+        // A box whose last two corners were clicked the wrong way round.
+        &[[-40.0, 30.0], [40.0, 35.0], [-140.0, 30.0], [150.0, 42.0]],
+    ];
+    for c in corners {
+        s.outline = c.to_vec();
+        let o = draw(&mut r, &s, 1024, 512);
+        let gone: Vec<usize> = (0..1024).step_by(8).filter(|x| !near(at(&o, *x, 85), [90, 80, 70], 3)).collect();
+        assert!(gone.is_empty(), "60 degrees up nothing is covered: {} of 128 are, for {c:?}", gone.len());
+        // What was clicked is.
+        assert!(c.iter().all(|p| {
+            let (x, y) = ((p[0] / 360.0 + 0.5).rem_euclid(1.0) * 1024.0, (1.0 - p[1] * 0.5 / 180.0) * 512.0);
+            at(&o, x as usize % 1024, (y as usize).min(511))[0] < 60
+        }), "{c:?}");
+    }
+}
+
+#[test]
+fn the_size_of_stars_that_trail_is_the_same_on_a_phone() {
+    // A star, and a glow a little larger than the size asked for, both moving.
+    let ls = [(300, 30, 300, 2, 250), (300, 40, 500, 6, 200)];
+    let photo = move |i: usize| lights(2560, 1280, i, &ls);
+    let fx = Effects { star_trails: 30, trail_size: 0.2, ..Default::default() };
+    for size in [(2560, 1280), (1280, 640)] {
+        let o = trail_sized(size, 30, fx.clone(), 25.5, photo);
+        assert!(at(&o, 300 + 20 * 30, 300)[0] > 100, "{size:?}: star {:?}", at(&o, 900, 300));
+        assert!(at(&o, 300 + 18 * 40, 500)[0] < 40, "{size:?}: glow {:?}", at(&o, 1020, 500));
+    }
+}
+
+#[test]
+fn noise_is_lowered_as_much_in_a_large_video_as_in_the_preview() {
+    let mut r = Renderer::new(gpu(), (2048, 1024), 8);
+    for i in 0..7u32 {
+        let noisy = frame_of(2048, 1024, i + 1, 24.0);
+        r.photos.put(&gpu(), i as u64, &noisy, &[]);
+    }
+    let mut s = plain((0..7).filter(|i| *i != 3).map(|i| base(i, 1.0, Kind::Clean)).chain([base(3, 1.0, Kind::Base)]).collect());
+    (s.projection, s.fov) = (Projection::Flat, 80.0);
+    let grain = |o: &Rgb| {
+        let v: Vec<f64> = o.px.chunks_exact(3).map(|c| c[1] as f64).collect();
+        let m = v.iter().sum::<f64>() / v.len() as f64;
+        (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    };
+    // The share of the grain that is left.
+    let mut left = |w: u32, h: u32| {
+        s.cleanup = 0.0;
+        let raw = grain(&draw(&mut r, &s, w, h));
+        s.cleanup = 0.25;
+        grain(&draw(&mut r, &s, w, h)) / raw
+    };
+    let (small, large) = (left(480, 270), left(1920, 1080));
+    assert!((small - large).abs() < 0.1, "{small:.2} is left in the preview, {large:.2} in the video");
+}
+
+/// An even dark sky with this much noise.
+fn frame_of(w: u32, h: u32, seed: u32, noise: f32) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(2_654_435_769);
+    (0..w * h)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let v = (40.0 + ((x >> 8 & 0xffff) as f32 / 65535.0 * 2.0 - 1.0) * noise).clamp(0.0, 255.0) as u8;
+            [v, v, v, 255]
+        })
+        .collect()
+}
+
+#[test]
+fn a_colour_file_that_is_gone_leaves_the_colours_as_they_are() {
+    let d = tempfile::tempdir().unwrap();
+    let red = d.path().join("red.cube");
+    std::fs::write(&red, format!("LUT_3D_SIZE 2\n{}", "1 0 0\n".repeat(8))).unwrap();
+    let mut r = Renderer::new(gpu(), (256, 128), 1);
+    r.photos.put(&gpu(), 0, &flat(256, 128, [100, 110, 120]), &[]);
+    let mut s = plain(vec![base(0, 1.0, Kind::Base)]);
+    s.look.lut_amount = 1.0;
+    let without = draw(&mut r, &s, 64, 32);
+    r.set_lut(red.to_str()).unwrap();
+    assert!(near(at(&draw(&mut r, &s, 64, 32), 9, 9), [255, 0, 0], 1));
+    // Another project's file, on a drive that is not there.
+    assert!(r.set_lut(d.path().join("gone.cube").to_str()).is_err());
+    assert_eq!(draw(&mut r, &s, 64, 32).px, without.px);
+    // Chosen again, the first one works again.
+    r.set_lut(red.to_str()).unwrap();
+    assert!(near(at(&draw(&mut r, &s, 64, 32), 9, 9), [255, 0, 0], 1));
+}
+
+#[test]
+fn words_that_move_or_go_leave_nothing_behind() {
+    use crate::overlay::{draw as over, key, Facts};
+    use crate::project::Corner;
+    let photo = |r: &mut Renderer| r.photos.put(&gpu(), 0, &flat(256, 128, [90, 80, 70]), &[]);
+    let (w, h) = (400, 300);
+    let set = |r: &mut Renderer, fx: &Effects, t: i64| {
+        let f = Facts::from(t);
+        r.set_overlay(key(fx, &f, w, h), || over(fx, &f, w, h));
+    };
+    let mut r = Renderer::new(gpu(), (256, 128), 1);
+    photo(&mut r);
+    let s = plain(vec![base(0, 1.0, Kind::Base)]);
+    let bare = draw(&mut r, &s, w, h);
+    let low = Effects { clock: true, moon: true, moon_at: Corner::TopRight, ..Default::default() };
+    let high = Effects { clock: true, clock_at: Corner::TopRight, place: "Here".into(), ..Default::default() };
+    for (fx, t) in [(&low, 0), (&low, 3_600_000), (&high, 3_600_000), (&low, 7_200_000)] {
+        set(&mut r, fx, t);
+        let mut new = Renderer::new(gpu(), (256, 128), 1);
+        photo(&mut new);
+        set(&mut new, fx, t);
+        let (a, b) = (draw(&mut r, &s, w, h), draw(&mut new, &s, w, h));
+        assert!(a.px == b.px && a.px != bare.px, "at {t}");
+    }
+    r.set_overlay(0, || (1, 1, vec![0; 4]));
+    assert!(draw(&mut r, &s, w, h).px == bare.px);
+}
+
+#[test]
+fn a_small_graphics_chip_is_asked_for_no_more_than_it_has() {
+    let small = wgpu::Limits { max_color_attachments: 4, max_compute_invocations_per_workgroup: 128, max_texture_dimension_2d: 4096, max_texture_dimension_3d: 1024, max_storage_buffer_binding_size: 1 << 26, ..Default::default() };
+    let l = limits(&small);
+    assert!(l.check_limits(&small), "{l:?}");
+    // A large one is used as far as it helps.
+    let l = limits(&wgpu::Limits { max_texture_dimension_2d: 32768, max_buffer_size: 1 << 40, max_color_attachments: 32, ..Default::default() });
+    assert_eq!((l.max_texture_dimension_2d, l.max_buffer_size, l.max_color_attachments), (16384, 1 << 30, 8));
+}
+
+#[test]
+fn whole_photos_are_fewer_and_then_smaller_when_they_are_large() {
+    let gb = 1u64 << 30;
+    let bytes = |((w, h), n): ((u32, u32), u32)| w as u64 * h as u64 * 16 / 3 * n as u64;
+    // Those of an Insta360 X5 as ever: nine of them.
+    assert_eq!(fitting(16384, (5888, 2944), 2, 9, gb), ((5888, 2944), 9));
+    assert_eq!(fitting(8192, (5888, 2944), 8, 9, gb), ((5888, 2944), 9));
+    // 72 megapixels: only those needed. Three of them are made a little smaller.
+    assert_eq!(fitting(16384, (11904, 5952), 2, 9, gb), ((11904, 5952), 2));
+    let three = fitting(16384, (11904, 5952), 3, 9, gb);
+    assert!(three.1 == 3 && three.0 .0 > 11000 && bytes(three) <= gb, "{three:?}");
+    // A chip that takes no side longer than 8192.
+    assert_eq!(fitting(8192, (11904, 5952), 2, 9, gb).0, (8192, 4096));
+    assert_eq!(fitting(8192, (6000, 12000), 1, 9, gb).0, (4096, 8192));
+    for (photo, need) in [((15520, 7760), 2), ((20000, 10000), 1), ((20000, 10000), 8), ((3, 1), 2)] {
+        let (size, n) = fitting(16384, photo, need, 9, gb);
+        assert!(n >= need && bytes((size, n)) <= gb && size.0 <= 16384 && size.0 >= 1 && size.1 >= 1, "{photo:?} {need}: {size:?} {n}");
+        assert!((size.0 as f32 / size.1 as f32 - photo.0 as f32 / photo.1 as f32).abs() < 0.01 || photo.0 < 10);
+    }
+}
+
+#[test]
+fn one_piece_of_work_does_not_take_the_trouble_of_another() {
+    let g = Gpu::new().unwrap();
+    g.stay_calm();
+    // A side longer than any card takes.
+    let ask = |g: &Gpu| drop(g.texture(1 << 20, 64, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT));
+    ask(&g);
+    std::thread::scope(|t| {
+        t.spawn(|| assert_eq!(g.trouble(), None, "somebody else's"));
+    });
+    assert!(g.trouble().unwrap().contains("graphics card") && g.trouble().is_none() && !g.lost());
+    // One that is gone is gone for all, and is opened anew.
+    let cards = Graphics::of(g.clone());
+    assert!(Arc::ptr_eq(&cards.get(&|| true).unwrap(), &g));
+    // Work that breaks for a reason of its own says that.
+    assert_eq!(g.during(|| Ok(7)).unwrap(), 7);
+    assert_eq!(g.during(|| -> Result<()> { bail!("its own") }).unwrap_err().to_string(), "its own");
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.during(|| -> Result<()> { panic!("made up for a test") }))).is_err());
+    g.lose();
+    std::thread::scope(|t| {
+        t.spawn(|| assert!(g.lost() && g.trouble().is_some()));
+    });
+    for e in [g.during(|| -> Result<()> { bail!("its own") }), g.during(|| -> Result<()> { panic!("made up for a test") })] {
+        assert!(e.unwrap_err().to_string().contains("graphics card stopped"));
+    }
+    let new = cards.get(&|| true).unwrap();
+    assert!(!new.lost() && Arc::ptr_eq(&cards.get(&|| true).unwrap(), &new));
+    let mut r = Renderer::new(new.clone(), (64, 32), 1);
+    r.photos.put(&new, 0, &flat(64, 32, [100; 3]), &[]);
+    assert!(near(at(&draw(&mut r, &plain(vec![base(0, 1.0, Kind::Base)]), 32, 16), 5, 5), [100; 3], 1));
+}
+
+#[test]
+fn there_is_room_for_the_motion_of_the_next_second() {
+    let mut r = Renderer::new(gpu(), (64, 32), 1);
+    let (w, h) = (crate::flow::FLOW_W, crate::flow::FLOW_H);
+    let still = crate::flow::Flow { w, h, v: vec![[0.0; 2]; w * h] };
+    // Nearest first, as they are measured while playing.
+    for k in 0..30 {
+        r.put_flow((k, k + 1), &still);
+    }
+    assert!((0..30).all(|k| r.has_flow((k, k + 1))), "the one needed now is still there");
+}
+
+/// How far the line between light and dark falls from left to right, in pixels.
+fn fall(o: &Rgb) -> f32 {
+    let edge = |x: usize| (0..o.h).find(|y| at(o, x, *y)[1] < 120).unwrap() as f32;
+    edge(o.w - 8) - edge(7)
+}
+
+#[test]
+fn a_flat_photo_taken_with_a_crooked_tripod_is_straightened() {
+    // Light above, dark below, and red all around the side.
+    let (w, h) = (1280u32, 720u32);
+    let px: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            if x < 4 || y < 4 || x >= w - 4 || y >= h - 4 { [255, 0, 0, 255] } else if y < h / 2 { [200, 200, 200, 255] } else { [40, 40, 40, 255] }
+        })
+        .collect();
+    let picture = |is_360: bool, lean: f32, yaw: f32, before: bool| {
+        let (p, a) = star_set(3);
+        let mut set = (*p.set).clone();
+        (set.is_360, set.fov) = (is_360, if is_360 { 0.0 } else { 65.0 });
+        set.files.iter_mut().for_each(|f| (f.width, f.height) = (w, if is_360 { w / 2 } else { h }));
+        let mut p = crate::project::Project::new(set);
+        (p.view.aspect, p.view.yaw, p.view.pitch, p.view.fov, p.view.level_roll) = (16.0 / 9.0, yaw, 0.0, 60.0, lean);
+        let tl = Timeline::build(&p, &a).unwrap();
+        let s = shot(&p, &tl, &a, 0.0, None, if before { Compare::Before { at: 0.0, down: false } } else { Compare::Off });
+        let (sw, sh) = if is_360 { (w, w / 2) } else { (w, h) };
+        let photo = if is_360 { (0..sw * sh).flat_map(|i| if i / sw < sh / 2 { [200, 200, 200, 255] } else { [40, 40, 40, 255] }).collect() } else { px.clone() };
+        let mut r = Renderer::new(gpu(), (sw, sh), 1);
+        r.photos.put(&gpu(), 0, &photo, &[]);
+        draw(&mut r, &s, 960, 540)
+    };
+    assert!(fall(&picture(false, 0.0, 0.0, false)).abs() <= 1.0);
+    let o = picture(false, 2.0, 0.0, false);
+    // 944 pixels across, 2 degrees.
+    assert!((fall(&o).abs() - 944.0 * 2f32.to_radians().tan()).abs() < 3.0, "{}", fall(&o));
+    // The same way round as a 360 view leans.
+    assert_eq!(fall(&o) > 0.0, fall(&picture(true, 2.0, 0.0, false)) > 0.0, "{} {}", fall(&o), fall(&picture(true, 2.0, 0.0, false)));
+    // Zoomed in just enough: nothing of the photo's side is seen, wherever one looks.
+    for (lean, yaw) in [(2.0, 0.0), (6.0, 0.0), (6.0, 60.0), (-6.0, -60.0)] {
+        let o = picture(false, lean, yaw, false);
+        let red = o.px.chunks_exact(3).filter(|c| c[0] as i32 - c[1] as i32 > 40).count();
+        assert!(red < 960 * 540 / 1000, "{lean} {yaw}: {red} pixels of the side");
+    }
+    // The photo as it was taken lies the way it did.
+    assert!(fall(&picture(false, 6.0, 0.0, true)).abs() <= 1.0);
 }
 
 /// How long each drawing program takes to get ready. Run by hand.

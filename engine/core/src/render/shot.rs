@@ -54,8 +54,9 @@ impl Compare {
     pub(super) fn mode(&self) -> u32 {
         match self {
             Compare::Off => 0,
-            Compare::Split { .. } | Compare::Before { .. } => 1,
+            Compare::Split { .. } => 1,
             Compare::Difference { .. } => 2,
+            Compare::Before { .. } => 3,
         }
     }
     pub(super) fn values(&self) -> [f32; 4] {
@@ -96,6 +97,10 @@ pub struct Trail {
 impl Trail {
     pub(super) fn block_len(&self, b: usize) -> usize {
         self.lens[b]
+    }
+    /// Names a block of photos laid together, seen from its newest one.
+    pub(super) fn block_key(&self, c: &[TrailFrame]) -> u64 {
+        hash(&(c, self.fade, self.filter))
     }
 }
 
@@ -191,17 +196,25 @@ impl Shot {
         if self.outline.len() < 3 {
             return None;
         }
-        let g: Vec<[f32; 2]> = self
+        let mut g: Vec<[f32; 2]> = self
             .outline
             .iter()
-            .take(16)
             .map(|p| {
                 let (a, r) = (p[0].to_radians(), (0.5 * p[1].clamp(0.0, 170.0).to_radians()).tan());
                 [a.sin() * r, a.cos() * r]
             })
             .collect();
-        let n = g.len() as f32;
-        let mid = [g.iter().map(|p| p[0]).sum::<f32>() / n, g.iter().map(|p| p[1]).sum::<f32>() / n];
+        let middle = |g: &[[f32; 2]]| [0, 1].map(|k| g.iter().map(|p| p[k]).sum::<f32>() / g.len() as f32);
+        let mut mid = middle(&g);
+        // Bent inwards or clicked out of order, it has no edge in some directions, and everything
+        // there would be covered. Its outermost corners go all the way round.
+        if super::ways().any(|d| super::hit(&g, mid, d) >= super::FAR) {
+            g = hull(g);
+            if g.len() < 3 {
+                return None;
+            }
+            mid = middle(&g);
+        }
         let side = (0..g.len())
             .map(|i| {
                 let (a, b) = (g[i], g[(i + 1) % g.len()]);
@@ -226,6 +239,29 @@ impl Shot {
     }
 }
 
+/// The outermost of these points, one after the other all the way round.
+fn hull(mut p: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let half = |p: &mut dyn Iterator<Item = [f32; 2]>| {
+        let mut o: Vec<[f32; 2]> = vec![];
+        for c in p {
+            // Drops the ones before it that would make a bend inwards.
+            while let [.., a, b] = o[..] {
+                if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0 {
+                    break;
+                }
+                o.pop();
+            }
+            o.push(c);
+        }
+        o.pop();
+        o
+    };
+    let mut o = half(&mut p.iter().copied());
+    o.extend(half(&mut p.iter().rev().copied()));
+    o
+}
+
 pub(crate) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -236,14 +272,15 @@ pub(crate) fn hash<T: std::fmt::Debug>(v: &T) -> u64 {
 /// Directions that replace the camera path, while recording or looking around by hand.
 pub type Aim = Option<crate::timeline::Camera>;
 
-pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
-    let f = tl.photo_at(t);
-    let cam = aim.map_or_else(|| tl.camera(f), |c| tl.within(c));
-    let turn = |i: usize| tl.turn(i);
-    // Factors were measured on stored values; light is mixed in linear space.
-    let gain = |i: usize| tl.gain(i).map(|g| g.powf(2.2));
-    let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(frame), turn: turn(frame), warp: None, kind };
+/// Factors were measured on stored values; light is mixed in linear space.
+fn gain(tl: &Timeline, i: usize) -> [f32; 3] {
+    tl.gain(i).map(|g| g.powf(2.2))
+}
 
+/// The photos of the picture at second `t`, and how each goes into it.
+pub fn layers(p: &Project, tl: &Timeline, t: f64, compare: Compare) -> Vec<ShotLayer> {
+    let f = tl.photo_at(t);
+    let layer = |frame, weight, kind| ShotLayer { frame, weight, gain: gain(tl, frame), turn: tl.turn(frame), warp: None, kind };
     let base = tl.layers(t);
     let mut layers: Vec<ShotLayer> = base.iter().map(|l| ShotLayer { warp: l.warp, ..layer(l.frame, l.weight, Kind::Base) }).collect();
     let near = f.round().clamp(0.0, tl.used.len() as f32 - 1.0);
@@ -264,6 +301,12 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         }
         _ => {}
     }
+    layers
+}
+
+pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare: Compare) -> Shot {
+    let f = tl.photo_at(t);
+    let cam = aim.map_or_else(|| tl.camera(f), |c| tl.within(c));
 
     let trail = (p.fx.star_trails > 0).then(|| {
         let fx = &p.fx;
@@ -272,7 +315,7 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
         let end = (f.floor() as usize).min(tl.used.len() - 1).max(first);
         // A comet keeps the last photos and fades them; a growing trail builds from the start, then holds.
         let (start, last, fade) = if fx.trail_growing { (first, end.min(first + n - 1), 1.0) } else { ((end + 1).saturating_sub(n).max(first), end, 0.03f32.powf(1.0 / n as f32)) };
-        let frames: Vec<TrailFrame> = (start..=last).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: turn(i), gain: gain(i) }).collect();
+        let frames: Vec<TrailFrame> = (start..=last).filter(|&i| tl.used[i]).map(|i| TrailFrame { index: i, turn: tl.turn(i), gain: gain(tl, i) }).collect();
         let lens = tl.used.chunks(super::BLOCK).map(|c| c.iter().filter(|u| **u).count()).collect();
         let filter = [fx.trail_bright[0], fx.trail_bright[1], if fx.trail_size >= 1.0 { 0.0 } else { 1.0 + 15.0 * fx.trail_size }];
         let ease = if fx.trail_ease == 0 { 1.0 } else { ((f - first as f32 + 1.0) / fx.trail_ease as f32).clamp(0.0, 1.0) };
@@ -292,10 +335,16 @@ pub fn shot(p: &Project, tl: &Timeline, _a: &Analysis, t: f64, aim: Aim, compare
     };
     let mut look = p.look.clone();
     look.warmth += cam.warmth;
+    let lean = Pose::new(0.0, 0.0, p.view.level_roll).mat();
     Shot {
-        layers,
+        layers: layers(p, tl, t, compare),
         view,
-        level: if plain { rot::IDENT } else { mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &Pose::new(0.0, 0.0, p.view.level_roll).mat()) },
+        level: match projection {
+            // The whole of a plain photo is shown as it was taken.
+            Projection::Full if plain => rot::IDENT,
+            _ if plain => lean,
+            _ => mul(&Pose::new(p.view.level_pitch, 0.0, 0.0).mat(), &lean),
+        },
         projection,
         fov,
         look,

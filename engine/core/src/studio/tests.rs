@@ -90,16 +90,11 @@ impl Rig {
     }
     /// Waits until pictures have come and stopped changing.
     fn still(&self) {
+        // Long, as some computers draw all this with the processor.
         let until = Instant::now() + Duration::from_secs(120);
-        let mut seen = u64::MAX;
-        loop {
-            std::thread::sleep(Duration::from_millis(400));
-            let n = self.studio.viewer().status().drawn;
-            if n > 0 && n == seen {
-                return;
-            }
-            seen = n;
+        while !self.studio.viewer().rested() {
             assert!(Instant::now() < until, "the preview does not settle");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -1287,4 +1282,49 @@ fn corners_clicked_on_the_preview_come_back_where_they_were_clicked() {
     r.go(json!({"op": "look", "cam": {"yaw": 0.0, "pitch": 60.0, "roll": 0.0, "fov": 60.0, "warmth": 0.0}}));
     r.still();
     assert!(r.go(json!({"op": "outline_spots"})).as_array().unwrap().iter().all(Value::is_null));
+}
+
+#[test]
+fn closing_the_app_does_not_wait_for_a_gap_being_looked_at() {
+    let r = ai_rig(20, stuck());
+    // One picture is being made in the background, and the gap being looked at waits for its own.
+    r.go(json!({"op": "edit", "patch": {"decisions": {"5": false, "6": false, "12": false}, "gaps": {"5": "blend", "12": "ai"}}}));
+    r.wait("making", |v| v["event"] == "ai" && v["state"] == "running");
+    std::thread::scope(|t| {
+        let look = t.spawn(|| r.studio.call(&json!({"op": "gap_look", "at": 5, "k": 0.5, "w": 320, "h": 180}).to_string()));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!look.is_finished(), "it is waiting for the picture");
+        let begun = Instant::now();
+        r.studio.hush();
+        look.join().unwrap();
+        // The picture that is being drawn is finished first.
+        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+    });
+}
+
+#[test]
+fn an_export_that_loses_the_graphics_card_ends_and_the_next_one_works() {
+    let r = Rig::new(12);
+    r.open(false);
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 20.0}}}));
+    r.still();
+    let out = r.dir.path().join("out");
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out}));
+    r.wait("some of the video", |v| v["event"] == "export" && v["state"] == "running");
+    r.studio.0.graphics.get(&|| true).unwrap().lose();
+    let end = r.wait("an end", |v| v["event"] == "export" && (v["state"] == "failed" || v["state"] == "done"));
+    assert_eq!(end["state"], "failed");
+    assert!(end["message"].as_str().unwrap().contains("graphics card"), "{end}");
+    r.wait("idle", |v| v["event"] == "export" && v["state"] == "idle");
+    r.forget();
+    r.go(json!({"op": "edit", "patch": {"pace": {"length": 1.0}}}));
+    // In another folder, as what wrote the first may not have let go of its file yet.
+    r.go(json!({"op": "export", "presets": ["vertical"], "folder": out.join("next")}));
+    let end = r.wait("the next one", |v| v["event"] == "export" && (v["state"] == "failed" || v["state"] == "done"));
+    assert_eq!(end["state"], "done", "{end}");
+    // The preview works again as well.
+    let before = r.studio.viewer().status().drawn;
+    r.go(json!({"op": "seek", "t": 0.5}));
+    r.still();
+    assert!(r.studio.viewer().status().drawn > before);
 }

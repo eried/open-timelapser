@@ -38,7 +38,9 @@ class PreviewTexture {
   bool shared_ = false;
   std::unique_ptr<flutter::TextureVariant> texture_;
   int64_t id_ = -1;
+  // The newest picture, and the one Flutter was given last.
   FlutterDesktopGpuSurfaceDescriptor surface_ = {};
+  FlutterDesktopGpuSurfaceDescriptor shown_ = {};
   // Used only when the handle can't be shared.
   std::vector<uint8_t> incoming_;
   std::vector<uint8_t> showing_;

@@ -9,6 +9,19 @@ use std::sync::{Arc, Mutex, RwLock};
 
 static STUDIO: RwLock<Option<Studio>> = RwLock::new(None);
 
+/// Where news go. Nowhere before the start and after the end, however late they are.
+static EVENT: RwLock<Option<extern "C" fn(*mut c_char)>> = RwLock::new(None);
+
+fn tell(news: String) {
+    // Held during the call, so the end waits for it.
+    if let Some(f) = *EVENT.read().unwrap_or_else(|e| e.into_inner()) {
+        f(give(news));
+    }
+}
+fn listen(f: Option<extern "C" fn(*mut c_char)>) {
+    *EVENT.write().unwrap_or_else(|e| e.into_inner()) = f;
+}
+
 /// Told about every new picture: a shared texture handle, or pixels when `handle` is 0.
 type OnPicture = extern "C" fn(user: *mut c_void, handle: usize, w: u32, h: u32, pixels: *const u8);
 
@@ -63,10 +76,13 @@ fn show(handle: usize, w: u32, h: u32, px: *const u8) {
 /// Starts the engine. Returns null, or a message when it could not start.
 ///
 /// # Safety
-/// `root` must be a valid string and `event` must stay callable from any thread.
+/// `root` must be a valid string and `event` must stay callable from any thread until `otl_stop`
+/// has returned.
 #[no_mangle]
 pub unsafe extern "C" fn otl_start(root: *const c_char, photo_w: u32, room: u32, event: extern "C" fn(*mut c_char)) -> *mut c_char {
     let root = text(root);
+    otl_core::log::begin(root.as_ref());
+    listen(Some(event));
     let card = SCREEN.lock().unwrap().map_or(0, |s| s.card);
     let r = std::panic::catch_unwind(|| -> Result<Studio, String> {
         let best = Gpu::new().map_err(|e| format!("{e:#}"))?;
@@ -75,17 +91,24 @@ pub unsafe extern "C" fn otl_start(root: *const c_char, photo_w: u32, room: u32,
         let near = if card == 0 || best.card() == card { best.clone() } else { Gpu::on(Some(card)).map_err(|e| format!("{e:#}"))? };
         // Windows and phones take the finished picture in different orders.
         near.warm(cfg!(windows) && card != 0);
-        let emit: Emit = Arc::new(move |v| event(give(v.to_string())));
+        otl_core::log::note(&format!("Started on {} ({:?}), {} {}", near.name, near.backend, std::env::consts::OS, std::env::consts::ARCH));
+        let emit: Emit = Arc::new(|v| {
+            otl_core::log::event(&v);
+            tell(v.to_string());
+        });
         Ok(Studio::new(root.into(), near.clone(), best, output(near, card != 0), (photo_w, photo_w / 2), room, emit))
     });
-    match r {
+    let why = match r {
         Ok(Ok(s)) => {
-            *STUDIO.write().unwrap() = Some(s);
-            std::ptr::null_mut()
+            *STUDIO.write().unwrap_or_else(|e| e.into_inner()) = Some(s);
+            return std::ptr::null_mut();
         }
-        Ok(Err(e)) => give(e),
-        Err(_) => give("The engine stopped while starting.".into()),
-    }
+        Ok(Err(e)) => e,
+        Err(_) => "The engine stopped while starting.".into(),
+    };
+    listen(None);
+    otl_core::log::note(&format!("Could not start: {why}"));
+    give(why)
 }
 
 fn output(gpu: Arc<Gpu>, shared: bool) -> Box<dyn Output> {
@@ -204,8 +227,14 @@ pub unsafe extern "C" fn otl_pad(name: *const c_char, axes: *const f32, held: u3
     heard(Some((text(name), Input { left: [a[0], a[1]], right: [a[2], a[3]], zoom_in: a[4], zoom_out: a[5], buttons })));
 }
 
+/// Ends everything. Once this returns, nothing is told any more.
 #[no_mangle]
 pub extern "C" fn otl_stop() {
+    // A command that takes long holds the engine, so it is asked to end before this waits for it.
+    if let Some(s) = STUDIO.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        s.hush();
+    }
     let s = STUDIO.write().unwrap_or_else(|e| e.into_inner()).take();
     drop(s);
+    listen(None);
 }
