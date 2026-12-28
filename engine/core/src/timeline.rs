@@ -62,7 +62,7 @@ pub struct Timeline {
     /// After the user's decisions.
     pub used: Vec<bool>,
     pub slots: Vec<Slot>,
-    /// Second at which each slot starts, plus the end.
+    /// Second at which each step starts, [`STEPS`] to a slot, plus the end.
     starts: Vec<f64>,
     pub rate: f32,
     /// Seconds the video can last with these photos and speeds, at least and at most.
@@ -178,7 +178,7 @@ impl Timeline {
         if slots.is_empty() {
             bail!("No photos left in this section. Bring some back or pick a longer section.");
         }
-        let slow: Vec<f64> = slots.iter().map(|s| 1.0 / speed_at(p, s.pos()).max(0.01) as f64).collect();
+        let slow: Vec<f64> = steps(&slots).into_iter().map(|f| 1.0 / (speed_at(p, f).max(0.01) as f64 * STEPS as f64)).collect();
         let total: f64 = slow.iter().sum();
         let (shortest, longest) = reach(slots.len(), total);
         let rate = pace(p.pace, slots.len(), total);
@@ -296,7 +296,7 @@ impl Timeline {
         let Some(first) = (0..n).find(|i| self.ai_from(*i)) else { return vec![] };
         let last = (first..n).rev().find(|i| self.ai_from(*i)).unwrap_or(first);
         // A trail begins before its photos and holds on to them.
-        let (from, to) = (self.starts[first.saturating_sub(TRAIL)], self.starts[(last + TRAIL).min(n)]);
+        let (from, to) = (self.starts[first.saturating_sub(TRAIL) * STEPS], self.starts[(last + TRAIL).min(n) * STEPS]);
         let total = (self.duration() * fps as f64).round().max(1.0) as u64;
         let mut ids: Vec<usize> = ((from * fps as f64) as u64..total)
             .map(|k| k as f64 / fps as f64)
@@ -376,9 +376,9 @@ impl Timeline {
     /// Slot position at a moment of the video, with fraction.
     fn slot_at(&self, t: f64) -> f32 {
         let t = t.clamp(0.0, self.duration());
-        let i = self.starts.partition_point(|s| *s <= t).saturating_sub(1).min(self.slots.len() - 1);
+        let i = self.starts.partition_point(|s| *s <= t).saturating_sub(1).min(self.starts.len() - 2);
         let len = self.starts[i + 1] - self.starts[i];
-        (i as f32 + ((t - self.starts[i]) / len).clamp(0.0, 1.0) as f32).min(self.slots.len() as f32 - 1.0)
+        ((i as f32 + ((t - self.starts[i]) / len).clamp(0.0, 1.0) as f32) / STEPS as f32).min(self.slots.len() as f32 - 1.0)
     }
 
     /// Photo position at a moment of the video.
@@ -397,10 +397,12 @@ impl Timeline {
             return 0.0;
         }
         if i == self.slots.len() {
-            return self.starts[i - 1];
+            return self.starts[(i - 1) * STEPS];
         }
         let (a, b) = (self.slots[i - 1].pos(), self.slots[i].pos());
-        self.starts[i - 1] + (self.starts[i] - self.starts[i - 1]) * ((f - a) / (b - a)) as f64
+        let s = ((i - 1) as f32 + (f - a) / (b - a)) * STEPS as f32;
+        let k = (s as usize).min(self.starts.len() - 2);
+        self.starts[k] + (self.starts[k + 1] - self.starts[k]) * (s - k as f32) as f64
     }
 
     fn slot_layers(&self, i: usize, w: f32, there: &dyn Fn(usize) -> bool, out: &mut Vec<Layer>) {
@@ -722,6 +724,18 @@ pub fn short(d: f32) -> f32 {
 /// they are shown, whichever allows more. Five seconds is never too short.
 fn reach(n: usize, total: f64) -> (f64, f64) {
     ((total.min(n as f64) / 240.0).min(5.0), total.max(n as f64) * 2.0)
+}
+
+/// So often the speed can change while one photo goes over into the next. A short burst would else be
+/// lost in a photo that is shown slowly.
+pub const STEPS: usize = 8;
+
+/// Where each step of the slots stands, in photos.
+pub fn steps(slots: &[Slot]) -> Vec<f32> {
+    let next = |i: usize| slots.get(i + 1).map_or(slots[i].pos(), |s| s.pos());
+    // Where photos are left out for good, there is nothing in between.
+    let way = |i: usize| Some(next(i) - slots[i].pos()).filter(|d| *d <= 1.5).unwrap_or(0.0);
+    (0..slots.len()).flat_map(|i| (0..STEPS).map(move |k| (i, k))).map(|(i, k)| slots[i].pos() + way(i) * k as f32 / STEPS as f32).collect()
 }
 
 /// Photos a second at normal speed.
