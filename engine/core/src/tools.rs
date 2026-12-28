@@ -699,8 +699,16 @@ pub fn take_to_keys(p: &mut Project, a: &Analysis, id: u32) -> Result<()> {
     let last = (p.set.files.len() - 1) as f32;
     // Every picture of the video counts, where photos are shown for longer than one.
     let per = (crate::export::FPS as f32 / was.rate).ceil().clamp(1.0, 8.0);
-    let at = (0..=(last * per) as usize).map(|k| k as f32 / per).collect();
-    let keys = follow(&p.keys, at, bends, cuts, &want, 0.01, Ease::Through).context("Nothing of this move is seen, so it was left as it is.")?;
+    // Keyframes count only the photos that are shown.
+    let even = |v: Vec<f32>| v.into_iter().map(|f| was.even(f)).collect::<Vec<_>>();
+    let at = (0..=(was.even(last) * per) as usize).map(|k| k as f32 / per).collect();
+    let old: Vec<Key> = p.keys.iter().map(|k| Key { f: was.even(k.f), ..k.clone() }).collect();
+    let in_even = |g: f32| {
+        let (k, fov) = want(was.uneven(g));
+        (Key { f: g, ..k }, fov)
+    };
+    let mut keys = follow(&old, at, even(bends), even(cuts), &in_even, 0.01, Ease::Through).context("Nothing of this move is seen, so it was left as it is.")?;
+    keys.iter_mut().for_each(|k| k.f = was.uneven(k.f));
 
     // Its own speed goes to the Timing lane, unless a song makes that.
     if p.takes[k].enabled && p.takes[k].use_speed && !p.music.follow {

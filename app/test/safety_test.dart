@@ -105,6 +105,30 @@ void main() {
     expect(e.made('delete_project').single['id'], 'broken-1');
   });
 
+  testWidgets('copies go with a project only when that is ticked', (t) async {
+    e.projects = [
+      {...FakeEngine.set(), 'name': 'Night one', 'thumb': 'nowhere.jpg', 'strip': <String>[], 'folder': '/library/photos/a', 'bytes': 16200000000, 'own': true},
+    ];
+    await start(t, open: false);
+    Future<void> remove({required bool copies}) async {
+      await t.tap(find.byIcon(Icons.close));
+      await t.pumpAndSettle();
+      if (copies) {
+        expect(find.textContaining('gone for good.'), findsNothing);
+        await t.tap(find.text('Also delete its photos, 16.2 GB'));
+        await t.pumpAndSettle();
+        expect(find.text('If they are nowhere else, they are gone for good.'), findsOneWidget);
+      }
+      await t.tap(find.text('Remove project').last);
+      await t.pumpAndSettle();
+    }
+
+    await remove(copies: false);
+    expect(e.made('delete_project').single.containsKey('copies'), false);
+    await remove(copies: true);
+    expect(e.made('delete_project').last['copies'], true);
+  });
+
   testWidgets('a timelapse can get a second edit beside the first', (t) async {
     e.projects = [
       {...FakeEngine.set(), 'name': 'Night one', 'thumb': 'nowhere.jpg', 'strip': <String>[]},

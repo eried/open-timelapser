@@ -297,11 +297,12 @@ class _Gaps extends StatelessWidget {
         ]),
         const Divider(),
         Part('From photo to photo', [
-          Choice<String>(const {'crossfade': 'Crossfade', 'hold': 'Hold', 'trail': 'Motion trail', 'flow': 'Flow'}, m.edit['blend'] as String, (v) => s.edit({'blend': v})),
+          Choice<String>(const {'crossfade': 'Crossfade', 'hold': 'Hold', 'trail': 'Motion trail', 'flow': 'Flow', 'all': 'Mix all'}, m.edit['blend'] as String, (v) => s.edit({'blend': v})),
           Quiet(switch (m.edit['blend']) {
             'hold' => 'Every photo stays until the next one.',
             'trail' => 'Moving lights leave a short trail.',
             'flow' => 'Moves things between photos. Best at slow speed.',
+            'all' => 'In fast parts, every photo that passes is mixed in, like motion blur. Slower to export.',
             _ => 'Each photo melts into the next.',
           }),
         ]),
@@ -998,6 +999,8 @@ class _View extends StatelessWidget {
 /// How many of the photos are in no picture of the video, 0 to 1, at [rate] photos and [fps]
 /// pictures a second. A picture shows one moment, made of the photos around it.
 double skipped(double rate, String blend, [int fps = 30]) {
+  // Eight at most go into one picture.
+  if (blend == 'all') return math.max(0, 1 - 8 * fps / math.max(1, rate));
   const pictures = 600;
   final seen = <int>{};
   for (var k = 0; k < pictures; k++) {

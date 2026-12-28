@@ -16,6 +16,8 @@ use rayon::prelude::*;
 pub const MAX_FILL: usize = 3;
 /// Photos mixed by the motion trail.
 const TRAIL: usize = 5;
+/// The most photos mixed when all that pass are.
+const MOST: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Slot {
@@ -88,7 +90,10 @@ pub struct Timeline {
     overs: Vec<Over>,
     ease: f32,
     base: Camera,
+    /// With their places counted as in [`even`].
     keys: Vec<crate::project::Key>,
+    /// Photos left out for good: the last before, the first after, and how far the moves turn there.
+    skips: Vec<(f32, f32, Camera)>,
     pub span: Span,
     /// For plain photos: the left, right, bottom and top of what every used photo shows, at
     /// distance 1. The view stays inside, so no edge comes into the picture.
@@ -222,12 +227,24 @@ impl Timeline {
             blend: p.blend,
             ease: p.ease.max(0.0),
             base: Camera { yaw: p.view.yaw, pitch: p.view.pitch, roll: 0.0, fov: p.view.fov, warmth: 0.0 },
-            keys: p.keys.clone(),
+            keys: vec![],
+            skips: vec![],
             span: p.set.span(),
             room: [0.0; 4],
             aspect: p.view.aspect,
             lean: p.view.level_roll,
         };
+        t.skips = t.gaps.iter().filter(|g| !g.2 && g.0 > from && g.0 + g.1 < to).map(|g| (g.0 as f32 - 1.0, (g.0 + g.1) as f32, Camera::default())).collect();
+        t.keys = p.keys.iter().map(|k| Key { f: t.even(k.f), ..k.clone() }).collect();
+        for i in 0..t.skips.len() {
+            let (a, b, _) = t.skips[i];
+            // Where one move takes over from another there, the view changes on purpose.
+            let changes = t.segments.iter().any(|s| s.from > a && s.from < b);
+            if !t.segments.is_empty() && !changes || !t.overs.is_empty() && !changes {
+                let (x, y) = (t.recorded(a), t.recorded(b));
+                t.skips[i].2 = Camera { yaw: short(y.yaw - x.yaw), pitch: y.pitch - x.pitch, roll: short(y.roll - x.roll), fov: (y.fov / x.fov).ln(), warmth: y.warmth - x.warmth };
+            }
+        }
         t.room = t.shared(from, to);
         t.decide_turns();
         t.made = t.ai_between().into_iter().filter(|i| made(*i)).collect();
@@ -459,6 +476,25 @@ impl Timeline {
                     self.slot_layers(j.clamp(0, last as isize) as usize, w / n, there, &mut out);
                 }
             }
+            Blend::All => {
+                // From this picture to the next, at the usual 30 a second.
+                let to = self.slot_at(t + 1.0 / crate::export::FPS as f64);
+                let long = to - s;
+                if long <= 1.0 {
+                    self.slot_layers(i, 1.0 - k, there, &mut out);
+                    self.slot_layers((i + 1).min(last), k, there, &mut out);
+                } else {
+                    // How much of the time each is seen while one melts into the next.
+                    let until = |x: f32| if x <= 0.0 { 0.5 * (1.0 + x).max(0.0).powi(2) } else { 1.0 - 0.5 * (1.0 - x).max(0.0).powi(2) };
+                    let all: Vec<(usize, f32)> = (i..=(to.ceil() as usize).min(last)).map(|j| (j, (until(to - j as f32) - until(s - j as f32)) / long)).collect();
+                    // More would take too long, so of those evenly spread ones stand for the rest.
+                    let n = all.len().min(MOST);
+                    for part in 0..n {
+                        let near = &all[part * all.len() / n..(part + 1) * all.len() / n];
+                        self.slot_layers(near[near.len() / 2].0, near.iter().map(|v| v.1).sum(), there, &mut out);
+                    }
+                }
+            }
             Blend::Flow => {
                 let f = self.photo_at(t);
                 let a = (0..=f.floor() as usize).rev().find(|&j| self.used[j]);
@@ -499,7 +535,7 @@ impl Timeline {
     /// The view that moves and keyframes ask for, also where a plain photo does not reach.
     pub fn asked(&self, f: f32) -> Camera {
         let mut c = self.without_keys(f);
-        if let Some(k) = key_at(&self.keys, f) {
+        if let Some(k) = key_at(&self.keys, self.even(f)) {
             c.yaw += k.yaw;
             c.pitch = crate::rot::tilt(c.pitch + k.pitch);
             c.roll += k.roll;
@@ -557,8 +593,55 @@ impl Timeline {
         c
     }
 
-    /// The framing before hand corrections: the takes, or the default view.
+    /// A place counted in photos that are shown. Those left out for good are one step together, so
+    /// a pan goes on evenly where time jumps.
+    pub fn even(&self, f: f32) -> f32 {
+        let mut less = 0.0;
+        for &(a, b, _) in self.skips.iter().take_while(|s| s.0 < f) {
+            less += (f.min(b) - a) * (1.0 - 1.0 / (b - a));
+        }
+        f - less
+    }
+
+    /// The photo at such a place.
+    pub fn uneven(&self, g: f32) -> f32 {
+        let mut f = g;
+        for &(a, b, _) in self.skips.iter() {
+            if f <= a {
+                break;
+            }
+            f = if f < a + 1.0 { a + (f - a) * (b - a) } else { f + b - a - 1.0 };
+        }
+        f
+    }
+
+    /// The framing before hand corrections: the takes, or the default view. What a move would turn at
+    /// once where photos are left out, it turns in the photos around them.
     pub fn without_keys(&self, f: f32) -> Camera {
+        const AROUND: f32 = 15.0;
+        let mut c = self.recorded(f);
+        for (i, &(a, b, d)) in self.skips.iter().enumerate() {
+            let before = AROUND.min(if i > 0 { (a - self.skips[i - 1].1) * 0.5 } else { f32::MAX });
+            let after = AROUND.min(self.skips.get(i + 1).map_or(f32::MAX, |n| (n.0 - b) * 0.5));
+            let k = if f <= a {
+                0.5 * smooth(1.0 - (a - f) / before.max(1e-3))
+            } else if f >= b {
+                -0.5 * smooth(1.0 - (f - b) / after.max(1e-3))
+            } else {
+                0.5 - (f - a) / (b - a)
+            };
+            if k != 0.0 {
+                c.yaw += d.yaw * k;
+                c.pitch += d.pitch * k;
+                c.roll += d.roll * k;
+                c.fov *= (d.fov * k).exp();
+                c.warmth += d.warmth * k;
+            }
+        }
+        c
+    }
+
+    fn recorded(&self, f: f32) -> Camera {
         let i = self.segments.partition_point(|s| s.to <= f).min(self.segments.len().saturating_sub(1));
         // Within half an ease of a border, mix with the view on the other side.
         let (before, after) = (self.half(i), self.half(i + 1));
@@ -1835,5 +1918,59 @@ pub(crate) mod tests {
         p.speed = SpeedTrack { enabled: true, steps: true, points: vec![pt(0.0, 4.0), pt(10.0, 1.0), pt(13.0, 4.0)] };
         assert!((speed_at(&p, 10.0) - 1.0).abs() < 1e-4, "{}", speed_at(&p, 10.0));
         assert!((speed_at(&p, 11.5) - 2.0).abs() < 1e-3, "{}", speed_at(&p, 11.5));
+    }
+
+    #[test]
+    fn a_pan_goes_on_evenly_where_photos_are_left_out() {
+        let (mut p, a) = project(1000);
+        p.decisions = (450..550).map(|i| (i, false)).collect();
+        let steps = |p: &Project| {
+            let t = Timeline::build(p, &a).unwrap();
+            let yaw: Vec<f32> = t.slots.iter().map(|s| t.camera(s.pos()).yaw).collect();
+            yaw.windows(2).map(|w| short(w[1] - w[0])).collect::<Vec<_>>()
+        };
+        let most = |v: &[f32]| v.iter().fold(0.0f32, |a, d| a.max(d.abs()));
+        p.keys = [(0.0, 0.0), (999.0, 90.0)].map(|(f, yaw)| Key { f, yaw, ease: Some(Ease::Linear), ..Default::default() }).to_vec();
+        let v = steps(&p);
+        assert!((v.iter().sum::<f32>() - 90.0).abs() < 0.1 && most(&v) < 0.11, "{}", most(&v));
+        // The same with a move that was recorded before they were left out.
+        p.keys.clear();
+        p.takes = vec![take(1, 0.0, 999.0, |f| f * 0.09, 1.0)];
+        let v = steps(&p);
+        assert!((v.iter().sum::<f32>() - 90.0).abs() < 1.0 && most(&v) < 0.75, "{}", most(&v));
+        let t = Timeline::build(&p, &a).unwrap();
+        for f in [0.0, 200.0, 449.0, 470.0, 549.9, 550.0, 999.0] {
+            assert!((t.uneven(t.even(f)) - f).abs() < 0.01, "{f}");
+        }
+    }
+
+    #[test]
+    fn all_photos_of_a_fast_part_can_be_mixed() {
+        let (mut p, a) = project(600);
+        p.pace = Pace::Rate(120.0);
+        let seen = |p: &Project| {
+            let t = Timeline::build(p, &a).unwrap();
+            let n = (t.duration() * 30.0) as usize;
+            let mut sums = vec![0.0f32; 600];
+            for k in 0..n {
+                let l = t.layers(k as f64 / 30.0);
+                assert!((l.iter().map(|l| l.weight).sum::<f32>() - 1.0).abs() < 1e-3 && l.len() <= 9);
+                l.iter().for_each(|l| sums[l.frame] += l.weight);
+            }
+            sums
+        };
+        assert!(seen(&p).iter().filter(|v| **v > 0.0).count() < 200);
+        p.blend = Blend::All;
+        let v = seen(&p);
+        // Each of them counts as much as the next.
+        assert!(v[4..590].iter().all(|v| (v - 0.25).abs() < 0.02), "{:?}", &v[..20]);
+        // Far too many for one picture, evenly spread ones stand for the rest.
+        p.pace = Pace::Rate(900.0);
+        assert!(seen(&p).iter().filter(|v| **v > 0.0).count() > 120);
+        // Slow, it is an ordinary crossfade.
+        p.pace = Pace::Rate(10.0);
+        let slow = Timeline::build(&p, &a).unwrap().layers(1.234);
+        p.blend = Blend::Crossfade;
+        assert_eq!(slow, Timeline::build(&p, &a).unwrap().layers(1.234));
     }
 }

@@ -102,6 +102,8 @@ void main() {
     expect(skipped(45, 'crossfade'), closeTo(0, 0.01));
     expect(skipped(60, 'crossfade'), closeTo(0.5, 0.01));
     expect(skipped(82.13, 'crossfade'), closeTo(1 - 60 / 82.13, 0.02));
+    expect(skipped(240, 'all'), 0);
+    expect(skipped(480, 'all'), closeTo(0.5, 0.01));
     expect(skipped(120, 'crossfade'), closeTo(0.75, 0.01));
     expect(skipped(40, 'hold'), closeTo(0.25, 0.01));
     expect(skipped(120, 'trail'), closeTo(0, 0.01), reason: 'a trail holds on to the photos before');

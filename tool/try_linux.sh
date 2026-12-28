@@ -20,7 +20,7 @@ opentimelapser "$PWD/photos" --bench > app.log 2>&1 &
 app=$!
 for i in $(seq 120); do
   grep -q "bench done" app.log && break
-  kill -0 $app || break
+  kill -0 $app 2> /dev/null || break
   sleep 5
 done
 . /etc/os-release

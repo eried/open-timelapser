@@ -102,6 +102,38 @@ impl Rig {
 }
 
 #[test]
+fn copies_go_with_their_project_only_when_asked_and_when_nobody_else_uses_them() {
+    let r = Rig::new(12);
+    let shots = r.dir.path().join("shots");
+    r.open(true);
+    let id = r.go(json!({"op": "project"}))["id"].as_str().unwrap().to_string();
+    r.go(json!({"op": "close"}));
+    let of = |id: &str| r.go(json!({"op": "projects"})).as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap();
+    let folder = PathBuf::from(of(&id)["folder"].as_str().unwrap());
+    let photos = || std::fs::read_dir(&folder).map_or(0, |d| d.count());
+    assert!(of(&id)["own"] == true && photos() == 12);
+    // A second edit needs them.
+    let two = r.go(json!({"op": "duplicate_project", "id": id})).as_str().unwrap().to_string();
+    assert_eq!((of(&id)["own"].clone(), of(&two)["own"].clone()), (json!(false), json!(false)));
+    assert!(r.ask(json!({"op": "delete_project", "id": two, "copies": true})).is_err());
+    assert_eq!(photos(), 12);
+    r.go(json!({"op": "delete_project", "id": two}));
+    assert_eq!(photos(), 12, "nobody asked");
+    // Something of the user's own beside them stays.
+    std::fs::write(folder.join("notes.txt"), "mine").unwrap();
+    r.go(json!({"op": "delete_project", "id": id, "copies": true}));
+    assert_eq!(photos(), 1);
+    assert_eq!(walk(&shots).len(), 12, "the card is untouched");
+    // Photos used where they are can't be deleted at all.
+    r.open(false);
+    let id = r.go(json!({"op": "project"}))["id"].as_str().unwrap().to_string();
+    r.go(json!({"op": "close"}));
+    assert_eq!(of(&id)["own"], false);
+    assert!(r.ask(json!({"op": "delete_project", "id": id, "copies": true})).is_err());
+    assert_eq!(walk(&shots).len(), 12);
+}
+
+#[test]
 fn open_review_undo_and_reopen() {
     let r = Rig::new(20);
     r.open(false);

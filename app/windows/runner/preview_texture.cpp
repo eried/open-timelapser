@@ -19,7 +19,10 @@ PreviewTexture::PreviewTexture(flutter::PluginRegistrarWindows* registrar)
   if (auto* view = registrar->GetView()) {
     if (IDXGIAdapter* adapter = view->GetGraphicsAdapter()) {
       DXGI_ADAPTER_DESC desc;
-      if (SUCCEEDED(adapter->GetDesc(&desc))) {
+      // Without a real card, as in a virtual machine, Windows draws by itself. It
+      // is another one each time, so pictures are handed over as pixels then.
+      if (SUCCEEDED(adapter->GetDesc(&desc)) &&
+          !(desc.VendorId == 0x1414 && desc.DeviceId == 0x8c)) {
         card = (static_cast<int64_t>(desc.AdapterLuid.HighPart) << 32) |
                static_cast<int64_t>(desc.AdapterLuid.LowPart);
       }

@@ -473,7 +473,7 @@ impl Inner {
                 }
             }
             "projects" => return Ok(Value::Array(self.projects())),
-            "delete_project" => self.delete(&arg::<String>(v, "id")?)?,
+            "delete_project" => self.delete(&arg::<String>(v, "id")?, v.get("copies") == Some(&Value::Bool(true)))?,
             "duplicate_project" => return Ok(json!(self.duplicate(&arg::<String>(v, "id")?)?)),
             "open" => {
                 let home = self.root.join("projects");
@@ -727,17 +727,44 @@ impl Inner {
                 Some((when()?, m))
             })
             .collect();
+        // Copies in the library that only one project uses can go with it.
+        let uses: Vec<Option<PathBuf>> = v.iter().map(|p| self.kept_in(Path::new(p.1["folder"].as_str()?))).collect();
+        for (k, p) in v.iter_mut().enumerate() {
+            p.1["own"] = (uses[k].is_some() && uses.iter().filter(|u| **u == uses[k]).count() == 1).into();
+        }
         v.sort_by_key(|x| std::cmp::Reverse(x.0));
         v.into_iter().map(|x| x.1).collect()
     }
 
-    /// Removes the edit and its previews. Photos are never touched.
-    fn delete(self: &Arc<Self>, id: &str) -> Result<()> {
+    /// The folder of a timelapse's own in the library that this is, or is in.
+    fn kept_in(&self, folder: &Path) -> Option<PathBuf> {
+        let home = self.root.join("photos");
+        Some(home.join(folder.strip_prefix(&home).ok()?.components().next()?))
+    }
+
+    /// The photos of a project that lie in a folder of their own in the library, and which no other
+    /// project uses. Only these can ever be deleted.
+    fn copies(&self, id: &str) -> Result<(PathBuf, Vec<PathBuf>)> {
+        let all = std::fs::read_dir(self.root.join("projects"))?.flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        let files = |id: &str| Project::load(&self.root.join("projects").join(id).join("project.json")).map(|p| p.set.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+        let mine = files(folder_name(id)?)?;
+        let dir = mine.first().and_then(|f| self.kept_in(f.parent()?)).filter(|d| mine.iter().all(|f| f.starts_with(d)));
+        // One that can't be read may use them too.
+        let shared = |dir: &Path| all.filter(|o| o != id && Project::saved(&self.root.join("projects").join(o).join("project.json"))).any(|o| files(&o).map_or(true, |v| v.iter().any(|f| f.starts_with(dir))));
+        match dir {
+            Some(d) if !shared(&d) => Ok((d, mine)),
+            _ => bail!("These photos are not only this project's, so they stay."),
+        }
+    }
+
+    /// Removes the edit and its previews. Photos stay, but for `copies` made for it.
+    fn delete(self: &Arc<Self>, id: &str, copies: bool) -> Result<()> {
         let dir = self.root.join("projects").join(folder_name(id)?);
         if self.lock().as_ref().is_some_and(|o| o.dir == dir) {
             self.close(true)?;
         }
         drop(only_window(&dir)?);
+        let photos = copies.then(|| self.copies(id)).transpose()?;
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         // The one before goes first, or it would come back in place of the last.
         for f in ["project.bak", "project.part", "project.damaged", "project.json", "lock"] {
@@ -749,6 +776,17 @@ impl Inner {
         let _ = std::fs::remove_dir_all(dir.join("cache"));
         // Only goes when nothing else is in it.
         let _ = std::fs::remove_dir(dir);
+        if let Some((dir, files)) = photos {
+            let left = files.iter().filter(|f| std::fs::remove_file(f).is_err() && f.exists()).count();
+            // Folders only go when nothing else is in them.
+            let inside: HashSet<&Path> = files.iter().filter_map(|f| f.parent()).collect();
+            inside.into_iter().chain([dir.as_path()]).for_each(|d| {
+                let _ = std::fs::remove_dir(d);
+            });
+            if left > 0 {
+                bail!("{left} photos could not be deleted. They are in {}.", dir.display());
+            }
+        }
         Ok(())
     }
 

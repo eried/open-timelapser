@@ -596,11 +596,25 @@ class _Recent extends StatelessWidget {
   String? get _place => p['folder'] as String?;
 
   Future<void> _delete(BuildContext context) async {
+    var copies = false;
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Remove this project?'),
-        content: Text('The edit and its previews go away for good. Your photos stay${_place == null ? ' where they are.' : ': ${gigabytes(num_(p['bytes']))} in $_place'}'),
+        content: StatefulBuilder(
+          builder: (c, set) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('The edit and its previews go away for good.${copies ? '' : ' Your photos stay${_place == null ? ' where they are.' : ': ${gigabytes(num_(p['bytes']))} in $_place'}'}'),
+              if (p['own'] == true) ...[
+                const SizedBox(height: 10),
+                Toggle('Also delete its photos, ${gigabytes(num_(p['bytes']))}', copies, (v) => set(() => copies = v)),
+                if (copies) Text('If they are nowhere else, they are gone for good.', style: TextStyle(color: Tone.brake, fontSize: 13)),
+              ],
+            ],
+          ),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Remove project')),
@@ -608,7 +622,7 @@ class _Recent extends StatelessWidget {
       ),
     );
     if (yes == true) {
-      s.run('delete_project', {'id': p['id']});
+      s.run('delete_project', {'id': p['id'], if (copies) 'copies': true});
       s.closeProject();
     }
   }

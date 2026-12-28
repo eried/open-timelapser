@@ -72,6 +72,8 @@ pub enum Blend {
     Crossfade,
     Trail,
     Flow,
+    /// All photos that pass while a picture of the video lasts.
+    All,
 }
 
 /// The user sets one, the other follows.

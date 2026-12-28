@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: amd64
 Maintainer: Open Timelapser <https://github.com/eried/open-timelapser/issues>
 Installed-Size: @SIZE@
-Depends: libc6 (>= @GLIBC@), libstdc++6, ffmpeg, libgtk-3-0, libasound2, libudev1, libvulkan1, libgomp1, mesa-vulkan-drivers | nvidia-driver
+Depends: libc6 (>= @GLIBC@), libstdc++6, ffmpeg, libgtk-3-0, libegl1, libgl1, libgles2, libasound2, libudev1, libvulkan1, libgomp1, mesa-vulkan-drivers | nvidia-driver
 Recommends: libasound2-plugins, xdg-utils
 Section: video
 Priority: optional

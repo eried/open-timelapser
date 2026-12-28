@@ -223,7 +223,7 @@ fn stream(path: &Path, take: &mut dyn FnMut(&[f32]) -> bool) -> Result<()> {
     }
     let mut dec = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, AAC, FLAC, OGG, Opus, WAV and AIFF work."))?;
+        .map_err(|_| anyhow::anyhow!("This kind of sound is not supported. MP3, AAC, Apple Lossless, FLAC, OGG, Opus, WAV and AIFF work."))?;
     loop {
         let p = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -819,6 +819,10 @@ pub(crate) mod tests {
         // Apple Lossless lies in the same kind of file as AAC does.
         let p = d.path().join("c.m4a");
         assert!(ffmpeg(&["-c:a", "alac"], &p));
+        is_the_tone(&whole(&p).unwrap());
+        // One that nobody here can read says what works.
+        let p = d.path().join("d.m4a");
+        assert!(ffmpeg(&["-c:a", "ac3", "-f", "mp4"], &p));
         let why = whole(&p).err().unwrap().to_string();
         assert!(why.contains("AAC") && !why.contains("M4A"), "{why}");
     }
