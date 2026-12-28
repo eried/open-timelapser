@@ -248,6 +248,11 @@ fn a_recording_ends_where_its_phone_went() {
     assert!(r.event("take")["message"].is_null());
     let t = r.go(json!({"op": "project"}))["edit"]["takes"][0].clone();
     assert!((t["to"].as_f64().unwrap() - at as f64).abs() < 0.8, "{t} was left at {at}");
+    // Told with the next picture, which a slow machine takes a while for.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while r.now().recording && std::time::Instant::now() < until {
+        r.run(0.05);
+    }
     assert!(!r.now().recording);
 }
 

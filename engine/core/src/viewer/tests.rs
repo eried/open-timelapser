@@ -260,8 +260,9 @@ fn a_recording_has_sixty_samples_to_the_second() {
     s.wait("the recording", || !s.takes.lock().unwrap().is_empty());
     let v = s.takes.lock().unwrap()[0].clone();
     // Of the video, which falls behind the clock where drawing is slow.
-    let a_second = v.len() as f64 / s.viewer.status().t;
-    assert!((50.0..68.0).contains(&a_second), "{a_second:.0} a second");
+    let (long, t) = (v.len() as f64 / 60.0, s.viewer.status().t);
+    // The last picture, which lasts a tenth of a second at most, may be in one of them only.
+    assert!((long - t).abs() < 0.12, "{long:.2} s of samples for {t:.2} s");
     // The way itself is kept: as far, and never back.
     assert!((v.last().unwrap().yaw - (k - 1) as f32 * 0.1).abs() < 1.0, "{:?} of {k}", v.last());
     assert!(v.windows(2).all(|w| w[1].yaw >= w[0].yaw - 1e-3 && w[1].f >= w[0].f));
