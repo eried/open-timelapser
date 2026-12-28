@@ -81,7 +81,14 @@ jobs:
             if (Select-String 'bench done' app.log -Quiet) { break }
             Start-Sleep 5
           }
-          Get-Content app.log, trouble.log
+          Get-Content app.log, trouble.log, "$env:OTL_LIBRARY\log.txt" -ErrorAction SilentlyContinue
+          Get-ChildItem $env:OTL_LIBRARY -Recurse -Depth 2 -Name | Select-Object -First 30
+          "The app $(if ($app.HasExited) { "ended with $($app.ExitCode)" } else { 'is open' })."
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $pic = [Drawing.Bitmap]::new($b.Width, $b.Height)
+          [Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+          $pic.Save("$PWD\screen.png")
           if (-not (Select-String 'bench done' app.log -Quiet)) { throw 'The app did not play the photos.' }
           if (Select-String 'panicked' app.log, trouble.log -Quiet) { throw 'The engine had trouble.' }
           # Some of it is too slow to be measured without a graphics card ("engine null"), but not all.
@@ -96,6 +103,14 @@ jobs:
           for ($i = 0; $i -lt 40 -and (Test-Path $dir); $i++) { Start-Sleep -Milliseconds 500 }
           if (Test-Path $dir) { Get-ChildItem $dir -Recurse -Name; throw 'Files stay behind.' }
           if (Test-Path 'HKCU:\Software\Open Timelapser') { throw 'Its registry key stays behind.' }
+
+      - name: What the screen showed
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screen
+          path: screen.png
+          if-no-files-found: ignore
 
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/')

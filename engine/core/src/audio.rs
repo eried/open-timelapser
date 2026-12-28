@@ -734,11 +734,15 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         for (coder, name, layout) in [("libvorbis", "a.ogg", "stereo"), ("libopus", "b.oga", "stereo"), ("libopus", "c.opus", "mono"), ("libopus", "d.ogg", "5.1")] {
             let p = d.path().join(name);
-            let made = std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-f", "lavfi", "-i", "sine=440:duration=3", "-af", &format!("volume=4,aformat=channel_layouts={layout}"), "-c:a", coder])
-                .arg(&p)
-                .status();
-            if !made.is_ok_and(|s| s.success()) {
+            let make = |coder: &str| {
+                std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=3", "-af", &format!("volume=4,aformat=channel_layouts={layout}"), "-c:a", coder, "-strict", "-2"])
+                    .arg(&p)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            // Some FFmpegs only have their own way to make these.
+            if !make(coder) && !make(&coder[3..]) {
                 return crate::missing("ffmpeg");
             }
             if layout == "5.1" {
