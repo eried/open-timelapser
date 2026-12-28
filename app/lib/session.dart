@@ -272,6 +272,9 @@ class Session extends ChangeNotifier {
     // What follows a change is about the project as it is after it.
     if (_stale && e['event'] != 'edited') _read();
     switch (e['event']) {
+      case 'awake':
+        // Steered from outside the window. The next beats show what came of it.
+        return poke();
       case 'sets':
         scanning = false;
         sets = List<Json>.from(e['sets'] as List);
@@ -491,11 +494,12 @@ class Session extends ChangeNotifier {
 
   // --- the beat of the screen --------------------------------------------------
 
-  int _quiet = 0;
+  /// Since when nothing changed, in the time of the ticker.
+  Duration? _quiet;
 
   /// Keeps the preview and the playhead moving. Stops by itself when all is still.
   void poke() {
-    _quiet = 0;
+    _quiet = null;
     final t = _ticker;
     if (t != null && !t.isActive) t.start();
   }
@@ -504,7 +508,7 @@ class Session extends ChangeNotifier {
   double? recFrom;
   final recPath = <(double, double, double)>[];
 
-  void _beat(Duration _) {
+  void _beat(Duration now) {
     engine.tick();
     final s = engine.status();
     if (s.recording) {
@@ -519,10 +523,11 @@ class Session extends ChangeNotifier {
       // Afterwards the move can be watched in peace.
       follow(false);
     }
-    if (!s.same(status.value) || s.playing || s.recording) _quiet = 0;
+    if (!s.same(status.value) || s.playing || s.recording) _quiet = null;
     // Told only when there is something new, or the screen is built again for nothing.
     if (!s.same(status.value) || s.drawn != status.value.drawn) status.value = s;
-    if (++_quiet > 40) _ticker?.stop();
+    // Longer than a picture waits for its photo, on fast screens too.
+    if (now - (_quiet ??= now) > const Duration(seconds: 1)) _ticker?.stop();
   }
 
   // --- actions -----------------------------------------------------------------

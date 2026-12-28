@@ -4,6 +4,8 @@ use crate::synth::{frame, Scene as Pretend};
 use crate::viewer::Memory;
 
 mod timing;
+mod song;
+mod steering;
 
 struct Rig {
     dir: tempfile::TempDir,

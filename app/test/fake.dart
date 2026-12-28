@@ -44,6 +44,9 @@ class FakeEngine extends Engine {
   void pad(String? name, List<double> axes, int held) => pads.add((name, axes, held));
   final _events = StreamController<Json>.broadcast(sync: true);
   Status now = const Status(duration: 3.3, photo: 10, fov: 80);
+
+  /// The networks this computer is on.
+  List<(String, String)> networks = const [('Wi-Fi', '192.168.1.20')];
   bool opened = false;
 
   /// Whether the first picture comes at once.
@@ -125,7 +128,7 @@ class FakeEngine extends Engine {
       'info': <String>[], 'info_at': 'top_left', 'info_xy': null, 'info_size': 1.0, 'spot': null, 'spot_zone': 0.0, //
     },
     'music': {
-      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'mute': false, 'follow': false, //
+      'path': null, 'offset': 0.0, 'beats': <double>[], 'loud': <double>[], 'wave': <double>[], 'rise': <double>[], 'mute': false, 'volume': 1.0, 'follow': false, //
       'find': <String, dynamic>{
         'hits': true,
         'range': [30.0, 16000.0],
@@ -241,12 +244,18 @@ class FakeEngine extends Engine {
         t['to'] = was.to + was.trim[1] - was.shift + now.shift - now.trim[1];
         _tell({'event': 'edited', 'frames': false});
       case 'remote' when args['on'] == true:
-        return {
-          'url': 'http://192.168.1.20:5000/0123456789abcdef0123456789abcdef',
-          'qr': [
-            for (var y = 0; y < 33; y++) [for (var x = 0; x < 33; x++) (x + y).isEven],
-          ],
-        };
+        if (networks.isEmpty) throw EngineError('This computer is not on a network. Connect it to the one your phone is on.');
+        final ways = [
+          for (final (name, ip) in networks)
+            {
+              'name': name,
+              'url': 'http://$ip:5000/0123456789abcdef0123456789abcdef',
+              'qr': [
+                for (var y = 0; y < 33; y++) [for (var x = 0; x < 33; x++) (x + y).isEven],
+              ],
+            },
+        ];
+        return {...ways.first, 'ways': ways};
       // A corner is the spot itself, scaled: round from x, down from y.
       case 'point_at':
         return [num_(args['x']) * 360 - 180, num_(args['y']) * 90];
@@ -323,8 +332,11 @@ class FakeEngine extends Engine {
   Status status() => now;
   @override
   Future<int?> texture() async => null;
+
+  /// How often the next picture was asked for.
+  int ticks = 0;
   @override
-  void tick() {}
+  void tick() => ticks++;
   @override
   void stop() => calls.add({'op': 'stop'});
 }

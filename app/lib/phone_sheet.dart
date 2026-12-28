@@ -3,6 +3,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'engine.dart';
 import 'session.dart';
 import 'style.dart';
 
@@ -14,17 +15,27 @@ class PhoneSheet extends StatefulWidget {
 }
 
 class _PhoneSheetState extends State<PhoneSheet> {
-  String? _url;
-  List<List<bool>> _qr = const [];
+  /// The networks a phone can come over, the likeliest first, and the one chosen.
+  List<Json> _ways = const [];
+  int _way = 0;
+  String? _why;
   Session get s => widget.session;
 
   @override
   void initState() {
     super.initState();
-    final r = s.run('remote', {'on': true});
-    if (r == null) return;
-    _url = r['url'] as String;
-    _qr = [for (final row in r['qr'] as List) List<bool>.from(row as List)];
+    _ask();
+  }
+
+  void _ask() {
+    try {
+      final r = s.engine.call('remote', {'on': true}) as Json;
+      _ways = List<Json>.from(r['ways'] as List);
+      _way = 0;
+      _why = null;
+    } on EngineError catch (e) {
+      _why = e.message;
+    }
   }
 
   @override
@@ -53,8 +64,8 @@ class _PhoneSheetState extends State<PhoneSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: linked
                 ? const [Text('Press Record on the phone and move it like a camera. The move appears here as a take.')]
-                : _url == null
-                ? const [Text('The connection for the phone could not be opened.')]
+                : _why != null
+                ? [Text(_why!)]
                 : [
                     const Text('Scan this with the camera of your phone. Both need to be on the same network.'),
                     const SizedBox(height: 16),
@@ -62,19 +73,37 @@ class _PhoneSheetState extends State<PhoneSheet> {
                       child: Semantics(
                         label: 'QR code with the address for your phone',
                         image: true,
-                        child: SizedBox.square(dimension: 260, child: CustomPaint(painter: QrPainter(_qr))),
+                        child: SizedBox.square(
+                          dimension: 260,
+                          child: CustomPaint(
+                            painter: QrPainter([for (final row in _ways[_way]['qr'] as List) List<bool>.from(row as List)]),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 14),
-                    SelectableText(_url!, style: quiet.merge(digits)),
+                    SelectableText(_ways[_way]['url'] as String, style: quiet.merge(digits)),
                     const SizedBox(height: 8),
+                    // A computer can be on several networks, and only one of them has the phone on it.
+                    if (_ways.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Combo<int>(
+                          tip: 'The network your phone is on',
+                          label: Text(_ways[_way]['name'] as String, style: digitsAt13),
+                          lines: [
+                            for (final (i, w) in _ways.indexed) (value: i, child: Text('${w['name']}, ${Uri.parse(w['url'] as String).host}'), on: i == _way),
+                          ],
+                          onPicked: (i) => setState(() => _way = i),
+                        ),
+                      ),
                     const Quiet('If the phone finds nothing, let Open Timelapser through the firewall of this computer on private networks. Guest networks often keep devices apart.'),
                   ],
           ),
         ),
       ),
       actions: [
-        if (linked) TextButton(onPressed: _end, child: const Text('Disconnect')),
+        if (linked) TextButton(onPressed: _end, child: const Text('Disconnect')) else if (_why != null) TextButton(onPressed: () => setState(_ask), child: const Text('Try again')),
         FilledButton(onPressed: () => Navigator.pop(context), child: Text(linked ? 'Done' : 'Close')),
       ],
     ),

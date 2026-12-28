@@ -1139,7 +1139,7 @@ class _MusicState extends State<_Music> {
   Model get m => widget.m;
 
   Future<void> _pick() async {
-    final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
+    final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'aif', 'aiff', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
     if (f != null) s.tool('song', 'Finding the beats', {'path': f});
   }
 
@@ -1214,6 +1214,7 @@ class _MusicState extends State<_Music> {
         onChanged: (v) => _set({'offset': v}),
         onEnd: s.settle,
       ),
+      Dial(label: 'How loud', value: num_(m.music['volume'], 1), reset: 1, onChanged: (v) => _set({'volume': v}), onEnd: s.settle),
       Toggle(
         'Leave the song out of the export',
         m.music['mute'] as bool,

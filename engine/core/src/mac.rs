@@ -252,7 +252,7 @@ impl Out {
         Ok(Out(p))
     }
 
-    /// Seconds of sound still to be heard.
+    /// Seconds until sound written now is heard.
     pub fn ahead(&self) -> f64 {
         let pairs = unsafe { c::otl_mac_ahead(self.0) };
         pairs / RATE as f64

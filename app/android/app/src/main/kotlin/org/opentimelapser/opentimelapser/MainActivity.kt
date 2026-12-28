@@ -1,11 +1,17 @@
 package org.opentimelapser.opentimelapser
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.input.InputManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -18,6 +24,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var links: MethodChannel? = null
     private var pads: MethodChannel? = null
+    private var sounds: MethodChannel? = null
     private lateinit var files: Files
 
     /**
@@ -43,6 +50,17 @@ class MainActivity : FlutterActivity() {
         }
         EventChannel(m, "opentimelapser/hold").setStreamHandler(Hold())
         pads = MethodChannel(m, "opentimelapser/pad")
+        sounds = MethodChannel(m, "opentimelapser/sound").apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "plays") {
+                    plays = call.arguments == true
+                    share()
+                    result.success(null)
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
         screen = screen ?: Screen(engine.renderer)
         MethodChannel(m, "opentimelapser/preview").setMethodCallHandler(screen)
         files = Files(this, MethodChannel(m, "opentimelapser/files"))
@@ -57,6 +75,23 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.dataString?.let { links?.invokeMethod("link", it) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val input = getSystemService(INPUT_SERVICE) as InputManager
+        input.registerInputDeviceListener(plugs, null)
+        // It may have gone meanwhile.
+        pad?.let { if (InputDevice.getDevice(it) == null) gone() }
+        seen = true
+        share()
+    }
+
+    override fun onStop() {
+        (getSystemService(INPUT_SERVICE) as InputManager).unregisterInputDeviceListener(plugs)
+        seen = false
+        share()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -79,13 +114,35 @@ class MainActivity : FlutterActivity() {
     private val axes = FloatArray(6)
     private var held = 0
 
+    /** The controller that was used last. */
+    private var pad: Int? = null
+
+    /** One that is switched off or whose battery ends lets go of nothing. Android only says it is gone. */
+    private val plugs = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) {}
+        override fun onInputDeviceChanged(id: Int) {}
+        override fun onInputDeviceRemoved(id: Int) {
+            if (id == pad) gone()
+        }
+    }
+
+    private fun gone() {
+        pad = null
+        held = 0
+        axes.fill(0f)
+        tell(null)
+    }
+
     private fun tell(name: String?) {
         pads?.invokeMethod("pad", if (name == null) null else listOf(name, axes.map { it.toDouble() }, held))
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
-        if (e.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK || e.action != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(e)
-        val a = { k: Int -> e.getAxisValue(k) }
+        val taken = e.action == MotionEvent.ACTION_CANCEL
+        if (e.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK || e.action != MotionEvent.ACTION_MOVE && !taken) return super.dispatchGenericMotionEvent(e)
+        pad = e.deviceId
+        // Taken back, the sticks count as let go.
+        val a = { k: Int -> if (taken) 0f else e.getAxisValue(k) }
         axes[0] = a(MotionEvent.AXIS_X)
         axes[1] = -a(MotionEvent.AXIS_Y)
         axes[2] = a(MotionEvent.AXIS_Z)
@@ -102,6 +159,7 @@ class MainActivity : FlutterActivity() {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val bit = if (e.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || e.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) BUTTONS[e.keyCode] else null
         if (bit == null) return super.dispatchKeyEvent(e)
+        pad = e.deviceId
         held = if (e.action == KeyEvent.ACTION_DOWN) held or bit else held and bit.inv()
         tell(e.device?.name ?: "Controller")
         return true
@@ -114,6 +172,41 @@ class MainActivity : FlutterActivity() {
             held = 0
             axes.fill(0f)
             tell("Controller")
+        }
+    }
+
+    // ---- The song of the preview ----
+
+    /** Whether the song plays, and whether the app can be seen. Out of sight it is quiet. */
+    private var plays = false
+    private var seen = false
+    private var focus: AudioFocusRequest? = null
+
+    /** The headphones were pulled out. */
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) = hush()
+    }
+
+    private fun hush() {
+        sounds?.invokeMethod("hush", null)
+    }
+
+    /** Other apps pause their music while the song plays, and go on with it afterwards. */
+    private fun share() {
+        val on = plays && seen
+        if (on == (focus != null)) return
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        if (on) {
+            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setOnAudioFocusChangeListener { if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) hush() }
+                .build()
+                .also { audio.requestAudioFocus(it) }
+            registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        } else {
+            focus?.let { audio.abandonAudioFocusRequest(it) }
+            focus = null
+            unregisterReceiver(noisy)
         }
     }
 

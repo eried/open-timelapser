@@ -27,7 +27,7 @@ impl Rig {
             _lock: None,
             go_on: false,
             anchor: Anchor::Ground,
-            early: false,
+            early: false, aligning: 0, song: None,
         });
         self.studio.0.changed(true).unwrap();
     }

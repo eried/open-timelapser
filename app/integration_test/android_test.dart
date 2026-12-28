@@ -164,6 +164,21 @@ void main() {
     engine.call('undo');
     await wait(500);
 
+    // ---- work that is refused at once, after which Android must not end the app
+    final session = t.widget<Editor>(find.byType(Editor)).session;
+    engine.call('edit', {
+      'patch': {
+        'decisions': {for (var i = 0; i < session.model!.count; i++) '$i': false},
+      },
+    });
+    await wait(500);
+    session.startExport(const ['vertical'], '$own/out');
+    session.tool('level', 'Levelling the horizon');
+    await wait(3000);
+    say('still there after work that was refused');
+    engine.call('undo');
+    await wait(500);
+
     // ---- effects, then exports
     engine.call('edit', {
       'patch': {

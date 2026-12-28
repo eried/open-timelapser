@@ -8,6 +8,7 @@ import 'package:opentimelapser/controller.dart';
 import 'package:opentimelapser/editor.dart';
 import 'package:opentimelapser/engine.dart';
 import 'package:opentimelapser/main.dart';
+import 'package:opentimelapser/phone_sheet.dart';
 import 'package:opentimelapser/style.dart';
 
 import 'fake.dart';
@@ -20,6 +21,14 @@ class FakeSocket extends Stream<dynamic> implements WebSocket {
   final _in = StreamController<dynamic>(sync: true);
   void tell(Json now) => _in.add(jsonEncode(now));
 
+  /// The computer hangs up, with a reason as a number.
+  void end(int code) {
+    closeCode = code;
+    _in.close();
+  }
+
+  @override
+  int? closeCode;
   @override
   int get readyState => WebSocket.open;
   @override
@@ -63,6 +72,26 @@ void main() {
     );
     await t.pump();
     return (ws, hold);
+  }
+
+  /// The same, with a new line each time the phone calls.
+  Future<List<FakeSocket>> calls(WidgetTester t) async {
+    final lines = <FakeSocket>[];
+    await t.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        home: Controller(
+          Address.parse('http://192.168.1.20:5000/$key')!,
+          connect: (_) async {
+            lines.add(FakeSocket());
+            return lines.last;
+          },
+          held: const Stream.empty(),
+        ),
+      ),
+    );
+    await t.pump();
+    return lines;
   }
 
   Json now({bool recording = false, bool aim = false, double rate = 1}) => //
@@ -130,6 +159,82 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a finger takes the picture along, whatever shape it has', (t) async {
+    // A wide picture on an upright phone, an upright one on a phone held sideways.
+    for (final (size, shape) in const [(Size(412, 915), 16 / 9), (Size(915, 412), 9 / 16)]) {
+      final (ws, _) = await start(t, size: size);
+      ws.tell({...now(), 'aspect': shape});
+      await t.pump();
+      final room = t.getSize(find.descendant(of: find.byType(Controller), matching: find.byType(LayoutBuilder)).first);
+      final wide = room.width < room.height * shape ? room.width : room.height * shape;
+      final long = shape > 1 ? wide : wide / shape;
+      final g = await t.startGesture(const Offset(120, 150));
+      await g.moveBy(const Offset(40, 0));
+      ws.said.clear();
+      await g.moveBy(const Offset(100, 0));
+      await g.up();
+      final moved = [for (final s in ws.said) if (s['drag'] != null) (s['drag'] as List)[0] as num].fold<num>(0, (a, b) => a + b);
+      expect(moved, closeTo(100 / long, 0.001), reason: '$size');
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a phone that was thrown out waits to be asked back', (t) async {
+    final lines = await calls(t);
+    lines.last.tell(now());
+    await t.pump();
+    lines.last.end(4000);
+    await t.pump();
+    expect(find.text('Another phone took over.'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    expect(lines, hasLength(1), reason: 'or two phones throw each other out for ever');
+    await t.tap(find.text('Steer from here'));
+    await t.pump();
+    expect(lines, hasLength(2));
+    lines.last.tell(now());
+    await t.pump();
+    expect(find.text('Another phone took over.'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a link that broke is made again', (t) async {
+    final lines = await calls(t);
+    lines.last.tell(now());
+    await t.pump();
+    lines.last.end(1006);
+    await t.pump();
+    expect(find.textContaining('The computer does not answer'), findsOneWidget);
+    await t.pump(const Duration(seconds: 3));
+    expect(lines, hasLength(2));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a computer that went to sleep is noticed', (t) async {
+    final lines = await calls(t);
+    // One that has nothing new to tell still says so now and then.
+    for (var i = 0; i < 5; i++) {
+      lines.last.tell(now());
+      await t.pump(const Duration(seconds: 2));
+    }
+    expect(lines, hasLength(1));
+    expect(find.textContaining('does not answer'), findsNothing);
+    await t.pump(const Duration(seconds: 5));
+    expect(find.textContaining('The computer does not answer'), findsOneWidget);
+    // Its buttons would do nothing.
+    expect(t.widget<TextButton>(find.widgetWithText(TextButton, 'Play')).onPressed, isNull);
+    await t.pump(const Duration(seconds: 3));
+    expect(lines, hasLength(2));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('leaving ends the recording', (t) async {
+    final (ws, _) = await start(t);
+    ws.tell(now(recording: true));
+    await t.pump();
+    await t.pumpWidget(const SizedBox());
+    expect(ws.said.last, {'record': false});
+  });
+
   testWidgets('fits a phone held either way', (t) async {
     for (final size in const [Size(360, 640), Size(915, 412)]) {
       final (ws, _) = await start(t, size: size);
@@ -138,6 +243,48 @@ void main() {
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
     }
+  });
+
+  Future<FakeEngine> sheet(WidgetTester t, List<(String, String)> networks) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1480, 940);
+    addTearDown(t.view.reset);
+    final e = FakeEngine()..networks = networks;
+    await t.pumpWidget(App(e));
+    e.call('open', {'set': 'a'});
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byIcon(Icons.videocam_outlined).last);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Steer with your phone'));
+    await t.pumpAndSettle();
+    return e;
+  }
+
+  testWidgets('on several networks the phone can be led to another one', (t) async {
+    await sheet(t, const [('Wi-Fi', '192.168.1.20'), ('Ethernet', '10.0.0.7')]);
+    expect(find.text('http://192.168.1.20:5000/$key'), findsOneWidget);
+    await t.tap(find.byTooltip('The network your phone is on'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Ethernet, 10.0.0.7'));
+    await t.pumpAndSettle();
+    expect(find.text('http://10.0.0.7:5000/$key'), findsOneWidget);
+    expect(find.text('http://192.168.1.20:5000/$key'), findsNothing);
+    expect(t.takeException(), isNull);
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('without a network there is no code, only the reason', (t) async {
+    final e = await sheet(t, const []);
+    expect(find.textContaining('This computer is not on a network.'), findsOneWidget);
+    expect(find.byType(QrPainter), findsNothing);
+    e.networks = const [('Wi-Fi', '192.168.1.20')];
+    await t.tap(find.text('Try again'));
+    await t.pumpAndSettle();
+    expect(find.text('http://192.168.1.20:5000/$key'), findsOneWidget);
+    expect(find.byTooltip('The network your phone is on'), findsNothing, reason: 'nothing to choose');
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
   });
 
   testWidgets('the computer shows a code and opens the door only while needed', (t) async {

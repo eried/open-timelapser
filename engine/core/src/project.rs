@@ -550,7 +550,7 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Music {
     pub path: Option<String>,
@@ -563,11 +563,20 @@ pub struct Music {
     pub wave: Vec<f32>,
     pub rise: Vec<f32>,
     pub mute: bool,
+    /// How loud it is, from 0 to 1 for as loud as the song itself.
+    pub volume: f32,
     /// How the beats are found.
     pub find: Find,
     /// The speed follows the song: the Timing lane is made again whenever something changes.
     pub follow: bool,
     pub beat: Beat,
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        let none = Vec::new;
+        Music { path: None, offset: 0.0, beats: none(), loud: none(), wave: none(), rise: none(), mute: false, volume: 1.0, find: Default::default(), follow: false, beat: Default::default() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -902,6 +911,7 @@ impl Project {
         };
         let u = &mut self.music;
         u.offset = fix(u.offset, 0.0, 36_000.0, 0.0);
+        u.volume = fix(u.volume, 0.0, 1.0, 1.0);
         u.find.tempo[0] = fix(u.find.tempo[0], 40.0, 235.0, 60.0);
         u.find.tempo[1] = fix(u.find.tempo[1], u.find.tempo[0] + 5.0, 240.0, 180.0);
         u.find.sense = fix(u.find.sense, 0.0, 1.0, 0.5);

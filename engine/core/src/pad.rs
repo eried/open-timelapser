@@ -99,21 +99,33 @@ impl Pad {
     }
 }
 
-/// Reads the first connected controller. None where controllers cannot be read.
+/// The controller in the user's hands: the one that was used last, while it is connected.
 #[cfg(not(target_os = "android"))]
-pub struct Reader(gilrs::Gilrs);
+fn in_hand<T: Copy + PartialEq>(connected: &[T], used: Option<T>) -> Option<T> {
+    used.filter(|u| connected.contains(u)).or(connected.first().copied())
+}
+
+/// Reads the controller in use. None where controllers cannot be read.
+#[cfg(not(target_os = "android"))]
+pub struct Reader(gilrs::Gilrs, Option<gilrs::GamepadId>);
 
 #[cfg(not(target_os = "android"))]
 impl Reader {
     pub fn new() -> Option<Reader> {
-        gilrs::Gilrs::new().ok().map(Reader)
+        gilrs::Gilrs::new().ok().map(|g| Reader(g, None))
     }
 
     /// The controller's name and what it does now, or None when none is connected.
     pub fn read(&mut self) -> Option<(String, Input)> {
-        use gilrs::{Axis, Button};
-        while self.0.next_event().is_some() {}
-        let (_, g) = self.0.gamepads().find(|(_, g)| g.is_connected())?;
+        use gilrs::{Axis, Button, EventType};
+        while let Some(e) = self.0.next_event() {
+            // One that lies on the table trembles a little, and must not take over.
+            if matches!(e.event, EventType::ButtonPressed(..)) || matches!(e.event, EventType::AxisChanged(_, v, _) if v.abs() > 0.5) {
+                self.1 = Some(e.id);
+            }
+        }
+        let all: Vec<_> = self.0.gamepads().map(|(id, _)| id).collect();
+        let g = self.0.gamepad(in_hand(&all, self.1)?);
         let ax = |a| g.value(a);
         let on = |b| g.is_pressed(b);
         let trig = |b| g.button_data(b).map_or(0.0, |d| d.value());
@@ -199,6 +211,17 @@ mod tests {
         // Turning wraps around.
         let w = p.step(&full, 1.0, Camera { yaw: 170.0, ..cam() }).0.unwrap();
         assert!((w.yaw - -100.0).abs() < 0.01, "{}", w.yaw);
+    }
+
+    /// A wheel, a flight stick or a forgotten second pad may come first in the system's list.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn the_controller_that_is_used_is_the_one_heard() {
+        assert_eq!(in_hand(&[3, 7], Some(7)), Some(7));
+        assert_eq!(in_hand(&[3, 7], None), Some(3));
+        // It was unplugged.
+        assert_eq!(in_hand(&[3], Some(7)), Some(3));
+        assert_eq!(in_hand(&[], Some(7)), None);
     }
 
     #[test]

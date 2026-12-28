@@ -71,6 +71,8 @@ struct State {
     tick: bool,
     dirty: bool,
     lean: bool,
+    /// A phone looks on, so playing goes on also while a hidden window asks for no pictures.
+    watched: bool,
     /// A project being left, and where its opening picture goes.
     farewell: Option<(Scene, PathBuf)>,
     /// A song read a moment ago, kept until its project comes to use it.
@@ -124,7 +126,7 @@ fn even(v: &[(f64, Sample)]) -> Vec<Sample> {
     (0..(long * 60.0).ceil() as usize).map(|k| at(k as f64 / 60.0)).chain([last]).collect()
 }
 
-/// A small copy of the picture for a phone, made only when asked for.
+impl State {
 #[derive(Default)]
 pub struct Tap {
     pub want: bool,
@@ -164,6 +166,7 @@ impl Viewer {
             tick: false,
             dirty: false,
             lean: false,
+            watched: false,
             farewell: None,
             song: None,
             quit: false,
@@ -264,6 +267,10 @@ impl Viewer {
             s.answer();
             s.dirty = true;
         })
+    }
+    /// Whether a phone gets the pictures too.
+    pub fn watched(&self, on: bool) {
+        self.with(|s| s.watched = on)
     }
     /// The direction under a spot of the preview (0 to 1 across and down), as the camera sees
     /// it: degrees round and degrees from straight down.
@@ -444,6 +451,8 @@ fn renderer(gpu: &Arc<Gpu>, size: (u32, u32), mut room: u32) -> Renderer {
 
 /// How long a project waits for the window to say its size.
 const UNASKED: Duration = Duration::from_millis(500);
+/// How long playing waits for a window to ask for the next picture while a phone looks on.
+const UNASKED_NEXT: Duration = Duration::from_millis(40);
 
 const IDLE: Duration = Duration::from_millis(180);
 
@@ -602,7 +611,13 @@ impl Painter {
                         break;
                     }
                     s.tick = false;
-                    if s.scene.is_some() && !rested && !s.now.playing {
+                    if s.watched && s.now.playing {
+                        let left = UNASKED_NEXT.saturating_sub(last.elapsed());
+                        if left.is_zero() {
+                            break;
+                        }
+                        s = c.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+                    } else if s.scene.is_some() && !rested && !s.now.playing {
                         // Whatever arrives wakes this at once.
                         s = c.wait_timeout(s, IDLE.saturating_sub(still.elapsed()).max(Duration::from_millis(30))).unwrap_or_else(|e| e.into_inner()).0;
                         waited = still.elapsed() >= IDLE;
@@ -654,9 +669,10 @@ impl Painter {
                     self.speaker.give(&path, song);
                 }
                 // An export needs the memory, and reads the song itself.
-                self.speaker.song(music.path.as_deref().filter(|_| !s.lean));
+                let from = music.offset.max(0.0) as f64;
+                self.speaker.song(music.path.as_deref().filter(|_| !s.lean).map(|p| (p, from, from + end)));
                 // Picture and sound start together. Once running, nothing holds the picture up.
-                s.now.waiting = s.now.playing && !moving && !self.speaker.ready(music.offset.max(0.0) as f64 + s.now.t);
+                s.now.waiting = s.now.playing && !moving && !self.speaker.ready(from + s.now.t);
                 let mut step = 0.0;
                 // The first picture after pressing play belongs to the old position.
                 if s.now.playing && !s.now.waiting && std::mem::replace(&mut moving, true) {
@@ -691,7 +707,7 @@ impl Painter {
                 }
                 s.now = Status { photo: f, duration: end, cam, recording: s.rec.is_some(), looking: s.aim.is_some(), ..s.now };
                 if s.now.playing {
-                    self.speaker.at(music.offset.max(0.0) as f64 + s.now.t, end - s.now.t, s.now.rate as f64, begun, s.now.waiting);
+                    self.speaker.at(from + s.now.t, end - s.now.t, s.now.rate as f64, begun, s.now.waiting, music.volume);
                 } else {
                     self.speaker.stop();
                 }

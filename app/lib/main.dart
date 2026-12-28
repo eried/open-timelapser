@@ -225,8 +225,19 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       widget.engine.stop();
       return AppExitResponse.exit;
     },
+    onInactive: () => _front(false),
+    onResume: () => _front(true),
   );
   bool _asking = false;
+
+  /// On Linux and a Mac a controller is heard whichever program it is meant for.
+  void _front(bool on) {
+    try {
+      widget.engine.call('pad', {'on': on});
+    } on EngineError {
+      // The app is about to close.
+    }
+  }
 
   /// Asks before work or changes would be lost.
   Future<bool> _mayClose() async {
@@ -269,9 +280,25 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       final a = c.arguments as List?;
       widget.engine.pad(a?[0] as String?, [for (final v in (a?[1] as List?) ?? const []) (v as num).toDouble()], (a?[2] as int?) ?? 0);
     });
+    // The headphones were pulled out, or a call came in.
+    _sound.setMethodCallHandler((_) async {
+      if (_session.status.value.playing) _session.run('play', {'on': false});
+    });
+    _session.status.addListener(_tellSound);
     for (final l in _work) {
       l.addListener(_tellWork);
     }
+  }
+
+  static const _sound = MethodChannel('opentimelapser/sound');
+  bool _sounds = false;
+
+  /// While the song plays, a phone keeps other sound quiet and listens for the headphones.
+  void _tellSound() {
+    final on = _session.status.value.playing && _session.model?.music['path'] != null;
+    if (on == _sounds) return;
+    _sounds = on;
+    _sound.invokeMethod<void>('plays', on);
   }
 
   late final List<Listenable> _work = [_session, _session.export, _session.video];
@@ -291,6 +318,7 @@ class _ShellState extends State<Shell> with SingleTickerProviderStateMixin {
       for (final l in _work) {
         l.removeListener(_tellWork);
       }
+      _session.status.removeListener(_tellSound);
     }
     _session.dispose();
     super.dispose();
