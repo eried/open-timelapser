@@ -1,10 +1,10 @@
 //! Looking at a whole night at once, and helpers that fill in part of an edit.
 
-use crate::analyze::{LightPreset, CELLS_X, CELLS_Y};
+use crate::analyze::LightPreset;
 use crate::catalog::SetInfo;
 use crate::ingest::{self, Analysis};
 use crate::jpeg::{self, Rgb};
-use crate::project::{BeatMode, Ease, Key, Music, Pace, Project, Sample, SpeedPoint, SpeedTrack};
+use crate::project::{BeatMode, Ease, Key, Music, Pace, Project, SpeedPoint, SpeedTrack};
 use crate::rot::{apply, Span};
 use crate::timeline::{both, key_at, own_speed, short, speed, speed_between, steps, track_at, Timeline, STEPS};
 use anyhow::{bail, Context, Result};
@@ -207,54 +207,6 @@ fn pick(p: &Rgb, span: Span, d: [f32; 3]) -> [u8; 3] {
     [p.px[i], p.px[i + 1], p.px[i + 2]]
 }
 
-/// A camera move that keeps the brightest green part of the sky in view.
-pub fn aurora_path(a: &Analysis, tl: &Timeline, section: [u32; 2], fov: f32) -> Result<Vec<Sample>> {
-    let mut path: Vec<(usize, [f32; 3])> = vec![];
-    for i in (section[0] as usize..(section[1] as usize).min(tl.used.len())).filter(|i| tl.used[*i]) {
-        let (m, c) = (crate::rot::transpose(&tl.poses[i].mat()), &a.stats[i].cells);
-        let green = |k: usize| (c[k][1] - 0.5 * (c[k][0] + c[k][2])).max(0.0);
-        let sky = 0..CELLS_X * CELLS_Y * 7 / 16;
-        let top = sky.clone().map(green).fold(0.0, f32::max);
-        let mut s = [0f32; 3];
-        for k in sky.filter(|_| top > 4.0) {
-            // Only the strongest parts count, so a faint glow all around does not pull.
-            let w = (green(k) / top - 0.5).max(0.0);
-            let d = apply(&m, tl.span.dir((k % CELLS_X) as f32, (k / CELLS_X) as f32, CELLS_X, CELLS_Y));
-            let area = (1.0 - d[1] * d[1]).max(0.0).sqrt();
-            (0..3).for_each(|j| s[j] += d[j] * w * w * area);
-        }
-        path.push((i, s));
-    }
-    if path.iter().filter(|p| p.1 != [0.0; 3]).count() * 4 < path.len().max(4) {
-        bail!("No aurora was found in this section.");
-    }
-    // The move is slow on purpose: about a fortieth of the section, at least 4 photos.
-    let width = (path.len() as f32 / 40.0).max(4.0);
-    let r = (width * 2.5) as isize;
-    let seen: Vec<Sample> = (0..path.len() as isize)
-        .filter_map(|i| {
-            let mut s = [0f32; 3];
-            for d in -r..=r {
-                let k = (-0.5 * (d as f32 / width).powi(2)).exp();
-                let v = path[(i + d).clamp(0, path.len() as isize - 1) as usize].1;
-                (0..3).for_each(|j| s[j] += v[j] * k);
-            }
-            let up = s[1].atan2((s[0] * s[0] + s[2] * s[2]).sqrt()).to_degrees();
-            // Keeps some ground in the picture.
-            (s != [0.0; 3]).then(|| Sample { f: path[i as usize].0 as f32, yaw: s[0].atan2(s[2]).to_degrees(), pitch: up.clamp(0.0, fov * 0.35), roll: 0.0, fov, rate: 1.0 })
-        })
-        .collect();
-    let seen = crate::timeline::unwrap(&seen);
-    // While there is none, the view goes slowly from where it was last to where it comes next.
-    let between = |f: f32| {
-        let i = seen.partition_point(|s| s.f <= f);
-        let (a, b) = (seen[i.max(1) - 1], seen[i.min(seen.len() - 1)]);
-        let k = Ease::Smooth.curve((f - a.f) / (b.f - a.f).max(1e-6));
-        Sample { f, yaw: a.yaw + (b.yaw - a.yaw) * k, pitch: a.pitch + (b.pitch - a.pitch) * k, ..a }
-    };
-    Ok(path.iter().map(|p| between(p.0 as f32)).collect())
-}
-
 /// How far the camera leaned, as pitch and roll in degrees, from the line between sky
 /// and ground in a few photos.
 pub fn level(cache: &Path, tl: &Timeline) -> Result<(f32, f32)> {
@@ -339,7 +291,8 @@ fn solve(mut m: [[f32; 3]; 3], mut r: [f32; 3]) -> Option<[f32; 3]> {
 /// Moments in the video, in seconds, and the speed reached there.
 fn marks(m: &Music) -> Result<Vec<(f32, f32)>> {
     let b = &m.beat;
-    let (slow, fast) = (b.slow, b.fast.max(b.slow));
+    // The one between the beats may well be the faster one.
+    let (slow, fast) = (b.slow, b.fast);
     let from = m.offset + b.early;
     // Between slow (0) and fast (1), even to the eye.
     let mix = |k: f32| slow.ln() + (fast.ln() - slow.ln()) * k.clamp(0.0, 1.0);
@@ -867,21 +820,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_camera_waits_where_the_aurora_was() {
-        let (p, mut a) = crate::timeline::tests::project(400);
-        // Green to the right and half way up, but not from photo 150 to 300, and not at first.
-        let (x, y) = (28, 4);
-        for i in (20..150).chain(300..400) {
-            a.stats[i].cells[y * CELLS_X + x] = [20.0, 120.0, 20.0];
-        }
-        let v = aurora_path(&a, &Timeline::build(&p, &a).unwrap(), p.section, 80.0).unwrap();
-        let there = ((x as f32 + 0.5) / CELLS_X as f32 - 0.5) * 360.0;
-        for s in &v {
-            assert!((s.yaw - there).abs() < 1.0 && s.pitch > 20.0, "photo {} looks at {} / {}, not at {there}", s.f, s.yaw, s.pitch);
-        }
-    }
-
     /// Short and sharp, so all that is fast is on a beat.
     fn sharp() -> Beat {
         Beat { slow: 0.44, fast: 2.6, hold: 0.0, ..Default::default() }
@@ -1036,6 +974,28 @@ mod tests {
         p.music.beat = Beat { burst: 2.5, ..b.clone() };
         let tl = go(&mut p);
         assert!((0..20).all(|k| seen(&tl, 3.5 + k as f64 * 0.05) > 5.0));
+    }
+
+    #[test]
+    fn the_speed_between_the_beats_may_be_the_faster_one() {
+        let (mut p, a) = crate::timeline::tests::project(9000);
+        p.music.beats = (0..60).map(|i| 0.5 + i as f32).collect();
+        for (mode, on, off) in [(BeatMode::Rush, 0.5, 12.0), (BeatMode::Pulse, 0.5, 12.0), (BeatMode::Stop, 12.0, 0.5)] {
+            p.music.beat = Beat { mode, slow: 12.0, fast: 0.5, rise: 0.05, hold: 0.2, burst: 0.2, ..Default::default() };
+            p.tidy();
+            assert_eq!((p.music.beat.slow, p.music.beat.fast), (12.0, 0.5));
+            for pace in [Pace::Rate(30.0), Pace::Length(30.0)] {
+                (p.pace, p.speed) = (pace, Default::default());
+                p.speed = speed_to_music(&p, &Timeline::build(&p, &a).unwrap()).unwrap();
+                let v = p.speed.points.iter().map(|q| q.speed).fold((f32::MAX, 0.0f32), |(l, h), v| (l.min(v), h.max(v)));
+                assert!((v.0 - 0.5).abs() < 0.1 && (v.1 - 12.0).abs() < 0.5, "{mode:?} {pace:?}: {v:?}");
+                let tl = Timeline::build(&p, &a).unwrap();
+                for k in 2..8 {
+                    let (x, y) = (seen(&tl, k as f64 + 0.6), seen(&tl, k as f64 + 0.2));
+                    assert!((x / y).ln().signum() == (on / off as f32).ln().signum() && (x / y).ln().abs() > 2.0, "{mode:?} {pace:?} beat {k}: {x} on it, {y} beside it");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1203,7 +1203,7 @@ pub(crate) mod tests {
                 Sample { f, yaw: yaw(f), pitch: 0.0, roll: 0.0, fov: 80.0, rate }
             })
             .collect();
-        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Join::Replace, strength: 1.0 }
+        Take { id, name: String::new(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Join::Replace, strength: 1.0, aurora: None }
     }
 
     fn biggest_step(t: &Timeline) -> f32 {

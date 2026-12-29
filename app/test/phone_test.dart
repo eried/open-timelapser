@@ -553,16 +553,16 @@ void main() {
     await start(t);
     await t.tap(find.byIcon(PanelKind.move.icon));
     await t.pump(const Duration(milliseconds: 300));
-    await t.tap(find.text('Turn the phone to aim'));
+    await t.tap(find.text('Gyro aim'));
     await t.pump();
     await t.pump();
     expect(e.made('steer').first, {'op': 'steer', 'aim': true});
     expect(e.made('steer').last['q'], [0.0, 0.0, 0.1, 0.99]);
-    expect(find.text('Stop turning'), findsOneWidget);
+    expect(find.byTooltip('Stop aiming with the phone'), findsOneWidget);
     await t.tap(find.byTooltip('Play'));
     await t.pump();
     expect(e.made('steer').last, {'op': 'steer', 'aim': false});
-    expect(find.text('Turn the phone to aim'), findsOneWidget);
+    expect(find.text('Gyro aim'), findsOneWidget);
   });
 
   testWidgets('a controller heard by the window reaches the engine', (t) async {

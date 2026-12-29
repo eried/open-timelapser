@@ -1387,9 +1387,27 @@ impl Inner {
     fn edit_take(self: &Arc<Self>, v: &Value) -> Result<()> {
         let id: u32 = arg(v, "id")?;
         // Dragging the smoothing slider is one step for undo.
-        let label = if v.get("smoothing").is_some() || v.get("adjust").is_some() || v.get("strength").is_some() { format!("take {id}") } else { String::new() };
+        let label = if v.get("smoothing").is_some() || v.get("adjust").is_some() || v.get("strength").is_some() || v.get("aurora").is_some() { format!("take {id}") } else { String::new() };
+        // One that follows the aurora is found again with the new settings, over the same photos.
+        let again = match v.get("aurora") {
+            Some(change) => {
+                let began = self.began()?;
+                let t = began.project.takes.iter().find(|t| t.id == id).context("no such take")?;
+                let mut how = serde_json::to_value(t.aurora.as_ref().context("this move does not follow the aurora")?)?;
+                patch(&mut how, change.clone());
+                let mut how: crate::project::Aurora = serde_json::from_value(how).context("bad aurora")?;
+                how.tidy();
+                let at = |s: Option<&Sample>| s.map_or(0, |s| s.f as u32);
+                let samples = crate::aurora::path(&began.analysis, &began.timeline, [at(t.samples.first()), at(t.samples.last()) + 1], &how)?;
+                Some((samples, how))
+            }
+            None => None,
+        };
         self.edit(&label, |p| {
             let t = p.takes.iter_mut().find(|t| t.id == id).context("no such take")?;
+            if let Some((samples, how)) = again.filter(|a| far_enough(&a.0)) {
+                (t.samples, t.aurora) = (Arc::new(samples), Some(how));
+            }
             if v.get("name").is_some() {
                 t.name = arg(v, "name")?;
             }
@@ -1475,7 +1493,7 @@ impl Inner {
                 let (from, to) = t.span().unwrap_or_default();
                 let at = |s: Option<&Sample>| s.map_or(0.0, |s| s.f);
                 json!({
-                    "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed, "join": t.join, "strength": t.strength,
+                    "id": t.id, "name": t.name, "enabled": t.enabled, "smoothing": t.smoothing, "use_speed": t.use_speed, "join": t.join, "strength": t.strength, "aurora": t.aurora,
                     "from": from, "to": to, "adjust": t.adjust, "length": at(t.samples.last()) - at(t.samples.first()),
                     "speed": t.samples.iter().map(|s| s.rate).sum::<f32>() / t.samples.len().max(1) as f32,
                 })
@@ -1913,12 +1931,16 @@ impl Inner {
         let (p, tl) = (&began.project, &began.timeline);
         match name {
             "aurora" => {
-                let samples = tools::aurora_path(&began.analysis, tl, p.section, p.view.fov)?;
+                let (samples, how) = {
+                    let how = crate::project::Aurora { fov: p.view.fov, ..Default::default() };
+                    (crate::aurora::path(&began.analysis, tl, p.section, &how)?, how)
+                };
                 if !far_enough(&samples) {
                     bail!("There are too few photos here for a move.");
                 }
                 let done = self.edit_later(&began.open, "", |p| {
                     p.add_take(samples, Some("Aurora".into()));
+                    p.takes.last_mut().unwrap().aurora = Some(how);
                     Ok(())
                 })?;
                 if done {

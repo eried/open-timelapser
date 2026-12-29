@@ -3,6 +3,7 @@ pub mod ai;
 pub mod align;
 pub mod analyze;
 pub mod audio;
+pub mod aurora;
 pub mod awake;
 pub mod catalog;
 pub mod colour;

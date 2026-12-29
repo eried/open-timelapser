@@ -150,7 +150,7 @@ fn moves_and_keyframes_keep_their_place_when_the_lens_is_found() {
     h.recount(Pose::default(), Pose::new(0.5, 3.0, 0.0));
     assert!(h.now.view.yaw == 0.0 && h.now.view.pitch == 0.0 && (h.now.view.fov - 95.0).abs() < 0.01, "{:?}", h.now.view);
     let mut p = Project::new(set);
-    p.takes.push(Take { id: 1, name: "a".into(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new((0..5).map(|i| Sample { f: i as f32, yaw: 10.0, pitch: -6.0, roll: 0.0, fov: 65.0, rate: 1.0 }).collect()), adjust: Default::default(), join: Default::default(), strength: 1.0 });
+    p.takes.push(Take { id: 1, name: "a".into(), enabled: true, smoothing: 0.0, use_speed: false, samples: Arc::new((0..5).map(|i| Sample { f: i as f32, yaw: 10.0, pitch: -6.0, roll: 0.0, fov: 65.0, rate: 1.0 }).collect()), adjust: Default::default(), join: Default::default(), strength: 1.0, aurora: None });
     p.view.yaw = 4.0;
     p.keys.push(serde_json::from_value(json!({"f": 0.0, "yaw": 8.0, "pitch": 3.0, "zoom": 1.0})).unwrap());
     let mut h = History::new(p);
@@ -184,4 +184,49 @@ fn a_project_with_other_photos_than_the_set_finds_them_again() {
     assert_ne!(r.find(&new), json!("before"));
     let q = r.saved(&json!("before"));
     assert!(q.set.files.len() == 4 && q.set.files.iter().all(|f| f.path.exists()), "{:?}", q.set.files);
+}
+
+/// A move that follows the aurora is found again when what it follows is changed, over the photos it had.
+#[test]
+fn what_an_aurora_move_follows_can_be_changed_later() {
+    let r = Rig::new(12);
+    let id = r.find(&r.dir.path().join("shots"));
+    r.enter(json!({"op": "open", "set": id, "copy": false}));
+    r.studio.0
+        .with(|o| {
+            for s in &mut Arc::make_mut(&mut o.analysis).stats {
+                (8..20).for_each(|x| s.cells[4 * crate::analyze::CELLS_X + x] = [20.0, 120.0, 20.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    r.forget();
+    r.go(json!({"op": "tool", "name": "aurora"}));
+    r.event("take");
+    let take = || r.go(json!({"op": "project"}))["edit"]["takes"][0].clone();
+    let yaw = || r.studio.0.with(|o| Ok(o.history.now.takes[0].samples[6].yaw)).unwrap();
+    let (first, was) = (yaw(), take());
+    assert_eq!((&was["aurora"]["follow"], &was["name"]), (&json!("all"), &json!("Aurora")));
+    // The view's zoom has changed since, but the move keeps its own.
+    let fov = was["aurora"]["fov"].clone();
+    r.go(json!({"op": "edit", "patch": {"view": {"fov": 40.0}}}));
+    for along in [0.3, 0.6, 1.0] {
+        r.go(json!({"op": "take", "id": 1, "aurora": {"along": along}}));
+    }
+    assert!(yaw() > first + 30.0, "{first} {}", yaw());
+    let now = take();
+    assert_eq!((&now["aurora"]["fov"], &now["from"], &now["to"]), (&fov, &was["from"], &was["to"]));
+    // Dragging was one step.
+    r.go(json!({"op": "undo"}));
+    assert_eq!((yaw(), take()["aurora"].clone()), (first, was["aurora"].clone()));
+    // One from before these settings were kept has them too when it is opened, a recorded one does not.
+    r.go(json!({"op": "close"}));
+    let at = r.library().join("projects").join(id.as_str().unwrap()).join("project.json");
+    let mut p: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    p["takes"][0].as_object_mut().unwrap().remove("aurora");
+    std::fs::write(&at, p.to_string()).unwrap();
+    assert!(r.saved(&id).takes[0].aurora.is_some());
+    p["takes"][0]["samples"][1]["f"] = json!(1.4);
+    std::fs::write(&at, p.to_string()).unwrap();
+    assert!(r.saved(&id).takes[0].aurora.is_none());
 }

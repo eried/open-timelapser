@@ -171,6 +171,67 @@ pub struct Take {
     /// How much of it counts when mixed or added, 0 to 1.
     #[serde(default = "full")]
     pub strength: f32,
+    /// How it follows the aurora, for a move that was found that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aurora: Option<Aurora>,
+}
+
+/// What a move that follows the aurora keeps in view, and how.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Aurora {
+    pub follow: Follow,
+    /// How readily it goes over to another patch, 0 to 1.
+    pub change: f32,
+    /// From its left end, -1, to its right end, 1.
+    pub along: f32,
+    /// From its lower edge, -1, to its top, 1.
+    pub height: f32,
+    /// How slowly the camera goes along, 0 to 1.
+    pub calm: f32,
+    /// Photos it is ahead of the aurora. Below zero, behind.
+    pub ahead: f32,
+    /// Share of the picture below the horizon that stays, at least. At 0 it looks up as far as it likes.
+    pub ground: f32,
+    /// How faint the glow may be that still counts, as a share of the brightest.
+    pub faint: f32,
+    /// How far the zoom goes along with its size, 0 to 1.
+    pub zoom: f32,
+    /// Degrees the picture shows without that.
+    pub fov: f32,
+}
+impl Default for Aurora {
+    fn default() -> Self {
+        Aurora { follow: Follow::All, change: 0.3, along: 0.0, height: 0.0, calm: 0.5, ahead: 0.0, ground: 0.15, faint: 0.5, zoom: 0.0, fov: 65.0 }
+    }
+}
+impl Aurora {
+    pub fn tidy(&mut self) {
+        let fix = |v: &mut f32, lo: f32, hi: f32, d: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
+        fix(&mut self.change, 0.0, 1.0, 0.3);
+        fix(&mut self.along, -1.0, 1.0, 0.0);
+        fix(&mut self.height, -1.0, 1.0, 0.0);
+        fix(&mut self.calm, 0.0, 1.0, 0.5);
+        fix(&mut self.ahead, -500.0, 500.0, 0.0);
+        fix(&mut self.ground, 0.0, 0.5, 0.15);
+        fix(&mut self.faint, 0.05, 0.95, 0.5);
+        fix(&mut self.zoom, 0.0, 1.0, 0.0);
+        fix(&mut self.fov, 2.0, 170.0, 65.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Follow {
+    /// The middle of all there is.
+    #[default]
+    All,
+    /// The patch with the brightest spot.
+    Bright,
+    /// The largest patch.
+    Large,
+    /// The patch that changes most from photo to photo.
+    Lively,
 }
 
 fn full() -> f32 {
@@ -647,6 +708,8 @@ pub struct Beat {
     /// Only every so many beats count, from the `first` on.
     pub every: u32,
     pub first: u32,
+    /// The speed away from the beats and the one on them. Stop has them the other way round. Either
+    /// may be the faster one.
     pub slow: f32,
     pub fast: f32,
     /// Seconds from slow to fast, up to the beat.
@@ -845,9 +908,16 @@ impl Project {
     /// Reads the edit saved at `path`, or the one before it when that file is damaged or gone.
     pub fn load(path: &Path) -> Result<Self> {
         let read = |at: &Path| -> Result<Project> { serde_json::from_slice(&fs::read(at)?).context(DAMAGED) };
-        let p = read(path).or_else(|e| read(&path.with_extension("bak")).map_err(|b| if path.exists() { e } else { b }))?;
+        let mut p = read(path).or_else(|e| read(&path.with_extension("bak")).map_err(|b| if path.exists() { e } else { b }))?;
         if p.version > VERSION {
             bail!("this project was made with a newer version of Open Timelapser");
+        }
+        for t in &mut p.takes {
+            // Moves from before their settings were kept: one sample on each photo, which a recording never has.
+            let found = t.aurora.is_none() && t.name == "Aurora" && t.samples.len() > 2 && t.samples.iter().all(|s| s.f.fract() == 0.0 && s.rate == 1.0);
+            if found {
+                t.aurora = Some(Aurora { fov: t.samples[0].fov, ..Default::default() });
+            }
         }
         Ok(p)
     }
@@ -856,7 +926,7 @@ impl Project {
     pub fn add_take(&mut self, samples: Vec<Sample>, name: Option<String>) {
         let id = self.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
         let name = name.unwrap_or_else(|| format!("Move {id}"));
-        self.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0 });
+        self.takes.push(Take { id, name, enabled: true, smoothing: 12.0, use_speed: false, samples: Arc::new(samples), adjust: Default::default(), join: Default::default(), strength: 1.0, aurora: None });
     }
 
     /// The light recipe as it counts for these photos. Where the sky of plain photos ends further
@@ -926,6 +996,11 @@ impl Project {
             Pace::Rate(v) => Pace::Rate(fix(v, 0.5, (n as f32 / 5.0).max(240.0), 30.0)),
             Pace::Length(v) => Pace::Length(fix(v, 0.2, 3600.0, 15.0)),
         };
+        for t in &mut self.takes {
+            if let Some(a) = &mut t.aurora {
+                a.tidy();
+            }
+        }
         let u = &mut self.music;
         u.offset = fix(u.offset, 0.0, 36_000.0, 0.0);
         u.volume = fix(u.volume, 0.0, 1.0, 1.0);
@@ -944,7 +1019,7 @@ impl Project {
         b.every = b.every.clamp(1, 64);
         b.first = b.first.min(b.every - 1);
         b.slow = fix(b.slow, 0.02, 50.0, 0.5);
-        b.fast = fix(b.fast, b.slow, 50.0, 5.0);
+        b.fast = fix(b.fast, 0.02, 50.0, 5.0);
         b.rise = fix(b.rise, 0.0, 5.0, 0.08);
         b.hold = fix(b.hold, 0.0, 5.0, 0.1);
         b.burst = fix(b.burst, 0.0, 4.0, 0.7);

@@ -477,12 +477,12 @@ void main() {
 
   testWidgets('Record lives in the Camera panel, and R opens it', (t) async {
     await start(t);
-    expect(find.text('Record a move'), findsNothing);
+    expect(find.text('Record'), findsNothing);
     await t.sendKeyEvent(LogicalKeyboardKey.keyR);
     await t.pump(const Duration(milliseconds: 300));
     expect(e.made('record').single['on'], true);
-    expect(find.text('Record a move'), findsOneWidget);
-    expect(find.byTooltip('Record a move (R)'), findsOneWidget);
+    expect(find.text('Record'), findsOneWidget);
+    expect(find.byTooltip('Record how you move the view (R)'), findsOneWidget);
   });
 
   testWidgets('photo sections open the manager on their photos', (t) async {
@@ -566,7 +566,7 @@ void main() {
     expect((beat()['every'], beat()['first']), (4, 2));
     for (final name in const ['Pulse', 'Switch', 'Stairs', 'Build up', 'Wave', 'Stop', 'Loudness', 'Pace of the beats', 'Rush']) {
       await pick('What happens on the beat', name);
-      expect(find.text('Fastest'), findsOneWidget, reason: name);
+      expect(find.textContaining(RegExp('^(Speed |First speed|Second speed)')), findsNWidgets(3), reason: name);
       expect(t.takeException(), isNull, reason: name);
     }
     expect(beat()['mode'], 'rush');
@@ -578,10 +578,14 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    await type('Slowest', '0.50x', '8');
+    await type('Speed between beats', '0.50x', '8');
     expect(num_(beat()['slow']), closeTo(8, 0.01));
-    expect(num_(beat()['fast']), closeTo(8, 0.01), reason: 'the fastest is never slower');
-    await type('Fastest', '8.00x', '35');
+    expect(num_(beat()['fast']), 5, reason: 'the two are free of each other');
+    expect(find.text('Slows down in'), findsOneWidget);
+    await press(find.text('Swap the two'));
+    expect((num_(beat()['slow']), num_(beat()['fast']).round()), (5, 8));
+    expect(find.text('Speeds up in'), findsOneWidget);
+    await type('Speed on the beat', '8.00x', '35');
     expect(num_(beat()['fast']), closeTo(35, 0.05));
     await type('Way back, of the time to the next beat', '70%', '150');
     expect(beat()['burst'], 1.5);

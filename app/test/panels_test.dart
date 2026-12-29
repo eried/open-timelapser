@@ -263,6 +263,22 @@ void main() {
       expect(e.made('take').last, {'op': 'take', 'id': 1, 'name': 'Mountains'});
     });
 
+    testWidgets('a move that follows the aurora says what it follows, a recorded one does not', (t) async {
+      final how = {'follow': 'all', 'change': 0.3, 'along': 0.0, 'height': 0.0, 'calm': 0.5, 'ahead': 0.0, 'ground': 0.15, 'faint': 0.5, 'zoom': 0.0, 'fov': 65.0};
+      e.edit['takes'] = <Json>[take(1), {...take(2), 'name': 'Aurora', 'aurora': how}];
+      await start(t, PanelKind.move);
+      await press(t, find.text('Aurora'));
+      expect(find.text('Goes over to another patch'), findsNothing);
+      expect(find.text('Use the recorded speed'), findsNothing);
+      expect(find.text('At least 15%'), findsOneWidget);
+      await press(t, find.text('Brightest'));
+      expect(e.made('take').last, {'op': 'take', 'id': 2, 'aurora': {'follow': 'bright'}});
+      await press(t, find.text('Pan'));
+      expect(find.text('What it follows'), findsNothing);
+      expect(find.text('Use the recorded speed'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('pressed twice, Follow the aurora adds one move', (t) async {
       await start(t, PanelKind.move);
       final follow = find.text('Follow the aurora');

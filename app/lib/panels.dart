@@ -658,22 +658,26 @@ class _Takes extends StatelessWidget {
               ValueListenableBuilder(
                 valueListenable: s.status,
                 builder: (context, st, _) => Tooltip(
-                  message: '${st.recording ? 'Stop' : 'Record a move'}${shortcut('R')}',
+                  message: '${st.recording ? 'Stop recording' : 'Record how you move the view'}${shortcut('R')}',
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: st.recording ? Tone.snow : Tone.brake, foregroundColor: Tone.dusk),
                     onPressed: s.toggleRecord,
                     icon: Icon(st.recording ? Icons.stop : Icons.fiber_manual_record, size: 18),
-                    label: Text(st.recording ? 'Stop' : 'Record a move'),
+                    label: Text(st.recording ? 'Stop' : 'Record'),
                   ),
                 ),
               ),
               if (onPhone)
                 ValueListenableBuilder(
                   valueListenable: s.following,
-                  builder: (context, on, _) => OutlinedButton.icon(
-                    onPressed: () => s.follow(!on),
-                    icon: Icon(Icons.screen_rotation, size: 18, color: on ? Tone.lamp : null),
-                    label: Text(on ? 'Stop turning' : 'Turn the phone to aim'),
+                  builder: (context, on, _) => Tooltip(
+                    message: on ? 'Stop aiming with the phone' : 'Turn the phone to look around',
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: on ? Tone.lamp : Tone.ridge, foregroundColor: on ? Tone.dusk : Tone.snow),
+                      onPressed: () => s.follow(!on),
+                      icon: const Icon(Icons.explore_outlined, size: 18),
+                      label: const Text('Gyro aim'),
+                    ),
                   ),
                 )
               else
@@ -735,6 +739,43 @@ class _TakeCard extends StatelessWidget {
 
   void _set(Json v) => s.tune(t.id, v);
 
+  static const _follows = {'all': 'All of it', 'bright': 'Brightest', 'large': 'Largest', 'lively': 'Liveliest'};
+  static const _followNotes = {
+    'all': 'Aims at the middle of all the aurora.',
+    'bright': 'Aims at the brightest spot.',
+    'large': 'Aims at the largest patch.',
+    'lively': 'Aims at the patch that changes most.',
+  };
+
+  /// What of the aurora is followed, and how. The move is found again with each change.
+  List<Widget> _aurora(Json a) {
+    final follow = a['follow'] as String;
+    void set(Json v) => _set({'aurora': v});
+    Widget dial(String label, String key, double normal, {double min = 0, double max = 1, Unit unit = Unit.percent, String Function(double)? show}) =>
+        Dial(label: label, value: num_(a[key], normal), min: min, max: max, reset: normal, unit: unit, show: show, onChanged: (v) => set({key: v}), onEnd: s.settle);
+    String Function(double) side(String less, String more) =>
+        (v) => v.abs() < 0.005 ? 'Middle' : '${v < 0 ? less : more} ${(v.abs() * 100).round()}%';
+    return [
+      const SizedBox(height: 4),
+      Text('What it follows', style: quiet),
+      const SizedBox(height: 4),
+      Choice<String>(_follows, follow, (v) {
+        set({'follow': v});
+        s.settle();
+      }),
+      Quiet(_followNotes[follow] ?? ''),
+      if (follow != 'all') dial('Goes over to another patch', 'change', 0.3, show: (v) => v < 0.005 ? 'Never' : (v > 0.995 ? 'At once' : '${(v * 100).round()}%')),
+      dial('Left or right end', 'along', 0, min: -1, show: side('Left', 'Right')),
+      dial('Lower edge or top', 'height', 0, min: -1, show: side('Lower', 'Top')),
+      dial('Calm', 'calm', 0.5),
+      dial('Ahead or behind', 'ahead', 0, min: -60, max: 60, show: (v) => v.abs() < 0.5 ? 'Along with it' : '${v.abs().round()} photos ${v > 0 ? 'ahead' : 'behind'}', unit: Unit.photos),
+      dial('Faintest glow that counts', 'faint', 0.5, min: 0.05, max: 0.95),
+      dial('Ground in the picture', 'ground', 0.15, max: 0.5, show: (v) => v < 0.005 ? 'As it comes' : 'At least ${(v * 100).round()}%'),
+      dial('Zooms with its size', 'zoom', 0),
+      const Divider(),
+    ];
+  }
+
   Future<void> _rename(BuildContext context) async {
     final name = await askText(context, 'Name of the move', t.name, button: 'Rename');
     if (name != null) _set({'name': name});
@@ -781,6 +822,7 @@ class _TakeCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (t.aurora != null) ..._aurora(t.aurora!),
                 // One that was mixed or added stays so when it is left alone.
                 if (stacked || t.join != 'replace') ...[
                   const SizedBox(height: 4),
@@ -853,7 +895,7 @@ class _TakeCard extends StatelessWidget {
                   }),
                   onEnd: s.settle,
                 ),
-                Toggle('Use the recorded speed', t.useSpeed, (v) => _set({'use_speed': v}), note: 'Recorded at about ${times(t.speed)}'),
+                if (t.aurora == null) Toggle('Use the recorded speed', t.useSpeed, (v) => _set({'use_speed': v}), note: 'Recorded at about ${times(t.speed)}'),
                 const Quiet('Make it keyframes to change it by hand.'),
                 Wrap(
                   children: [
@@ -1176,15 +1218,15 @@ class _Music extends StatefulWidget {
 
 /// How the song drives the speed.
 const musicModes = {
-  'rush': ('Rush', 'A short burst on each beat, calm in between.'),
+  'rush': ('Rush', 'Goes to its speed on each beat, and back.'),
   'pulse': ('Pulse', 'A short kick on each beat, however far away the next one is.'),
-  'steps': ('Switch', 'Fast and slow taking turns, in blocks.'),
-  'stairs': ('Stairs', 'A step faster on each beat, then from the start.'),
-  'build': ('Build up', 'Faster and faster up to the beat, then it lets go.'),
+  'steps': ('Switch', 'Two speeds taking turns, in blocks.'),
+  'stairs': ('Stairs', 'A step further on each beat, then from the start.'),
+  'build': ('Build up', 'More and more up to the beat, then it lets go.'),
   'wave': ('Wave', 'Glides up to each beat and down between them.'),
-  'stop': ('Stop', 'Slow on the beat, and rushes on.'),
-  'loud': ('Loudness', 'Faster where the song is loud.'),
-  'tempo': ('Pace of the beats', 'The closer the beats come, the faster.'),
+  'stop': ('Stop', 'Holds back on the beat, and goes on.'),
+  'loud': ('Loudness', 'Goes along with how loud the song is.'),
+  'tempo': ('Pace of the beats', 'Goes along with how close the beats come.'),
 };
 
 class _MusicState extends State<_Music> {
@@ -1309,6 +1351,27 @@ class _MusicState extends State<_Music> {
     Widget dial(String label, String key, double normal, {double min = 0, double max = 1, Unit unit = Unit.percent, String Function(double)? show}) =>
         Dial(label: label, value: num_(b[key], normal), min: min, max: max, reset: normal, unit: unit, show: show, onChanged: (v) => _beat({key: v}), onEnd: s.settle);
     final bursts = const ['rush', 'pulse', 'stop'].contains(mode), blocks = const ['steps', 'stairs'].contains(mode);
+    // Either may be the faster one. Stop keeps them the other way round.
+    final stop = mode == 'stop';
+    final off = stop ? fast : slow, onBeat = stop ? slow : fast;
+    final names = switch (mode) {
+      'steps' => ('First speed', 'Second speed'),
+      'stairs' => ('Speed of the first step', 'Speed of the last step'),
+      'loud' => ('Speed where it is quiet', 'Speed where it is loud'),
+      'tempo' => ('Speed with beats far apart', 'Speed with beats close together'),
+      _ => ('Speed between beats', 'Speed on the beat'),
+    };
+    // Each step of the slider is as large to the eye.
+    Widget speed(String label, String key) => Dial(
+      label: label,
+      value: log2(num_(b[key], 1)),
+      min: log2(0.05),
+      max: log2(50),
+      reset: key == 'slow' ? -1 : log2(5),
+      unit: const Unit('x', digits: 2, power: true),
+      onChanged: (v) => _beat({key: exp2(v)}),
+      onEnd: s.settle,
+    );
     return [
       const Text('Speed from the song', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
       Toggle('Keep it up to date', auto, (v) => s.edit({
@@ -1347,20 +1410,20 @@ class _MusicState extends State<_Music> {
         ],
       ]),
       Quiet(musicModes[mode]!.$2),
-      // Each step of the slider is as large to the eye.
-      Dial(label: 'Slowest', value: log2(slow), min: log2(0.05), max: log2(50), reset: -1, unit: const Unit('x', digits: 2, power: true), onChanged: (v) => _beat({'slow': exp2(v), if (exp2(v) > fast) 'fast': exp2(v)}), onEnd: s.settle),
-      Dial(label: 'Fastest', value: log2(fast), min: log2(0.05), max: log2(50), reset: log2(5), unit: const Unit('x', digits: 2, power: true), onChanged: (v) => _beat({'fast': exp2(v), if (exp2(v) < slow) 'slow': exp2(v)}), onEnd: s.settle),
+      speed(names.$1, stop ? 'fast' : 'slow'),
+      speed(names.$2, stop ? 'slow' : 'fast'),
+      SmallButton('Swap the two', () => _beat({'slow': fast, 'fast': slow}, end: true), icon: Icons.swap_vert),
       if (mode == 'stairs') ...[
         Dial(label: 'Steps', value: num_(b['count'], 4), min: 2, max: 16, divisions: 14, reset: 4, unit: const Unit(''), onChanged: (v) => _beat({'count': v.round()}), onEnd: s.settle),
       ],
       if (mode == 'stairs') Toggle('Down again step by step', b['back'] == true, (v) => _beat({'back': v}, end: true)),
-      if (bursts) dial(mode == 'stop' ? 'Slows down in' : 'Speeds up in', 'rise', 0.08, unit: secs),
-      if (bursts) dial(mode == 'stop' ? 'Stays slow' : 'Stays fast', 'hold', 0.1, max: 2, unit: secs),
+      if (bursts) dial(onBeat >= off ? 'Speeds up in' : 'Slows down in', 'rise', 0.08, unit: secs),
+      if (bursts) dial(onBeat >= off ? 'Stays fast' : 'Stays slow', 'hold', 0.1, max: 2, unit: secs),
       if (mode == 'build') dial('Lets go in', 'hold', 0.1, max: 2, unit: secs),
       if (bursts) dial(mode == 'pulse' ? 'Length of the kick' : 'Way back, of the time to the next beat', 'burst', 0.7, max: 3),
       if (!blocks) dial('Curve', 'bend', 0, min: -1, show: (v) => v.abs() < 0.01 ? 'Even' : '${v > 0 ? 'Sharp' : 'Round'} ${(v.abs() * 100).round()}%'),
       if (!blocks && mode != 'loud' && mode != 'tempo') dial('Soft hits do less', 'strength', 0),
-      if (!blocks && mode != 'loud' && mode != 'stop') dial('Goes up with the loudness', 'lift', 0),
+      if (!blocks && mode != 'loud' && mode != 'stop') dial('Loud parts do more', 'lift', 0),
       if (mode != 'loud' || num_(b['early']) != 0) dial('Early or late', 'early', 0, min: -1, unit: secs, show: _early),
     ];
   }

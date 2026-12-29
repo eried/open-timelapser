@@ -39,7 +39,7 @@ fn sway(id: u32, from: f32, to: f32, n: usize) -> Take {
         let x = i as f32 / (n - 1) as f32;
         Sample { f: from + (to - from) * x, yaw: 60.0 * (x * 9.0).sin(), pitch: 10.0 * (x * 5.0).cos(), roll: 0.0, fov: 80.0, rate: 1.0 }
     });
-    Take { id, name: format!("Take {id}"), enabled: true, smoothing: 60.0, use_speed: false, samples: Arc::new(samples.collect()), adjust: Default::default(), join: Default::default(), strength: 1.0 }
+    Take { id, name: format!("Take {id}"), enabled: true, smoothing: 60.0, use_speed: false, samples: Arc::new(samples.collect()), adjust: Default::default(), join: Default::default(), strength: 1.0, aurora: None }
 }
 
 impl Rig {

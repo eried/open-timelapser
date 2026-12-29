@@ -32,6 +32,7 @@ class Take {
       adjust = (j['adjust'] as Json?) ?? const {},
       join = (j['join'] as String?) ?? 'replace',
       strength = num_(j['strength'], 1),
+      aurora = j['aurora'] as Json?,
       length = num_(j['length']);
   final int id;
   final String name;
@@ -41,6 +42,9 @@ class Take {
   final double strength;
   final bool enabled, useSpeed;
   final double smoothing, from, to, speed;
+
+  /// How it follows the aurora, for a move that was found that way.
+  final Json? aurora;
 
   /// Changes made after recording, as the engine keeps them.
   final Json adjust;
@@ -588,7 +592,7 @@ class Session extends ChangeNotifier {
   /// Changes a recorded move. Dragging it in its lane and its sliders come in steps, as above.
   void tune(int take, Json change) {
     final args = {'id': take, ...change};
-    change.keys.any(const {'adjust', 'smoothing', 'strength'}.contains) ? _drag('take', args, 'take $take') : run('take', args);
+    change.keys.any(const {'adjust', 'smoothing', 'strength', 'aurora'}.contains) ? _drag('take', args, 'take $take') : run('take', args);
   }
 
   /// Marks the end of a drag, so the next one is its own undo step.
