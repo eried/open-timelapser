@@ -15,6 +15,7 @@ import 'histogram.dart';
 import 'phone_sheet.dart';
 import 'point_card.dart';
 import 'session.dart';
+import 'song_view.dart';
 import 'style.dart';
 import 'timing_editor.dart' show KeysEditor, NumberField, TimingEditor;
 
@@ -276,6 +277,16 @@ class _Gaps extends StatelessWidget {
   const _Gaps(this.s, this.m);
   final Session s;
   final Model m;
+
+  /// The middle of the next filled gap after the playhead, or of the first one.
+  double? _nextGap() {
+    final all = [
+      for (final g in m.raw['gaps'] as List? ?? const [])
+        if (g['filled'] == true) num_(g['at']) + (num_(g['len']) + 1) / 2,
+    ];
+    return all.where((f) => f > s.status.value.photo + 0.01).firstOrNull ?? all.firstOrNull;
+  }
+
   @override
   Widget build(BuildContext context) {
     final auto = gapNames[m.ai ? 'ai' : m.raw['gap_auto']] ?? 'Blend';
@@ -293,11 +304,23 @@ class _Gaps extends StatelessWidget {
           Quiet('For every gap not set on its own.${m.ai ? ' Motion shows until the AI pictures are ready.' : ''}'),
           AiProgress(s),
           if (closed > 0) Quiet('$closed ${closed == 1 ? 'gap is' : 'gaps are'} skipped, so time jumps there.'),
-          SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.checklist),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (_nextGap() case final at?) SmallButton('Show a gap', () => s.seekPhoto(at), icon: Icons.visibility_outlined),
+              SmallButton('Choose per gap', () => s.showManager(true, show: 'gaps'), icon: Icons.checklist),
+            ],
+          ),
         ]),
         const Divider(),
         Part('From photo to photo', [
-          Choice<String>(const {'crossfade': 'Crossfade', 'hold': 'Hold', 'trail': 'Motion trail', 'flow': 'Flow', 'all': 'Mix all'}, m.edit['blend'] as String, (v) => s.edit({'blend': v})),
+          Choice<String>(const {'crossfade': 'Crossfade', 'hold': 'Hold', 'trail': 'Motion trail', 'flow': 'Flow', 'all': 'Mix all'}, m.edit['blend'] as String, (v) {
+            s.edit({'blend': v});
+            // On a photo itself all of these look the same. Halfway to the next one they do not.
+            final st = s.status.value;
+            if (!st.playing && (st.photo - st.photo.round()).abs() < 0.2) s.seekPhoto(math.min(st.photo.round() + 0.5, m.to - 1));
+          }),
           Quiet(switch (m.edit['blend']) {
             'hold' => 'Every photo stays until the next one.',
             'trail' => 'Moving lights leave a short trail.',
@@ -1232,6 +1255,33 @@ const musicModes = {
 class _MusicState extends State<_Music> {
   Session get s => widget.s;
   Model get m => widget.m;
+  ScrollPosition? _scroll;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scroll?.removeListener(_scrolled);
+    _scroll = Scrollable.maybeOf(context)?.position?..addListener(_scrolled);
+  }
+
+  @override
+  void dispose() {
+    _scroll?.removeListener(_scrolled);
+    final s = this.s;
+    WidgetsBinding.instance.addPostFrameCallback((_) => s.nearSong.value = false);
+    super.dispose();
+  }
+
+  /// Where things are is known only once the list was laid out again.
+  void _scrolled() => WidgetsBinding.instance.addPostFrameCallback((_) => _near());
+
+  /// Whether most of the panel is about the song.
+  void _near() {
+    if (!mounted || !onPhone) return;
+    final (me, list) = (context.findRenderObject(), _scroll?.context.storageContext.findRenderObject());
+    if (me is! RenderBox || list is! RenderBox || !me.hasSize || !list.hasSize) return;
+    s.nearSong.value = m.music['path'] != null && me.localToGlobal(Offset.zero, ancestor: list).dy < list.size.height * 0.5;
+  }
 
   Future<void> _pick() async {
     final f = await pickFile('Music', const ['mp3', 'm4a', 'aac', 'wav', 'aif', 'aiff', 'flac', 'ogg', 'oga', 'opus'], const ['audio/*']);
@@ -1275,6 +1325,7 @@ class _MusicState extends State<_Music> {
 
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _near());
     final song = m.music['path'] as String?;
     if (song == null) {
       return Part('Music', [
@@ -1595,7 +1646,7 @@ class _SongPaint extends CustomPainter {
       return v;
     }
 
-    final need = 0.03 + 0.72 * math.pow(1 - num_((m.music['find'] as Json)['sense'], 0.5), 2);
+    final need = hitNeed(m);
     final low = h - split - 6;
     final sound = Paint()..color = Tone.twilight.withValues(alpha: 0.6);
     for (var p = 0.0; p < w; p += 3) {
@@ -1609,14 +1660,12 @@ class _SongPaint extends CustomPainter {
     for (var p = 0.0; p < w; p += 7) {
       canvas.drawLine(Offset(p, h - low * need), Offset(p + 3, h - low * need), line);
     }
-    final b = m.music['beat'] as Json;
-    final every = (b['every'] as num).toInt(), first = (b['first'] as num).toInt();
-    final follow = m.music['follow'] == true && b['mode'] != 'loud';
+    final follow = m.music['follow'] == true;
     // The beats that change the speed stand out from the rest.
     for (final (i, at) in (m.music['beats'] as List).indexed) {
       final o = x(num_(at));
       if (o < 0 || o > w) continue;
-      final used = follow && i >= first && (i - first) % every == 0;
+      final used = follow && beatCounts(m, i);
       canvas.drawLine(Offset(o, 0), Offset(o, used ? h : 7), Paint()
         ..color = used ? Tone.lamp : Tone.snow
         ..strokeWidth = used ? 1.4 : 1.4);

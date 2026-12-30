@@ -15,6 +15,7 @@ import 'panels.dart';
 import 'phone_sheet.dart';
 import 'preview.dart';
 import 'session.dart';
+import 'song_view.dart';
 import 'style.dart';
 import 'timeline.dart';
 
@@ -254,7 +255,11 @@ class _EditorState extends State<Editor> {
   /// A phone shows one lane, the one that belongs to the open panel.
   Widget _strip() => ColoredBox(
     color: Tone.slate,
-    child: TimelineView(s, camera: _panel == PanelKind.move, speed: _panel == PanelKind.speed, light: _panel == PanelKind.light),
+    child: ValueListenableBuilder(
+      valueListenable: s.nearSong,
+      builder: (context, song, lanes) => song && _panel == PanelKind.speed && !s.managerOpen ? SongView(s, height: TimelineView.speedHeight) : lanes!,
+      child: TimelineView(s, camera: _panel == PanelKind.move, speed: _panel == PanelKind.speed, light: _panel == PanelKind.light, steady: _panel == PanelKind.steady && s.model?.align['on'] == true),
+    ),
   );
 
   Widget _picture(Model m) => m.problem == null || m.duration > 0
@@ -308,6 +313,7 @@ class _EditorState extends State<Editor> {
         ],
       );
     }
+    final typing = View.of(context).viewInsets.bottom > 0;
     final aspect = switch (m.view['projection']) {
       'full' => 2.0,
       'planet' => 1.0,
@@ -322,15 +328,16 @@ class _EditorState extends State<Editor> {
           // As tall as the picture needs, but never so tall that the panel has no room. The photo
           // manager needs the most.
           SizedBox(height: math.min(size.width / aspect, size.height * (s.managerOpen ? 0.24 : (size.height < 720 ? 0.32 : 0.42))), width: double.infinity, child: _picture(m)),
-        const SizedBox(height: 8),
-        Transport(s, narrow: true, shape: true),
-        _strip(),
+        // While something is typed, the keyboard leaves room for the picture and the field only.
+        Visibility(visible: !typing, child: const SizedBox(height: 8)),
+        Visibility(visible: !typing, maintainState: true, child: Transport(s, narrow: true, shape: true)),
+        Visibility(visible: !typing, maintainState: true, child: _strip()),
         if (open != null)
           Expanded(
             child: ColoredBox(color: Tone.slate, child: open),
           ),
         const Divider(height: 1),
-        _rail(Axis.horizontal),
+        Visibility(visible: !typing, maintainState: true, child: _rail(Axis.horizontal)),
       ],
     );
   }

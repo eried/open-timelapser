@@ -515,6 +515,7 @@ impl Inner {
             "project" => return self.model(),
             "frames" => return self.frames(),
             "curves" => return self.curves(arg(v, "n")?),
+            "song_view" => return self.song_view(arg(v, "from")?, arg(v, "to")?, arg(v, "n")?),
             "edit" => {
                 let label = v.get("label").and_then(Value::as_str).unwrap_or("").to_string();
                 let change = v.get("patch").cloned().context("no patch")?;
@@ -1576,6 +1577,31 @@ impl Inner {
                 "track": at.iter().map(|f| crate::timeline::track_at(&lane, *f)).collect::<Vec<_>>(),
             }))
         })
+    }
+
+    /// The speed at `n` even moments of the video, from second `from` to `to`. While the lane is the
+    /// user's own, also what the song would make of it.
+    fn song_view(&self, from: f64, to: f64, n: usize) -> Result<Value> {
+        if !from.is_finite() || !to.is_finite() {
+            bail!("That is no part of the video.");
+        }
+        let n = n.clamp(2, 4096);
+        let (now, a, tl) = self.with(|o| Ok((o.history.now.clone(), o.analysis.clone(), o.timeline()?.clone())))?;
+        let speeds = |p: &Project, t: &Timeline| -> Vec<Option<f32>> {
+            // Nothing is shown before the video begins or after it ends.
+            (0..n).map(|i| from + (to - from) * i as f64 / (n - 1) as f64).map(|s| (0.0..=t.duration()).contains(&s).then(|| speed_at(p, t.photo_at(s)))).collect()
+        };
+        let mut v = json!({"speed": speeds(&now, &tl)});
+        if !now.music.follow && now.music.path.is_some() {
+            match tools::song_lane(&now, &a) {
+                Ok(lane) => {
+                    let p = Project { speed: lane, ..now };
+                    v["asked"] = speeds(&p, &tools::only_photos(&p, &a)?).into();
+                }
+                Err(e) => v["why"] = format!("{e:#}").into(),
+            }
+        }
+        Ok(v)
     }
 
     fn export(self: &Arc<Self>, presets: Vec<Asked>, folder: PathBuf) -> Result<()> {

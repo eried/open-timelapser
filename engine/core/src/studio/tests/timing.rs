@@ -80,6 +80,37 @@ fn a_song_can_be_applied_again_after_changes_by_hand() {
     assert_eq!(speed()["points"], json!([]));
 }
 
+/// Beside the song, the speed is told by the second, with what the settings would make of it.
+#[test]
+fn the_speed_beside_the_song_shows_what_applying_would_do() {
+    let r = Rig::new(40);
+    r.open(false);
+    r.studio.0.with(|o| Ok((o.history.now.music.beats = (0..20).map(|i| 0.1 + i as f32 * 0.2).collect(), o.history.now.music.path = Some("a.wav".into())))).unwrap();
+    let view = || r.go(json!({"op": "song_view", "from": -1.0, "to": 1.2, "n": 221}));
+    let line = |v: &Value| v.as_array().unwrap().iter().map(|x| x.as_f64()).collect::<Vec<_>>();
+    let top = |l: &[Option<f64>]| l.iter().flatten().fold(0.0, |a: f64, b| a.max(*b));
+    let was = view();
+    let (now, asked) = (line(&was["speed"]), line(&was["asked"]));
+    assert!(now[..99].iter().all(|v| v.is_none()), "nothing before the video begins");
+    assert_eq!(top(&now), 1.0);
+    // The first beat is a tenth of a second in.
+    assert!((asked[110].unwrap() - 5.0).abs() < 0.8 && asked[101].unwrap() < 3.0, "{:?}", &asked[100..112]);
+    // Another setting is seen before it is applied.
+    r.go(json!({"op": "edit", "patch": {"music": {"beat": {"fast": 12.0}}}}));
+    let more = view();
+    assert_eq!(top(&line(&more["speed"])), 1.0);
+    assert!(top(&line(&more["asked"])) > 9.0);
+    // Applied, it is so.
+    r.go(json!({"op": "apply_song"}));
+    let done = view();
+    for (a, b) in line(&more["asked"]).iter().zip(line(&done["speed"])) {
+        assert!((a.unwrap_or(0.0) - b.unwrap_or(0.0)).abs() < 0.35, "{a:?} {b:?}");
+    }
+    // While the lane goes with the song there is only the one.
+    r.go(json!({"op": "edit", "patch": {"music": {"follow": true}}}));
+    assert!(view()["asked"].is_null());
+}
+
 #[test]
 fn a_move_made_keyframes_changes_nothing_in_the_picture() {
     use crate::project::Join;

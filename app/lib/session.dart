@@ -250,6 +250,9 @@ class Session extends ChangeNotifier {
   final video = ValueNotifier<Json>(const {});
   late final imports = Imports(this);
 
+  /// The settings of the song are on the screen, so a phone shows the song from near.
+  final nearSong = ValueNotifier(false);
+
   /// Whether a phone is connected and steering.
   final phone = ValueNotifier(false);
 

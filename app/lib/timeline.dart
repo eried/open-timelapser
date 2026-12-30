@@ -14,6 +14,7 @@ import 'ease.dart';
 import 'engine.dart';
 import 'panels.dart' show PanelKind;
 import 'session.dart';
+import 'song_view.dart' show speedRoom;
 import 'style.dart';
 import 'timing_editor.dart';
 
@@ -25,17 +26,21 @@ final _camera = 46.0;
 final _speed = 50.0;
 final _light = 54.0;
 
-/// Speeds shown in the lane, as powers of two.
-final _low = -3.0, _high = 3.0;
 
 enum _Grab { none, seek, from, to, point, key, pan, compare, trimFrom, trimTo, slide }
 
 class TimelineView extends StatefulWidget {
-  const TimelineView(this.session, {super.key, this.camera = true, this.speed = true, this.light = true});
+  const TimelineView(this.session, {super.key, this.camera = true, this.speed = true, this.light = true, this.steady = false});
   final Session session;
+
+  /// How tall it is with the Timing lane alone.
+  static double get speedHeight => _ruler + _photos + _speed + 4;
 
   /// Which lanes to show under the photos. A phone shows only the one being worked on.
   final bool camera, speed, light;
+
+  /// How the photos are turned to keep them steady, which only a phone shows down here.
+  final bool steady;
   @override
   State<TimelineView> createState() => TimelineViewState();
 }
@@ -126,6 +131,7 @@ class TimelineViewState extends State<TimelineView> {
   double get camera => widget.camera ? _camera : 0;
   double get speed => widget.speed ? _speed : 0;
   double get light => widget.light ? _light : 0;
+  double get steady => widget.steady ? _light : 0;
   double get _speedY => _ruler + _photos + camera;
 
   /// Fingers cover more than a pointer does.
@@ -162,8 +168,11 @@ class TimelineViewState extends State<TimelineView> {
 
   List<Json> get _points => List<Json>.from(s.model!.speed['points'] as List);
 
-  static double speedTop(double h, double v) => h * (1 - ((math.log(v) / math.ln2).clamp(_low, _high) - _low) / (_high - _low));
-  static double speedOf(double h, double y) => math.pow(2, _low + (1 - (y / h).clamp(0.0, 1.0)) * (_high - _low)).toDouble();
+  /// The speeds the lane has room for, as powers of two. They stay the same during a drag.
+  (double, double) get room => speedRoom([for (final p in (_held ?? s.model)?.speed['points'] as List? ?? const []) num_((p as Map)['speed'], 1)]);
+
+  static double speedTop(double h, double v, [(double, double) room = (-3, 3)]) => h * (1 - ((math.log(v) / math.ln2).clamp(room.$1, room.$2) - room.$1) / (room.$2 - room.$1));
+  static double speedOf(double h, double y, [(double, double) room = (-3, 3)]) => math.pow(2, room.$1 + (1 - (y / h).clamp(0.0, 1.0)) * (room.$2 - room.$1)).toDouble();
 
   bool get _speedOn => s.model?.speed['enabled'] == true;
 
@@ -171,7 +180,7 @@ class TimelineViewState extends State<TimelineView> {
     if (!_speedOn || !widget.speed || p.dy < _speedY || p.dy > _speedY + _speed) return -1;
     final pts = _points;
     for (var i = 0; i < pts.length; i++) {
-      final o = Offset(xOf(num_(pts[i]['f'])), _speedY + speedTop(_speed, num_(pts[i]['speed'], 1)));
+      final o = Offset(xOf(num_(pts[i]['f'])), _speedY + speedTop(_speed, num_(pts[i]['speed'], 1), room));
       if ((o - p).distance < 12 * _reach) return i;
     }
     return -1;
@@ -416,7 +425,7 @@ class TimelineViewState extends State<TimelineView> {
         final pts = [...was];
         final lo = _point > 0 ? num_(pts[_point - 1]['f']) + 0.5 : 0.0;
         final hi = _point + 1 < pts.length ? num_(pts[_point + 1]['f']) - 0.5 : _count - 1.0;
-        var v = speedOf(_speed, e.localPosition.dy - _speedY);
+        var v = speedOf(_speed, e.localPosition.dy - _speedY, room);
         if ((v - 1).abs() < 0.08) v = 1;
         final to = f.clamp(lo, math.max(lo, hi)).toDouble();
         _asked = to;
@@ -536,7 +545,7 @@ class TimelineViewState extends State<TimelineView> {
     if (at >= 0) return _editPoints(num_(_points[at]['f']));
     if (!_speedOn) return _editPoints();
     final pts = _points
-      ..add({'f': photoAt(p.dx).clamp(0, _count - 1), 'speed': speedOf(_speed, p.dy - _speedY)})
+      ..add({'f': photoAt(p.dx).clamp(0, _count - 1), 'speed': speedOf(_speed, p.dy - _speedY, room)})
       ..sort((a, b) => num_(a['f']).compareTo(num_(b['f'])));
     s.edit({
       'speed': {'points': pts},
@@ -586,7 +595,7 @@ class TimelineViewState extends State<TimelineView> {
           _fit();
         }
         return SizedBox(
-          height: _ruler + _photos + camera + speed + light + 4,
+          height: _ruler + _photos + camera + speed + light + steady + 4,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -680,6 +689,7 @@ class TimelineViewState extends State<TimelineView> {
         if (widget.camera) name(PanelKind.move, _camera, Tone.twilight),
         if (widget.speed) name(PanelKind.speed, _speed, Tone.lamp),
         if (widget.light) name(PanelKind.light, _light, Tone.aurora),
+        if (widget.steady) name(PanelKind.steady, _light, Tone.twilight),
       ],
     );
   }
@@ -767,7 +777,7 @@ class _Head extends CustomPainter {
       final i = atPlayhead(all, st.photo);
       if (i >= 0) {
         final q = all[i];
-        final o = Offset(v.xOf(num_(q['f'])), v._speedY + TimelineViewState.speedTop(_speed, num_(q['speed'], 1)));
+        final o = Offset(v.xOf(num_(q['f'])), v._speedY + TimelineViewState.speedTop(_speed, num_(q['speed'], 1), v.room));
         paintMark(canvas, o, (q['ease'] as String?) ?? (m.speed['steps'] == true ? 'block' : null), last: i == all.length - 1, lit: true);
       }
     }
@@ -812,7 +822,7 @@ class _Lanes extends CustomPainter {
       ..strokeWidth = 1;
 
     var y = _ruler;
-    for (final h in [_photos, v.camera, v.speed, v.light]) {
+    for (final h in [_photos, v.camera, v.speed, v.light, v.steady]) {
       canvas.drawLine(Offset(0, y), Offset(w, y), line);
       y += h;
     }
@@ -827,6 +837,8 @@ class _Lanes extends CustomPainter {
     if (v.speed > 0) _speeds(canvas, w, m);
     canvas.translate(0, v.speed);
     if (v.light > 0) _lights(canvas, w, f, first, last);
+    canvas.translate(0, v.light);
+    if (v.steady > 0) _turns(canvas, w, f, first, last);
     canvas.restore();
 
     // Outside the chosen section.
@@ -933,7 +945,13 @@ class _Lanes extends CustomPainter {
       _write(canvas, 'Still view. Press Record and drag the picture to film a move.', Offset(10, _camera / 2 - 7));
       return;
     }
+    // Height and zoom only where they change, or there would be two flat lines more.
+    bool changes(List<double> d) => d.isNotEmpty && d.reduce(math.max) - d.reduce(math.min) > 1;
+    final (up, zoom) = (changes(c.pitch), changes(c.fov));
+    if (zoom) _curve(canvas, w, m, [for (final v in c.fov) -v], _camera, Tone.snow.withValues(alpha: 0.6), thick: 1.1);
+    if (up) _curve(canvas, w, m, c.pitch, _camera, Tone.aurora.withValues(alpha: 0.8), thick: 1.1);
     _curve(canvas, w, m, unturned(c.yaw), _camera, Tone.twilight);
+    if (up || zoom) _key(canvas, w, [('Sideways', Tone.twilight), if (up) ('Up', Tone.aurora), if (zoom) ('Zoom', Tone.snow)]);
     for (final (i, k) in m.keys.indexed) {
       final o = Offset(v.xOf(num_(k['f'])), TimelineViewState.keyTop(_camera));
       v.crowded(m.keys) ? paintDot(canvas, o) : paintMark(canvas, o, k['ease'] as String?, last: i == m.keys.length - 1);
@@ -941,7 +959,7 @@ class _Lanes extends CustomPainter {
   }
 
   /// Draws evenly sampled values over the whole night, scaled to fit.
-  void _curve(Canvas canvas, double w, Model m, List<double> d, double h, Color c) {
+  void _curve(Canvas canvas, double w, Model m, List<double> d, double h, Color c, {double thick = 1.6}) {
     var (lo, hi) = (double.infinity, -double.infinity);
     for (final x in d) {
       lo = math.min(lo, x);
@@ -962,21 +980,22 @@ class _Lanes extends CustomPainter {
       Paint()
         ..color = c
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6,
+        ..strokeWidth = thick,
     );
   }
 
   void _speeds(Canvas canvas, double w, Model m) {
     final on = m.speed['enabled'] == true;
     final used = on || m.takes.any((t) => t.enabled && t.useSpeed);
-    final mid = TimelineViewState.speedTop(_speed, 1);
+    final room = v.room;
+    final mid = TimelineViewState.speedTop(_speed, 1, room);
     canvas.drawLine(Offset(0, mid), Offset(w, mid), Paint()..color = Tone.ridge);
     // Speeds saved with a take but not in use.
     final saved = Paint()
       ..color = Tone.fog.withValues(alpha: 0.6)
       ..strokeWidth = 1.5;
     for (final t in m.takes.where((t) => t.enabled && !t.useSpeed && (t.speed - 1).abs() > 0.02)) {
-      final y = TimelineViewState.speedTop(_speed, t.speed);
+      final y = TimelineViewState.speedTop(_speed, t.speed, room);
       for (var x = math.max(0.0, v.xOf(t.from)); x < math.min(w, v.xOf(t.to)); x += 9) {
         canvas.drawLine(Offset(x, y), Offset(x + 5, y), saved);
       }
@@ -987,7 +1006,7 @@ class _Lanes extends CustomPainter {
     final path = Path();
     for (var i = 0; i < c.speed.length; i++) {
       final x = v.xOf((m.count - 1) * i / (c.speed.length - 1));
-      final y = TimelineViewState.speedTop(_speed, c.speed[i]);
+      final y = TimelineViewState.speedTop(_speed, c.speed[i], room);
       i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
     }
     canvas.drawPath(
@@ -999,7 +1018,7 @@ class _Lanes extends CustomPainter {
     );
     if (!on) return;
     final all = m.speed['points'] as List;
-    Offset place(dynamic p) => Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, num_(p['speed'], 1)));
+    Offset place(dynamic p) => Offset(v.xOf(num_(p['f'])), TimelineViewState.speedTop(_speed, num_(p['speed'], 1), room));
     // Where many points are close together, only the speeds that can be read are written.
     final crowded = v.crowded(all);
     final taken = [for (final p in all) Rect.fromCenter(center: place(p), width: crowded ? 9 : 20, height: crowded ? 9 : 17)];
@@ -1015,6 +1034,51 @@ class _Lanes extends CustomPainter {
       taken.add(room);
       _write(canvas, times(sp), at, color: Tone.snow);
     }
+  }
+
+  /// What lines are, in their colours, at the right edge.
+  void _key(Canvas canvas, double w, List<(String, Color)> all) {
+    var x = w - 6;
+    for (final (name, c) in all.reversed) {
+      x -= name.length * 5.6;
+      _write(canvas, name, Offset(x, 1), color: c, size: 9.5);
+      x -= 8;
+    }
+  }
+
+  /// How far each photo is turned to keep it steady, over how far the camera had moved.
+  void _turns(Canvas canvas, double w, Frames f, int first, int last) {
+    final all = [(f.yaw, f.fixYaw, 'Sideways', Tone.twilight), (f.pitch, f.fixPitch, 'Up', Tone.aurora), (f.roll, f.fixRoll, 'Rotation', Tone.lamp)];
+    // Measured by the camera, so with less strength the lines get flatter rather than rescaled.
+    var most = 0.5;
+    for (final (moved, fix, _, _) in all) {
+      for (final d in [moved, fix]) {
+        for (final v in d) {
+          most = math.max(most, v.abs());
+        }
+      }
+    }
+    final step = math.max(1, (v._span / w).floor());
+    void line(Float32List d, Color c, double thick) {
+      if (d.isEmpty) return;
+      final p = Path();
+      for (var i = first; i <= last && i < d.length; i += step) {
+        final at = Offset(v.xOf(i.toDouble()), _light / 2 - d[i] / most * (_light / 2 - 4));
+        i == first ? p.moveTo(at.dx, at.dy) : p.lineTo(at.dx, at.dy);
+      }
+      canvas.drawPath(p, Paint()
+        ..color = c
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = thick);
+    }
+
+    for (final (moved, _, _, c) in all) {
+      line(moved, c.withValues(alpha: 0.3), 1);
+    }
+    for (final (_, fix, _, c) in all) {
+      line(fix, c, 1.5);
+    }
+    _key(canvas, w, [for (final (_, _, name, c) in all) (name, c)]);
   }
 
   void _lights(Canvas canvas, double w, Frames f, int first, int last) {

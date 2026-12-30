@@ -437,11 +437,17 @@ fn shape(mut at: Vec<f32>, end: f32, want: &dyn Fn(f32) -> f32) -> Vec<(f32, f32
 
 /// The Timing lane as the song asks for it, for the photos known so far.
 pub fn song_lane(p: &Project, a: &Analysis) -> Result<SpeedTrack> {
-    // Only which photos are shown matters, so light, turns and moves are not worked out.
+    let mut still = p.clone();
+    still.takes.clear();
+    speed_to_music(p, &only_photos(&still, a)?)
+}
+
+/// Which photo is shown when, without working out light, turns and where the camera looks.
+pub fn only_photos(p: &Project, a: &Analysis) -> Result<Timeline> {
     let mut bare = p.clone();
     (bare.light.preset, bare.align.on) = (LightPreset::Off, false);
-    (bare.takes, bare.keys, bare.smooth) = Default::default();
-    speed_to_music(p, &Timeline::build(&bare, a)?)
+    (bare.keys, bare.smooth) = Default::default();
+    Timeline::build(&bare, a)
 }
 
 /// The Timing lane as the song asks for it. The changes fall on their moments in the finished

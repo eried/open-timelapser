@@ -247,6 +247,15 @@ class FakeEngine extends Engine {
         return {
           for (final c in curve.entries) c.key: List.filled(k, c.value),
         };
+      case 'song_view':
+        // Fast for a tenth of a second on every beat.
+        final music = edit['music'] as Map, beat = music['beat'] as Map;
+        final (from, to, n) = (num_(args['from']), num_(args['to']), args['n'] as int);
+        final line = [
+          for (var i = 0; i < n; i++)
+            (music['beats'] as List).any((b) => (num_(b) - num_(music['offset']) - from - (to - from) * i / (n - 1)).abs() < 0.05) ? num_(beat['fast'], 5) : num_(beat['slow'], 0.5),
+        ];
+        return music['follow'] == true ? {'speed': line} : {'speed': List.filled(n, 1.0), 'asked': line};
       case 'edit':
         _patch(edit, (args['patch'] as Map).cast<String, dynamic>());
         _tell({'event': 'edited', 'frames': true});
